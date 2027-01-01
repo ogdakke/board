@@ -1,0 +1,83 @@
+namespace plasma.cli
+
+priv fn ftest_map(v: std.json.Value)->Map<str,str> {
+    let m=Map.new<str,str>()
+    if v is .Object{keys, values} {
+        for i in 0u64..keys.len() {
+            m.insert(keys.get(i).clone(),values.get(i).as_str()??"")
+        }
+    }
+    m
+}
+
+priv fn ftest_values(v: std.json.Value)->Vec<std.json.Value> {
+    let out: Vec<std.json.Value>=Vec.new()
+    if v.is_array() {
+        for i in 0u64..v.len() { out.push(at(v,i).clone()) }
+    }
+    out
+}
+
+test "CLI format golden outputs match pinned Board bytes" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+    let bytes=std.sys.Fs.read_regular_bounded("tests/atlas/cli_format_golden.json", 4_000_000u64)?
+    let source=std.text.from_utf8_slice(bytes.view_of())?
+    let root=try { std.json.Value.parse(source)? } catch { _=>std.json.Value.Null }
+    assert root.is_array()
+    let failures=0u64
+    for i in 0u64..root.len() {
+        let c=at(root,i)
+        let name=bjson_str(c,"name","")
+        let fname=bjson_str(c,"fn","")
+        let input=get(c,"input")
+        let expected=bjson_str(c,"expected","")
+        let got=""
+        if fname=="threads" {
+            got=bfmt_threads(ftest_values(get(input,"messages")),ftest_map(get(input,"known")),ftest_map(get(input,"mentioned")),bfmt_i64(get(input,"now_ms"),0i64))
+        } else if fname=="threadSummaries" {
+            got=bfmt_thread_summaries(ftest_values(get(input,"threads")),bjson_bool(input,"channel",false),ftest_map(get(input,"handles")),bfmt_i64(get(input,"now_ms"),0i64))
+        } else if fname=="tasks" {
+            got=bfmt_tasks(ftest_values(get(input,"tasks")),bfmt_i64(get(input,"now_ms"),0i64))
+        } else if fname=="inbox" {
+            got=bfmt_inbox(ftest_values(get(input,"items")),ftest_map(get(input,"handles")),bfmt_i64(get(input,"now_ms"),0i64))
+        } else if fname=="grants" {
+            got=bfmt_grants(ftest_values(get(input,"grants")))
+        } else if fname=="schemas" {
+            got=bfmt_schemas(ftest_values(get(input,"schemas")),bfmt_i64(get(input,"now_ms"),0i64))
+        } else if fname=="schema" {
+            got=bfmt_schema(get(input,"schema"))
+        } else if fname=="whoami" {
+            got=bfmt_whoami(get(input,"me"),bjson_str(input,"board",""),bjson_str(input,"source",""),bfmt_i64(get(input,"now_ms"),0i64))
+        } else if fname=="channels" {
+            let pv=get(input,"prefix")
+            let prefix: Option<str>=if pv.is_str() { .Some(pv.as_str()??"") } else { .None }
+            got=bfmt_channels(get(input,"page"),prefix,bjson_bool(input,"has_after",false),bjson_str(input,"more_cmd",""))
+        } else if fname=="actors" {
+            got=bfmt_actors(ftest_values(get(input,"actors")),bjson_str(input,"more_cmd",""))
+        } else if fname=="post" {
+            got=bfmt_post_human(get(input,"message"),ftest_values(get(input,"mentions")))
+        } else if fname=="done" {
+            got=bfmt_done_human(bjson_str(input,"id",""),bjson_str(input,"outcome",""),ftest_values(get(input,"mentions")))
+        } else if fname=="channel-create" {
+            got=bfmt_channel_create_human(get(input,"channel"),bjson_bool(input,"created",false))
+        } else if fname=="channel-rename" {
+            got=bfmt_channel_rename_human(bjson_str(input,"from",""),get(input,"channel"))
+        } else if fname=="schema-create" {
+            got=bfmt_schema_create_human(get(input,"schema"),bjson_bool(input,"created",false))
+        } else if fname=="grant-create" {
+            got=bfmt_grant_create_lines(ftest_values(get(input,"grants")))
+        } else if fname=="grant-update" {
+            got=bfmt_grant_update_human(get(input,"grant"))
+        } else if fname=="grant-revoke" {
+            got=bfmt_grant_revoke_human(bjson_str(input,"id",""),bjson_bool(input,"revoked",false))
+        } else {
+            got="UNKNOWN ${fname}"
+        }
+        if got!=expected {
+            std.sys.Stdio.write_err_bytes("format golden mismatch: ${name}\n--- got ---\n${got}\n--- expected ---\n${expected}\n")?
+            failures+=1u64
+        }
+    }
+    assert failures==0u64
+    }
+}

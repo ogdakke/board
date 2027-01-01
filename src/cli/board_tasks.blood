@@ -380,15 +380,14 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
             bwrite_raw("no ${which}tasks${where}\n")
             return 0u8
         }
-        let out=""
-        for i in 0u64..list.len() {
-            let t=at(list,i)
-            let m=get(t,"message")
-            let task=get(m,"task")
-            if i>0u64 { out.push("\n") }
-            out.push("#${bjson_str(m,"id","")}  ${bjson_str(task,"state","")}  ${bfirst_line(bjson_str(m,"text",""),40)}")
+        let arr: Vec<std.json.Value>=Vec.new()
+        for i in 0u64..list.len() { arr.push(at(list,i).clone()) }
+        bwrite_raw("${bfmt_tasks(arr,bnow_ms())}\n")
+        let lim=if bflag(flags,"limit") is .Some(l) { (try std.text.parse_u64(l)).ok()??50u64 } else {50u64}
+        if list.len()==lim {
+            let cursor=bjson_str(page,"cursor","")
+            if cursor!="" { bwrite_raw("(more not shown: ${brerun_after(typed.clone(),cursor)})\n") }
         }
-        bwrite_raw("${out}\n")
         return 0u8
     }
     if verb=="create" { return btask_create(ctx,words,flags)? }
@@ -487,7 +486,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
             bprint_task(ctx,task,if verb=="unblock" {"unblocked"} else {"reopened"},.None)
         } else if ctx.json {
             let o=std.json.object(); o.push("task",task); o.push("outcome",text("unchanged")); bprint_json(ctx, o.finish())
-        } else { bwrite_raw("#${id} wasn't ${from}\n") }
+        } else { bwrite_raw("${bmessage_ref(id.clone())} wasn't ${from}\n") }
         return 0u8
     }
     if verb=="assign" {
@@ -506,8 +505,8 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
         let outcome=if profile is .Some(_) {"assigned"} else {"unassigned"}
         if ctx.json {
             let o=std.json.object(); o.push("task",task); o.push("outcome",text(outcome)); bprint_json(ctx, o.finish())
-        } else if profile is .Some(p) { bwrite_raw("assigned #${id} to ${std.text.lower(p)}\n") }
-        else { bwrite_raw("unassigned #${id}\n") }
+        } else if profile is .Some(p) { bwrite_raw("assigned ${bmessage_ref(id.clone())} to ${std.text.lower(p)}\n") }
+        else { bwrite_raw("unassigned ${bmessage_ref(id.clone())}\n") }
         return 0u8
     }
     if verb=="needs" {
@@ -524,7 +523,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
         } else {
             let needs=bjoin_names(get(get(task,"task"),"needs"))
             let shown=if needs=="" {"nothing"} else {needs}
-            bwrite_raw("#${id} needs ${shown}\n")
+            bwrite_raw("${bmessage_ref(id.clone())} needs ${shown}\n")
         }
         return 0u8
     }
@@ -659,13 +658,12 @@ priv fn btask_create(ctx: BCtx, words: Vec<str>, flags: BFlags)->u8 needs {std.s
         if ctx.json { bprint_json(ctx, made) }
         else {
             let tasks=get(made,"tasks")
-            let out=""
+            let arr: Vec<std.json.Value>=Vec.new()
             for i in 0u64..tasks.len() {
-                if i>0u64 { out.push("\n") }
-                let m=at(tasks,i)
-                out.push("#${bjson_str(m,"id","")}  ready  ${bfirst_line(bjson_str(m,"text",""),40)}")
+                let o=std.json.object(); o.push("message",at(tasks,i)); o.push("replies",number(0i64)); o.push("last",std.json.Value.Null)
+                arr.push(o.finish())
             }
-            bwrite_raw("${out}\n")
+            bwrite_raw("${bfmt_tasks(arr,bnow_ms())}\n")
         }
         return 0u8
     }

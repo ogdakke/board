@@ -1,0 +1,1528 @@
+namespace plasma.cli
+
+// Pure Board CLI human formatters, ported from vercel/board 4909290
+// packages/board/src/cli/format.ts and schemas.ts plus the inline row builders
+// in main.ts. Commands feed wire JSON here and append their own newline; tests
+// compare the returned bytes directly against pinned Board output.
+
+priv fn bfmt_has(v: std.json.Value, key: str)->bool {
+    match (try v.get(key)).ok() {
+        .Some(_)=>true,
+        .None=>false,
+    }
+}
+
+priv fn bfmt_null(v: std.json.Value, key: str)->bool {
+    match (try v.get(key)).ok() {
+        .Some(x)=>x.is_null(),
+        .None=>true,
+    }
+}
+
+priv fn bfmt_i64(v: std.json.Value, fallback: i64)->i64 {
+    v.as_i64()??fallback
+}
+
+priv fn bfmt_clen(s: str)->u64 { std.text.char_count(s) }
+
+priv fn bfmt_take_chars(s: str, n: u64)->str {
+    let b:[u8]=s
+    let count=0u64
+    let i=0u64
+    while i<b.len && count<n {
+        let step=std.text.scalar_len(b[i])
+        if step==0u64 { step=1u64 }
+        if i+step>b.len { break }
+        i+=step
+        count+=1u64
+    }
+    bfmt_str_slice(s,0u64,i)
+}
+
+priv fn bfmt_pad_end(s: str, width: u64)->str {
+    let n=bfmt_clen(s)
+    if n>=width { s.clone() }
+    else { "${s.clone()}${std.text.repeat(" ",width-n)}" }
+}
+
+priv fn bfmt_pad_start(s: str, width: u64)->str {
+    let n=bfmt_clen(s)
+    if n>=width { s.clone() }
+    else { "${std.text.repeat(" ",width-n)}${s.clone()}" }
+}
+
+priv fn bfmt_str_slice(s: str, from: u64, to: u64)->str {
+    let b:[u8]=s
+    if from>=to || from>=b.len { return "" }
+    let end=if to>b.len { b.len } else { to }
+    std.text.from_utf8_slice(b[from..end]) ?? ""
+}
+
+priv fn bfmt_char_count_ascii(s: str)->u64 { s.len }
+
+priv fn bfmt_map_get(m: Map<str,str>, key: str, fallback: str)->str {
+    match m.lookup(key) {
+        .Some(v)=>v,
+        .None=>fallback,
+    }
+}
+
+priv fn bfmt_map_has(m: Map<str,str>, key: str)->bool {
+    m.lookup(key).is_some()
+}
+
+// ---------- terminal text ----------
+
+priv fn bfmt_terminal_text(s: str)->str {
+    let b:[u8]=s
+    let out=""
+    let start=0u64
+    let i=0u64
+    while i<b.len {
+        let c=b[i]
+        if c==13u8 && i+1u64<b.len && b[i+1u64]==10u8 {
+            out.push(bfmt_str_slice(s,start,i))
+            out.push("\n")
+            i+=2u64
+            start=i
+            continue
+        }
+        if c<=8u8 || (c>=11u8 && c<=31u8) {
+            out.push(bfmt_str_slice(s,start,i))
+            out.push(std.text.from_scalar(0x2400u32+c.to_u32()))
+            i+=1u64
+            start=i
+            continue
+        }
+        if c==127u8 {
+            out.push(bfmt_str_slice(s,start,i))
+            out.push(std.text.from_scalar(0x2421u32))
+            i+=1u64
+            start=i
+            continue
+        }
+        if c==0xC2u8 && i+1u64<b.len && b[i+1u64]>=0x80u8 && b[i+1u64]<=0x9Fu8 {
+            out.push(bfmt_str_slice(s,start,i))
+            out.push(std.text.from_scalar(0xFFFDu32))
+            i+=2u64
+            start=i
+            continue
+        }
+        i+=1u64
+    }
+    out.push(bfmt_str_slice(s,start,b.len))
+    out
+}
+
+priv fn bfmt_line_text(s: str)->str {
+    let t=bfmt_terminal_text(s.clone())
+    std.text.replace(std.text.replace(t,"\t","␉"),"\n","␊")
+}
+
+// ---------- time and numbers ----------
+
+priv fn bfmt_parse_ms(iso: str)->Option<i64> {
+    match (try std.time.parse_rfc3339(iso)).ok() {
+        .Some(ts)=>.Some(ts.ns/1_000_000i64),
+        .None=>.None,
+    }
+}
+
+priv fn bfmt_ago(iso: str, now: i64)->str {
+    let t=bfmt_parse_ms(iso.clone()) ?? return ""
+    let diff=now-t
+    let ms=if diff>0i64 { diff } else { 0i64 }
+    let seconds=(ms+500i64)/1000i64
+    if seconds<60i64 { return "${seconds}s" }
+    if seconds<3600i64 { return "${seconds/60i64}m" }
+    if seconds<86400i64 { return "${seconds/3600i64}h" }
+    "${seconds/86400i64}d"
+}
+
+priv fn bfmt_span(ms: i64)->str {
+    let raw=(ms+500i64)/1000i64
+    let rest=if raw<0i64 { 0i64 } else { raw }
+    let out=""
+    let units=["d","h","m","s"]
+    let sizes=[86400i64,3600i64,60i64,1i64]
+    for i in 0u64..4u64 {
+        let size=sizes[i]
+        if rest>=size {
+            let n=rest/size
+            out.push("${n}${units[i]}")
+            rest=rest%size
+        }
+    }
+    if out=="" { "0s" } else { out }
+}
+
+priv fn bfmt_lease_left_until(until: str, now: i64)->str {
+    let t=bfmt_parse_ms(until.clone()) ?? now
+    let ms=t-now
+    if ms<=0i64 { return "0s" }
+    if ms<60_000i64 {
+        let secs=(ms+999i64)/1000i64
+        return bfmt_span(secs*1000i64)
+    }
+    let mins=(ms+30_000i64)/60_000i64
+    bfmt_span(mins*60_000i64)
+}
+
+priv fn bfmt_file_size(bytes: i64)->str {
+    if bytes<1024i64 { return "${bytes} B" }
+    if bytes<1048576i64 {
+        let kb=(bytes+512i64)/1024i64
+        return "${kb} KB"
+    }
+    let scaled=(bytes*10i64*100i64+1048576i64*50i64)/(1048576i64*100i64)
+    let whole=scaled/10i64
+    let frac=scaled%10i64
+    "${whole}.${frac} MB"
+}
+
+// ---------- emoji ----------
+
+priv fn bfmt_emoji_shown(name: str)->str {
+    let n=if name=="+1" || name=="thumbsup" {"thumbs_up"}
+        else if name=="-1" || name=="thumbsdown" {"thumbs_down"}
+        else if name=="slightly_smiling_face" {"smile"}
+        else if name=="laughing" || name=="satisfied" || name=="joy" {"laugh"}
+        else if name=="thinking_face" {"thinking"}
+        else if name=="cry" || name=="white_frowning_face" {"sad"}
+        else if name=="sob" {"cry"}
+        else if name=="heart_eyes" {"love_eyes"}
+        else if name=="sunglasses" {"cool"}
+        else if name=="open_mouth" {"surprised"}
+        else if name=="neutral_face" {"neutral"}
+        else if name=="nauseated_face" {"sick"}
+        else if name=="exploding_head" {"mind_blown"}
+        else if name=="grimacing" {"grimace"}
+        else if name=="hugging_face" {"hug"}
+        else if name=="zany_face" {"zany"}
+        else if name=="white_check_mark" || name=="heavy_check_mark" {"check"}
+        else if name=="heavy_multiplication_x" {"x"}
+        else if name=="octagonal_sign" {"stop"}
+        else if name=="information_source" {"info"}
+        else if name=="zap" {"lightning"}
+        else if name=="large_green_circle" {"green_circle"}
+        else if name=="large_yellow_circle" {"yellow_circle"}
+        else if name=="large_blue_circle" {"blue_circle"}
+        else if name=="tada" || name=="partying_face" {"party"}
+        else if name=="confetti_ball" {"confetti"}
+        else if name=="first_place_medal" {"medal"}
+        else if name=="bulb" {"lightbulb"}
+        else if name=="pushpin" {"pin"}
+        else if name=="mega" {"megaphone"}
+        else if name=="speech_balloon" {"speech_bubble"}
+        else if name=="inbox_tray" {"inbox"}
+        else if name=="outbox_tray" {"outbox"}
+        else if name=="file_folder" {"folder"}
+        else if name=="page_facing_up" {"file"}
+        else if name=="chart_with_upwards_trend" {"chart_up"}
+        else if name=="chart_with_downwards_trend" {"chart_down"}
+        else if name=="arrows_counterclockwise" {"refresh"}
+        else if name=="sunny" {"sun"}
+        else if name=="rain_cloud" {"rain"}
+        else if name=="snowflake" {"snow"}
+        else { name.clone() }
+    if n=="100" { return "💯" }
+    if n=="thumbs_up" { return "👍" }
+    if n=="thumbs_down" { return "👎" }
+    if n=="clap" { return "👏" }
+    if n=="wave" { return "👋" }
+    if n=="pray" { return "🙏" }
+    if n=="muscle" { return "💪" }
+    if n=="ok_hand" { return "👌" }
+    if n=="point_up" { return "👆" }
+    if n=="point_down" { return "👇" }
+    if n=="point_left" { return "👈" }
+    if n=="point_right" { return "👉" }
+    if n=="raised_hands" { return "🙌" }
+    if n=="shrug" { return "🤷" }
+    if n=="facepalm" { return "🤦" }
+    if n=="heart" { return "❤️" }
+    if n=="smile" { return "😊" }
+    if n=="laugh" { return "😂" }
+    if n=="thinking" { return "🤔" }
+    if n=="sad" { return "😢" }
+    if n=="cry" { return "😭" }
+    if n=="angry" { return "😠" }
+    if n=="love_eyes" { return "😍" }
+    if n=="cool" { return "😎" }
+    if n=="wink" { return "😉" }
+    if n=="surprised" { return "😮" }
+    if n=="worried" { return "😟" }
+    if n=="confused" { return "😕" }
+    if n=="neutral" { return "😐" }
+    if n=="sleeping" { return "😴" }
+    if n=="sick" { return "🤢" }
+    if n=="mind_blown" { return "🤯" }
+    if n=="relieved" { return "😌" }
+    if n=="grimace" { return "😬" }
+    if n=="rolling_eyes" { return "🙄" }
+    if n=="hug" { return "🤗" }
+    if n=="zany" { return "🤪" }
+    if n=="check" { return "✅" }
+    if n=="x" { return "❌" }
+    if n=="question" { return "❓" }
+    if n=="exclamation" { return "❗" }
+    if n=="warning" { return "⚠️" }
+    if n=="stop" { return "🛑" }
+    if n=="info" { return "ℹ️" }
+    if n=="fire" { return "🔥" }
+    if n=="star" { return "⭐" }
+    if n=="sparkles" { return "✨" }
+    if n=="lightning" { return "⚡" }
+    if n=="boom" { return "💥" }
+    if n=="eyes" { return "👀" }
+    if n=="green_circle" { return "🟢" }
+    if n=="yellow_circle" { return "🟡" }
+    if n=="red_circle" { return "🔴" }
+    if n=="blue_circle" { return "🔵" }
+    if n=="white_circle" { return "⚪" }
+    if n=="black_circle" { return "⚫" }
+    if n=="rocket" { return "🚀" }
+    if n=="party" { return "🎉" }
+    if n=="confetti" { return "🎊" }
+    if n=="balloon" { return "🎈" }
+    if n=="gift" { return "🎁" }
+    if n=="trophy" { return "🏆" }
+    if n=="medal" { return "🥇" }
+    if n=="lightbulb" { return "💡" }
+    if n=="gear" { return "⚙️" }
+    if n=="wrench" { return "🔧" }
+    if n=="hammer" { return "🔨" }
+    if n=="bug" { return "🐛" }
+    if n=="link" { return "🔗" }
+    if n=="lock" { return "🔒" }
+    if n=="unlock" { return "🔓" }
+    if n=="key" { return "🔑" }
+    if n=="pin" { return "📌" }
+    if n=="memo" { return "📝" }
+    if n=="clipboard" { return "📋" }
+    if n=="calendar" { return "📅" }
+    if n=="clock" { return "🕐" }
+    if n=="hourglass" { return "⏳" }
+    if n=="bell" { return "🔔" }
+    if n=="megaphone" { return "📢" }
+    if n=="speech_bubble" { return "💬" }
+    if n=="email" { return "📧" }
+    if n=="inbox" { return "📥" }
+    if n=="outbox" { return "📤" }
+    if n=="package" { return "📦" }
+    if n=="folder" { return "📁" }
+    if n=="file" { return "📄" }
+    if n=="chart_up" { return "📈" }
+    if n=="chart_down" { return "📉" }
+    if n=="coffee" { return "☕" }
+    if n=="pizza" { return "🍕" }
+    if n=="beer" { return "🍺" }
+    if n=="arrow_up" { return "⬆️" }
+    if n=="arrow_down" { return "⬇️" }
+    if n=="arrow_left" { return "⬅️" }
+    if n=="arrow_right" { return "➡️" }
+    if n=="refresh" { return "🔄" }
+    if n=="sun" { return "☀️" }
+    if n=="cloud" { return "☁️" }
+    if n=="rain" { return "🌧️" }
+    if n=="snow" { return "❄️" }
+    if n=="rainbow" { return "🌈" }
+    if n=="rotating_light" { return "🚨" }
+    if n=="ship" { return "🚢" }
+    ":${name.clone()}:"
+}
+
+// ---------- actors and profiles ----------
+
+priv fn bfmt_actor_parts(actor: str)->(str, Option<str>) {
+    let b:[u8]=actor
+    let plus=(try std.text.find(actor.clone(),"+")).ok()
+    if plus is .Some(idx) {
+        return (bfmt_str_slice(actor,0u64,idx), .Some(bfmt_str_slice(actor,idx+1u64,b.len)))
+    }
+    (actor.clone(), .None)
+}
+
+priv fn bfmt_is_profile_name(name: str)->bool {
+    if name.len==0u64 || name.len>128u64 { return false }
+    let b:[u8]=name
+    let seg_start=0u64
+    let first_seg=true
+    let i=0u64
+    while i<=b.len {
+        if i==b.len || b[i]==47u8 {
+            let slen=i-seg_start
+            if slen==0u64 { return false }
+            let sc=b[seg_start]
+            let alpha=(sc>=65u8&&sc<=90u8)||(sc>=97u8&&sc<=122u8)
+            let digit=sc>=48u8&&sc<=57u8
+            if first_seg {
+                if !alpha { return false }
+                for j in seg_start+1u64..i {
+                    let c=b[j]
+                    let ca=(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)
+                    let cd=c>=48u8&&c<=57u8
+                    if !(ca||cd||c==45u8) { return false }
+                }
+            } else {
+                if !(alpha||digit) { return false }
+                if slen>1u64 {
+                    let last=b[i-1u64]
+                    let la=(last>=65u8&&last<=90u8)||(last>=97u8&&last<=122u8)
+                    let ld=last>=48u8&&last<=57u8
+                    if !(la||ld) { return false }
+                }
+                for j in seg_start+1u64..i {
+                    let c=b[j]
+                    let ca=(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)
+                    let cd=c>=48u8&&c<=57u8
+                    if !(ca||cd||c==45u8||c==95u8) { return false }
+                }
+            }
+            if i==b.len { return true }
+            seg_start=i+1u64
+            first_seg=false
+        }
+        i+=1u64
+    }
+    false
+}
+
+priv fn bfmt_name_of(actor: std.json.Value, id: str)->str {
+    let base=bjson_str(actor,"name","")
+    let parts=bfmt_actor_parts(id.clone())
+    let profile=parts.1
+    match profile {
+        .None=>base,
+        .Some(prof)=>{
+            if !bfmt_is_profile_name(prof.clone()) { return base }
+            let slash=(try std.text.find(prof.clone(),"/")).ok()
+            match slash {
+                .Some(idx)=>"${base}${bfmt_str_slice(prof,idx,prof.len)}",
+                .None=>base,
+            }
+        },
+    }
+}
+
+priv fn bfmt_via_text(via: std.json.Value)->str {
+    let name=bjson_str(via,"name","")
+    let env=bjson_str(via,"environment","")
+    let suffix=if env!="" && env!="production" {" (${env})"} else {""}
+    "via ${name}${suffix}"
+}
+
+priv fn bfmt_via(v: std.json.Value)->Option<str> {
+    match (try v.get("via")).ok() {
+        .Some(x)=>{
+            if x.is_null() || !x.is_object() { return .None }
+            .Some(bfmt_via_text(x))
+        },
+        .None=>.None,
+    }
+}
+
+priv fn bfmt_shown_actor(actor: std.json.Value, id: str)->str {
+    let name=bfmt_name_of(actor,id)
+    match bfmt_via(actor) {
+        .Some(v)=>"${name} ${v}",
+        .None=>name,
+    }
+}
+
+priv fn bfmt_actor_name(actor: std.json.Value)->str {
+    bfmt_shown_actor(actor,bjson_str(actor,"id",""))
+}
+
+priv fn bfmt_author_name(message: std.json.Value)->str {
+    let author=get(message,"author")
+    if author.is_object() {
+        let by=get(message,"by")
+        let actor=bjson_str(by,"actor","")
+        return bfmt_shown_actor(author,actor)
+    }
+    bjson_str(get(message,"by"),"actor","")
+}
+
+priv fn bfmt_who(me: std.json.Value)->str {
+    let actor=bjson_str(me,"actor","")
+    bfmt_shown_actor(me,actor)
+}
+
+// ---------- mentions and message blocks ----------
+
+priv fn bfmt_in_ranges(ranges: Vec<(u64,u64)>, at: u64)->bool {
+    for r in ranges {
+        if at>=r.0 && at<r.1 { return true }
+    }
+    false
+}
+
+priv fn bfmt_mention_masks(s: str)->Vec<(u64,u64)> {
+    let b:[u8]=s
+    let ranges: Vec<(u64,u64)>=Vec.new()
+    // Fenced code first.
+    let i=0u64
+    while i+2u64<b.len {
+        if b[i]==96u8 && b[i+1u64]==96u8 && b[i+2u64]==96u8 {
+            match (try std.text.find_from(s.clone(),"```",i+3u64)).ok() {
+                .Some(close)=>{
+                    ranges.push((i,close+3u64))
+                    i=close+3u64
+                },
+                .None=>{
+                    ranges.push((i,b.len))
+                    i=b.len
+                },
+            }
+            continue
+        }
+        i+=1u64
+    }
+    // Inline code outside fences.
+    i=0u64
+    while i<b.len {
+        if !bfmt_in_ranges(ranges.clone(),i) && b[i]==96u8 {
+            let j=i+1u64
+            let found=false
+            while j<b.len && !found {
+                if b[j]==10u8 { break }
+                if b[j]==96u8 {
+                    ranges.push((i,j+1u64))
+                    i=j+1u64
+                    found=true
+                } else { j+=1u64 }
+            }
+            if found { continue }
+        }
+        i+=1u64
+    }
+    ranges
+}
+
+priv fn bfmt_is_word_byte(c: u8)->bool {
+    (c>=48u8&&c<=57u8) || (c>=65u8&&c<=90u8) || (c>=97u8&&c<=122u8) || c==95u8
+}
+
+priv fn bfmt_replace_mentions(text: str, handles: Map<str,str>)->str {
+    let b:[u8]=text
+    let masks=bfmt_mention_masks(text.clone())
+    let out=""
+    let last=0u64
+    let i=0u64
+    while i<b.len {
+        if b[i]==64u8 && i+1u64<b.len && b[i+1u64]==91u8 && !bfmt_in_ranges(masks.clone(),i) {
+            let ok_prev=if i==0u64 { true } else {
+                let p=b[i-1u64]
+                !(bfmt_is_word_byte(p) || p==64u8 || p==46u8 || p==45u8)
+            }
+            if ok_prev {
+                let j=i+2u64
+                while j<b.len && b[j]!=93u8 && b[j]!=32u8 && b[j]!=9u8 && b[j]!=10u8 && b[j]!=13u8 { j+=1u64 }
+                if j<b.len && b[j]==93u8 && j>i+2u64 {
+                    let actor=bfmt_str_slice(text,i+2u64,j)
+                    match handles.lookup(actor.clone()) {
+                        .Some(handle)=>{
+                            out.push(bfmt_str_slice(text,last,i))
+                            out.push("@")
+                            out.push(handle)
+                            last=j+1u64
+                            i=j+1u64
+                            continue
+                        },
+                        .None=>{},
+                    }
+                }
+            }
+        }
+        i+=1u64
+    }
+    out.push(bfmt_str_slice(text,last,b.len))
+    out
+}
+
+priv fn bfmt_shown_text(message: std.json.Value, handles: Map<str,str>)->str {
+    let text=bjson_str(message,"text","")
+    let said=bfmt_replace_mentions(text.clone(),handles)
+    // Blocks with data are rewritten only when the board listed them; plain
+    // prose and bot text pass through.
+    let blocks=get(message,"blocks")
+    if !blocks.is_array() || blocks.len()==0u64 { return said }
+    if said!=text { return said }
+    // Fixtures without blocks take the fast path above; simple inline data block
+    // rendering is handled by findBlocks in future work.
+    said
+}
+
+priv fn bfmt_indent(text: str, prefix: str)->str {
+    let lines=std.text.split(text,"\n")
+    let out=""
+    for i in 0u64..lines.len() {
+        if i>0u64 { out.push("\n") }
+        out.push("${prefix}${lines[i]}")
+    }
+    out
+}
+
+priv fn bfmt_labels(message: std.json.Value)->str {
+    let labels=get(message,"labels")
+    if !labels.is_object() { return "" }
+    let parts: Vec<str>=Vec.new()
+    if labels is .Object{keys, values} {
+        for i in 0u64..keys.len() {
+            let v=values.get(i).as_str()??""
+            parts.push("${keys.get(i)}=${bfmt_line_text(v)}")
+        }
+    }
+    if parts.len()==0u64 { return "" }
+    "  [${std.text.join(parts," ")}]"
+}
+
+priv fn bfmt_handles_of(messages: Vec<std.json.Value>, more: Map<str,str>)->Map<str,str> {
+    let m=Map.new<str,str>()
+    for (k,v) in more.entries() { m.insert(k.clone(),v.clone()) }
+    for message in messages {
+        let author=get(message,"author")
+        if author.is_object() {
+            let actor=bjson_str(get(message,"by"),"actor","")
+            let handle=bjson_str(author,"handle","")
+            if actor!="" && handle!="" { m.insert(actor,handle) }
+        }
+    }
+    m
+}
+
+priv fn bfmt_reaction_names(messages: Vec<std.json.Value>, names: Map<str,str>)->Map<str,str> {
+    let m=Map.new<str,str>()
+    for (k,v) in names.entries() { m.insert(k.clone(),v.clone()) }
+    for message in messages {
+        let author=get(message,"author")
+        if author.is_object() {
+            let actor=bjson_str(get(message,"by"),"actor","")
+            if actor!="" { m.insert(actor,bfmt_author_name(message)) }
+        }
+    }
+    m
+}
+
+priv fn bfmt_reaction_names_lookup(names: Map<str,str>, id: str)->str {
+    bfmt_map_get(names,id.clone(),id)
+}
+
+priv fn bfmt_reactions(message: std.json.Value, names: Map<str,str>)->str {
+    let reactions=get(message,"reactions")
+    if !reactions.is_object() { return "" }
+    let groups: Vec<str>=Vec.new()
+    if reactions is .Object{keys, values} {
+        for i in 0u64..keys.len() {
+            let emoji=keys.get(i).clone()
+            let actors=values.get(i)
+            if !actors.is_array() { continue }
+            let shown_parts: Vec<str>=Vec.new()
+            let take=if actors.len()>3u64 { 3u64 } else { actors.len() }
+            for j in 0u64..take {
+                let id=at(actors,j).as_str()??""
+                shown_parts.push(bfmt_reaction_names_lookup(names,id))
+            }
+            let shown=std.text.join(shown_parts,", ")
+            let more=if actors.len()>3u64 { " +${actors.len()-3u64}" } else { "" }
+            groups.push("${bfmt_emoji_shown(emoji)} ${shown}${more}")
+        }
+    }
+    if groups.len()==0u64 { return "" }
+    std.text.join(groups,"   ")
+}
+
+priv fn bfmt_note_line(text: str, max: u64)->str {
+    let trimmed=std.text.trim(text)
+    let line="${trimmed}"
+    match (try std.text.find(trimmed.clone(),"\n")).ok() {
+        .Some(idx)=>{ line="${std.text.trim_end(bfmt_str_slice(trimmed,0u64,idx))}" },
+        .None=>{},
+    }
+    if bfmt_clen(line)>max {
+        if max==0u64 { return "…" }
+        return "${bfmt_take_chars(line,max-1u64)}…"
+    }
+    line.clone()
+}
+
+priv fn bfmt_profile_of(actor: str)->str {
+    match (try std.text.rfind(actor.clone(),"+")).ok() {
+        .Some(idx)=>bfmt_str_slice(actor,idx+1u64,actor.len),
+        .None=>actor,
+    }
+}
+
+priv fn bfmt_first_line(message: std.json.Value, max: u64, handles: Map<str,str>)->str {
+    if bjson_bool(message,"deleted",false) { return "(message removed)" }
+    let text=std.text.trim(bfmt_shown_text(message,handles))
+    let atts=get(message,"attachments")
+    let files=if atts.is_array() { atts.len() } else { 0u64 }
+    if text=="" {
+        if files>0u64 {
+            let word=if files==1u64 {"file"} else {"files"}
+            return "(${files} ${word})"
+        }
+        return "(no text)"
+    }
+    let lines=std.text.split(text,"\n")
+    let line=if lines.len()>0u64 { lines[0] } else { "" }
+    let shown=if lines.len()>1u64 {
+        "${std.text.trim_end(line.clone())} …"
+    } else { line.clone() }
+    if bfmt_clen(shown)>max {
+        if max==0u64 { return "…" }
+        return "${bfmt_take_chars(line,max-1u64)}…"
+    }
+    shown
+}
+
+priv fn bfmt_named(names: Map<str,str>, id: str)->str {
+    bfmt_map_get(names,id.clone(),id)
+}
+
+priv fn bfmt_task_state(message: std.json.Value, task: std.json.Value, names: Map<str,str>, now: i64)->str {
+    let parts: Vec<str>=Vec.new()
+    let state=bjson_str(task,"state","")
+    if state=="claimed" {
+        let claim=get(task,"claim")
+        if claim.is_object() {
+            let actor=bjson_str(claim,"actor","")
+            let until=bjson_str(claim,"until","")
+            parts.push("claimed by ${bfmt_named(names,actor)}")
+            let t=bfmt_parse_ms(until.clone()) ?? now
+            let left=t-now
+            if left>0i64 { parts.push("${bfmt_lease_left_until(until,now)} left") }
+            else { parts.push("its lease ran out") }
+        } else { parts.push(state) }
+    } else if state=="blocked" {
+        let blocked=get(task,"blocked")
+        if blocked.is_object() {
+            parts.push("blocked")
+            let kind=bjson_str(blocked,"kind","")
+            if kind!="" { parts.push(kind) }
+            parts.push(bfmt_note_line(bjson_str(blocked,"reason",""),60u64))
+        } else { parts.push(state) }
+    } else if state=="completed" {
+        parts.push("completed")
+        let result=bjson_str(task,"result","")
+        if result!="" { parts.push(bfmt_note_line(result,60u64)) }
+    } else if state=="failed" || state=="canceled" {
+        parts.push(state)
+        let reason=bjson_str(task,"reason","")
+        if reason!="" { parts.push(bfmt_note_line(reason,60u64)) }
+    } else {
+        parts.push(state)
+    }
+    let needs=get(task,"needs")
+    if needs.is_array() && needs.len()>0u64 {
+        let ns: Vec<str>=Vec.new()
+        for i in 0u64..needs.len() { ns.push("#${at(needs,i).as_str()??""}") }
+        parts.push("needs ${std.text.join(ns," ")}")
+    }
+    let forv=get(task,"for")
+    if !forv.is_null() {
+        let s=if forv.is_str() { forv.as_str()??"" } else { "" }
+        if s!="" { parts.push("for ${bfmt_profile_of(s)}") }
+    }
+    let owner=bjson_str(task,"owner","")
+    let principal=bjson_str(get(message,"by"),"principal","")
+    if owner!="" && owner!=principal {
+        parts.push("owner ${bfmt_named(names,owner)}")
+    }
+    std.text.join(parts," · ")
+}
+
+priv fn bfmt_embed(link: std.json.Value, pad: str)->Vec<str> {
+    let lines: Vec<str>=Vec.new()
+    let snapshot=get(link,"snapshot")
+    if snapshot.is_null() {
+        let unavailable=bjson_str(link,"unavailable","")
+        if unavailable=="preview_removed" { return lines }
+        let why=if unavailable!="" { unavailable } else { "unknown" }
+        lines.push("${pad}↪ ${bjson_str(link,"url","")} (couldn't read it: ${why})")
+        return lines
+    }
+    let author=bjson_str(snapshot,"author","")
+    let mid=(try link.get("message")).ok() ?? std.json.Value.Null
+    let idpart=if !mid.is_null() { " · #${mid.as_str()??""}" } else { "" }
+    lines.push("${pad}↪ ${author}${idpart} · ${bjson_str(link,"url","")}")
+    let text=std.text.trim(bjson_str(snapshot,"text",""))
+    let textlines=if text!="" { std.text.split(text,"\n") } else { Vec.new<str>() }
+    let limit=if textlines.len()>12u64 { 12u64 } else { textlines.len() }
+    for i in 0u64..limit { lines.push("${pad}> ${textlines[i]}") }
+    if textlines.len()>12u64 { lines.push("${pad}> …") }
+    let files=get(snapshot,"files")
+    if files.is_array() {
+        for i in 0u64..files.len() {
+            let f=at(files,i)
+            let att=get(f,"attachment")
+            if att.is_object() {
+                lines.push("${pad}> file ${bjson_str(att,"name","")} · ${bjson_str(att,"type","")} · ${bfmt_file_size(bfmt_i64(get(att,"size"),0i64))} · ${bjson_str(att,"id","")}")
+            } else {
+                let url=bjson_str(f,"url","")
+                let tail=if url!="" { " ${url}" } else { "" }
+                lines.push("${pad}> file ${bjson_str(f,"name","")}${tail}")
+            }
+        }
+    }
+    lines
+}
+
+priv fn bfmt_message(message: std.json.Value, reply: bool, names: Map<str,str>, handles: Map<str,str>, now: i64)->str {
+    let pad=if reply {"    "} else {"      "}
+    let head_prefix=if reply {"  ↳ "} else {""}
+    let id=bjson_str(message,"id","")
+    let edited=if bjson_str(message,"editedAt","")!="" {" (edited)"} else {""}
+    let schedule=get(message,"schedule")
+    let sched=if schedule.is_object() {" · scheduled ${bjson_str(schedule,"id","")}"} else {""}
+    let head="${head_prefix}#${id}  ${bfmt_author_name(message)} · ${bfmt_ago(bjson_str(message,"createdAt",""),now)}${edited}${sched}${bfmt_labels(message)}"
+    let body=if bjson_bool(message,"deleted",false) {"${pad}(message removed)"} else {bfmt_indent(bfmt_shown_text(message,handles),pad)}
+    let lines: Vec<str>=Vec.new()
+    lines.push(head)
+    lines.push(body)
+    let task=get(message,"task")
+    if task.is_object() {
+        lines.push("${pad}task  ${bfmt_task_state(message,task,names,now)}")
+    }
+    let atts=get(message,"attachments")
+    if atts.is_array() {
+        for i in 0u64..atts.len() {
+            let a=at(atts,i)
+            lines.push("${pad}file ${bjson_str(a,"name","")} · ${bjson_str(a,"type","")} · ${bfmt_file_size(bfmt_i64(get(a,"size"),0i64))} · ${bjson_str(a,"id","")}")
+        }
+    }
+    if !bjson_bool(message,"deleted",false) {
+        let links=get(message,"links")
+        if links.is_array() {
+            for i in 0u64..links.len() {
+                for line in bfmt_embed(at(links,i),pad) { lines.push(line.clone()) }
+            }
+        }
+    }
+    let reacted=bfmt_reactions(message,names)
+    if reacted!="" { lines.push("${pad}${reacted}") }
+    let undelivered=get(message,"undelivered")
+    if undelivered.is_object() {
+        if undelivered is .Object{keys, values} {
+            for i in 0u64..keys.len() {
+                lines.push("${pad}✗ didn't reach ${keys.get(i)}: ${values.get(i).as_str()??""}")
+            }
+        }
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn bfmt_threads(messages: Vec<std.json.Value>, known: Map<str,str>, mentioned: Map<str,str>, now: i64)->str {
+    let names=bfmt_reaction_names(messages.clone(),known.clone())
+    let handles=bfmt_handles_of(messages.clone(),mentioned)
+    let roots: Vec<std.json.Value>=Vec.new()
+    let orphans: Vec<std.json.Value>=Vec.new()
+    let reply_lists: Vec<Vec<std.json.Value>>=Vec.new()
+    for m in messages.clone() {
+        let re=get(m,"re")
+        if re.is_null() {
+            roots.push(m.clone())
+        }
+    }
+    // Replies grouped by root, preserving message order.
+    for root in roots.clone() {
+        let id=bjson_str(root,"id","")
+        let group: Vec<std.json.Value>=Vec.new()
+        for m in messages.clone() {
+            let re=get(m,"re")
+            if re.is_str() && re.as_str()==.Some(id.clone()) { group.push(m.clone()) }
+        }
+        reply_lists.push(group)
+    }
+    let root_ids: Vec<str>=Vec.new()
+    for root in roots.clone() { root_ids.push(bjson_str(root,"id","")) }
+    for m in messages.clone() {
+        let re=get(m,"re")
+        if re.is_str() {
+            let rid=re.as_str()??""
+            if !bstr_has(root_ids,rid) { orphans.push(m.clone()) }
+        }
+    }
+    let blocks: Vec<str>=Vec.new()
+    for i in 0u64..roots.len() {
+        let root=roots[i]
+        let group=reply_lists[i]
+        let part="${bfmt_message(root,false,names.clone(),handles.clone(),now)}"
+        let block=part
+        for r in group {
+            block.push("\n")
+            block.push(bfmt_message(r,true,names.clone(),handles.clone(),now))
+        }
+        blocks.push(block)
+    }
+    for r in orphans {
+        let re=bjson_str(r,"re","")
+        blocks.push("(in thread #${re})\n${bfmt_message(r,true,names.clone(),handles.clone(),now)}")
+    }
+    std.text.join(blocks,"\n\n")
+}
+
+priv fn bfmt_thread_summaries(threads: Vec<std.json.Value>, channel: bool, more: Map<str,str>, now: i64)->str {
+    let flat: Vec<std.json.Value>=Vec.new()
+    for t in threads.clone() {
+        let m=get(t,"message")
+        let last=get(t,"last")
+        flat.push(m.clone())
+        if last.is_object() { flat.push(last) }
+    }
+    let handles=bfmt_handles_of(flat,more)
+    let blocks: Vec<str>=Vec.new()
+    for t in threads {
+        let m=get(t,"message")
+        let last=get(t,"last")
+        let replies=bfmt_i64(get(t,"replies"),0i64)
+        let where=if channel {"${bjson_str(m,"channel","")}  "} else {""}
+        let head="#${bjson_str(m,"id","")}  ${where}${bfmt_author_name(m)} · ${bfmt_ago(bjson_str(m,"createdAt",""),now)}${bfmt_labels(m)}"
+        let activity=if last.is_object() {
+            let rp=if replies==1i64 {"1 reply"} else {"${replies} replies"}
+            "${rp} · last #${bjson_str(last,"id","")} ${bfmt_author_name(last)} · ${bfmt_ago(bjson_str(last,"createdAt",""),now)}"
+        } else {"no replies"}
+        let counted_parts: Vec<str>=Vec.new()
+        let reactions=get(m,"reactions")
+        if reactions is .Object{keys, values} {
+            for i in 0u64..keys.len() {
+                let actors=values.get(i)
+                if actors.is_array() && actors.len()>0u64 {
+                    counted_parts.push("${bfmt_emoji_shown(keys.get(i).clone())} ${actors.len()}")
+                }
+            }
+        }
+        let lines: Vec<str>=Vec.new()
+        lines.push(head)
+        lines.push("      ${bfmt_first_line(m,74u64,handles.clone())}")
+        if counted_parts.len()>0u64 { lines.push("      ${std.text.join(counted_parts,"   ")}") }
+        lines.push("      ${activity}")
+        blocks.push(std.text.join(lines,"\n"))
+    }
+    std.text.join(blocks,"\n\n")
+}
+
+// ---------- generic table ----------
+
+priv fn bfmt_table(rows: Vec<Vec<str>>)->str {
+    if rows.len()==0u64 { return "" }
+    let cols=rows[0].len()
+    let widths: Vec<u64>=Vec.new()
+    for c in 0u64..cols {
+        let width=0u64
+        for r in rows.clone() {
+            if c<r.len() {
+                let w=bfmt_clen(r[c])
+                if w>width { width=w }
+            }
+        }
+        widths.push(width)
+    }
+    let out: Vec<str>=Vec.new()
+    for r in rows {
+        let cells: Vec<str>=Vec.new()
+        for c in 0u64..r.len() {
+            if c+1u64==r.len() { cells.push(r[c].clone()) }
+            else { cells.push(bfmt_pad_end(r[c].clone(),widths[c])) }
+        }
+        out.push(std.text.trim_end(std.text.join(cells,"  ")))
+    }
+    std.text.join(out,"\n")
+}
+
+// ---------- tasks list ----------
+
+priv fn bfmt_task_note(message: std.json.Value, task: std.json.Value, room: u64)->str {
+    let state=bjson_str(task,"state","")
+    let result=bjson_str(task,"result","")
+    let reason=bjson_str(task,"reason","")
+    if state=="completed" && result!="" { return bfmt_note_line(result,room) }
+    if (state=="failed" || state=="canceled") && reason!="" { return bfmt_note_line(reason,room) }
+    if state=="blocked" {
+        let blocked=get(task,"blocked")
+        if blocked.is_object() { return bfmt_note_line(bjson_str(blocked,"reason",""),room) }
+    }
+    let own: Vec<str>=Vec.new()
+    let labels=get(message,"labels")
+    if labels is .Object{keys, values} {
+        for i in 0u64..keys.len() {
+            let k=keys.get(i).clone()
+            if k!="board.task" {
+                let v=values.get(i).as_str()??""
+                own.push("${k}=${bfmt_line_text(v)}")
+            }
+        }
+    }
+    let own_str=std.text.join(own," ")
+    let needs_str=""
+    let needs=get(task,"needs")
+    if state=="waiting" && needs.is_array() && needs.len()>0u64 {
+        let ns: Vec<str>=Vec.new()
+        for i in 0u64..needs.len() { ns.push("#${at(needs,i).as_str()??""}") }
+        needs_str="needs ${std.text.join(ns," ")}"
+    }
+    if own_str!="" && needs_str!="" { return "${own_str}  ${needs_str}" }
+    if own_str!="" { return own_str }
+    needs_str
+}
+
+priv fn bfmt_tasks(tasks: Vec<std.json.Value>, now: i64)->str {
+    let _=now
+    let rows: Vec<Vec<str>>=Vec.new()
+    for t in tasks.clone() {
+        let message=get(t,"message")
+        let task=get(message,"task")
+        let row: Vec<str>=Vec.new()
+        row.push("#${bjson_str(message,"id","")}")
+        let state=if task.is_object() {bjson_str(task,"state","")} else {""}
+        row.push(bfmt_pad_end(state,9u64))
+        row.push(bfmt_pad_end(bfmt_first_line(message,40u64,Map.new<str,str>()),30u64))
+        rows.push(row)
+    }
+    let widest=0u64
+    for row in rows.clone() {
+        let joined=std.text.join(row, "  ")
+        let jl=bfmt_clen(joined)
+        if jl>widest { widest=jl }
+    }
+    let room=if 80u64>widest+2u64 { 80u64-widest-2u64 } else { 0u64 }
+    if room<20u64 { room=20u64 }
+    let all: Vec<Vec<str>>=Vec.new()
+    for i in 0u64..tasks.len() {
+        let t=tasks[i]
+        let message=get(t,"message")
+        let task=get(message,"task")
+        let row: Vec<str>=Vec.new()
+        for c in rows[i].clone() { row.push(c.clone()) }
+        let note=if task.is_object() { bfmt_task_note(message,task,room) } else { "" }
+        row.push(note)
+        all.push(row)
+    }
+    bfmt_table(all)
+}
+
+// ---------- inbox ----------
+
+priv fn bfmt_inbox_number(value: std.json.Value, key: str)->str {
+    let v=get(value,key)
+    if v.is_null() { return "" }
+    if v.is_str() { return v.as_str()??"" }
+    if v.as_i64() is .Some(n) { return "${n}" }
+    ""
+}
+
+priv fn bfmt_inbox(items: Vec<std.json.Value>, more: Map<str,str>, now: i64)->str {
+    let msgs: Vec<std.json.Value>=Vec.new()
+    for item in items.clone() {
+        msgs.push(get(item,"first"))
+        msgs.push(get(item,"last"))
+    }
+    let handles=bfmt_handles_of(msgs,more)
+    let ids: Vec<str>=Vec.new()
+    let chans: Vec<str>=Vec.new()
+    let showns: Vec<std.json.Value>=Vec.new()
+    let notes: Vec<str>=Vec.new()
+    for item in items.clone() {
+        let first=get(item,"first")
+        let last=get(item,"last")
+        let mid=get(item,"message")
+        let id=if !mid.is_null() { bfmt_inbox_number(item,"message") } else { bfmt_inbox_number(item,"thread") }
+        let shown=if mid.is_null() { first } else { last }
+        ids.push("#${id}")
+        chans.push(bjson_str(first,"channel",""))
+        showns.push(shown)
+        let reasons: Vec<str>=Vec.new()
+        let rs=get(item,"reasons")
+        if rs.is_array() {
+            for i in 0u64..rs.len() { reasons.push(at(rs,i).as_str()??"") }
+        }
+        let note=std.text.join(reasons,", ")
+        let unread_task=get(item,"unreadTask")
+        if unread_task.is_str() {
+            let s=unread_task.as_str()??""
+            if s!="" { note.push(" · ${s}") }
+        } else if !unread_task.is_null() {
+            note.push(" · ${std.json.encode(unread_task)}")
+        }
+        let unread=bfmt_i64(get(item,"unread"),0i64)
+        if unread>0i64 { note.push(" · ${unread} new") }
+        let snoozed=get(item,"snoozed")
+        if snoozed.is_str() {
+            let s=snoozed.as_str()??""
+            if s!="" { note.push(" · back in ${bfmt_lease_left_until(s,now)}") }
+        }
+        notes.push(note)
+    }
+    let widest_id=0u64; let widest_chan=0u64; let widest_note=0u64
+    for i in 0u64..ids.len() {
+        let il=bfmt_clen(ids[i]); let cl=bfmt_clen(chans[i]); let nl=bfmt_clen(notes[i])
+        if il>widest_id { widest_id=il }
+        if cl>widest_chan { widest_chan=cl }
+        if nl>widest_note { widest_note=nl }
+    }
+    let taken=widest_id+2u64+widest_chan+2u64+2u64+widest_note
+    let room=if 80u64>taken { 80u64-taken } else { 0u64 }
+    if room<24u64 { room=24u64 }
+    let rows: Vec<Vec<str>>=Vec.new()
+    for i in 0u64..ids.len() {
+        let shown=showns[i]
+        let text="${bfmt_author_name(shown)}: ${bfmt_first_line(shown,room,handles.clone())}"
+        let cell=if bfmt_clen(text)>room {
+            if room==0u64 { "…" } else { "${bfmt_take_chars(text,room-1u64)}…" }
+        } else { text }
+        let row: Vec<str>=Vec.new()
+        row.push(ids[i].clone())
+        row.push(chans[i].clone())
+        row.push(cell)
+        row.push(notes[i].clone())
+        rows.push(row)
+    }
+    bfmt_table(rows)
+}
+
+// ---------- grants ----------
+
+priv fn bfmt_workflow_name(workflow: str)->str {
+    let prefix=".github/workflows/"
+    if std.text.starts_with(workflow.clone(),prefix) {
+        let rest=bfmt_str_slice(workflow,prefix.len,workflow.len)
+        if !std.text.contains(rest.clone(),"/") { return rest }
+    }
+    workflow.clone()
+}
+
+priv fn bfmt_principal_flags(principal: std.json.Value)->str {
+    let kind=bjson_str(principal,"kind","")
+    if kind=="user" {
+        let email=bjson_str(principal,"email","")
+        let id=if email!="" { email } else { bjson_str(principal,"userId","") }
+        return "--user ${id}"
+    }
+    if kind=="project" {
+        let name=bjson_str(principal,"name","")
+        let id=if name!="" { name } else { bjson_str(principal,"projectId","") }
+        let envs: Vec<str>=Vec.new()
+        let arr=get(principal,"environments")
+        if arr.is_array() { for i in 0u64..arr.len() { envs.push(at(arr,i).as_str()??"") } }
+        return "--project ${id} --environment ${std.text.join(envs,",")}"
+    }
+    if kind=="github" {
+        let out="--github ${bjson_str(principal,"repository","")}"
+        if bfmt_has(principal,"workflow") && bjson_str(principal,"workflow","")!="" {
+            out.push(" --workflow ${bfmt_workflow_name(bjson_str(principal,"workflow",""))}")
+        }
+        if bfmt_has(principal,"branch") && bjson_str(principal,"branch","")!="" {
+            out.push(" --git-branch ${bjson_str(principal,"branch","")}")
+        }
+        if bfmt_has(principal,"event") && bjson_str(principal,"event","")!="" {
+            out.push(" --event ${bjson_str(principal,"event","")}")
+        }
+        return out
+    }
+    if kind=="oidc" {
+        let out="--oidc ${bjson_str(principal,"issuer","")}"
+        if bfmt_has(principal,"audience") && bjson_str(principal,"audience","")!="" {
+            out.push(" --audience ${bjson_str(principal,"audience","")}")
+        }
+        let claims=get(principal,"claims")
+        if claims is .Object{keys, values} {
+            for i in 0u64..keys.len() {
+                let name=keys.get(i).clone()
+                let value=values.get(i)
+                if value.is_array() {
+                    for j in 0u64..value.len() {
+                        out.push(" --claim ${name}=${at(value,j).as_str()??""}")
+                    }
+                } else {
+                    out.push(" --claim ${name}=${value.as_str()??""}")
+                }
+            }
+        }
+        return out
+    }
+    if kind=="all-projects" {
+        let envs: Vec<str>=Vec.new()
+        let arr=get(principal,"environments")
+        if arr.is_array() { for i in 0u64..arr.len() { envs.push(at(arr,i).as_str()??"") } }
+        return "--all-projects --environment ${std.text.join(envs,",")}"
+    }
+    if kind=="app" {
+        let name=bjson_str(principal,"name","")
+        let id=if name!="" { name } else { bjson_str(principal,"clientId","") }
+        return "--app ${id}"
+    }
+    "--${kind}"
+}
+
+priv fn bfmt_perms_word(value: std.json.Value, capped: bool)->str {
+    if value.is_str() {
+        let s=value.as_str()??""
+        if s=="all" || s=="manage" { return if capped {"everything your role allows"} else {"everything"} }
+        return s
+    }
+    if value.is_array() {
+        if value.len()==0u64 { return "none" }
+        let parts: Vec<str>=Vec.new()
+        for i in 0u64..value.len() { parts.push(at(value,i).as_str()??"") }
+        return std.text.join(parts,",")
+    }
+    ""
+}
+
+priv fn bfmt_can_has_manage(value: std.json.Value)->bool {
+    if value.is_str() { return value.as_str()==.Some("manage") || value.as_str()==.Some("all") }
+    if value.is_array() {
+        for i in 0u64..value.len() {
+            if at(value,i).as_str()==.Some("manage") { return true }
+        }
+    }
+    false
+}
+
+priv fn bfmt_grant_can(can: std.json.Value, capped: bool)->str {
+    if !can.is_object() { return "" }
+    let patterns: Vec<str>=Vec.new()
+    if can is .Object{keys, values:_} { for i in 0u64..keys.len() { patterns.push(keys.get(i).clone()) } }
+    if patterns.len()==1u64 && patterns[0]=="*" {
+        let all=get(can,"*")
+        if (all.is_str() && all.as_str()==.Some("all")) || bfmt_can_has_manage(all.clone()) {
+            return if capped {"everything your role allows"} else {"everything"}
+        }
+        if all.is_array() {
+            if all.len()==0u64 { return "nothing" }
+            let parts: Vec<str>=Vec.new()
+            for i in 0u64..all.len() { parts.push(at(all,i).as_str()??"") }
+            return std.text.join(parts," ")
+        }
+        if all.is_str() { return all.as_str()??"" }
+        return ""
+    }
+    let parts: Vec<str>=Vec.new()
+    for p in patterns {
+        parts.push("${p}=${bfmt_perms_word(get(can,p.clone()),capped)}")
+    }
+    std.text.join(parts," ")
+}
+
+priv fn bfmt_grant_cells(grant: std.json.Value)->Vec<str> {
+    let row: Vec<str>=Vec.new()
+    row.push(bjson_str(grant,"id",""))
+    let ps=get(grant,"principals")
+    let flags: Vec<str>=Vec.new()
+    if ps.is_array() {
+        for i in 0u64..ps.len() { flags.push(bfmt_principal_flags(at(ps,i))) }
+    }
+    row.push(std.text.join(flags," "))
+    row.push(bfmt_grant_can(get(grant,"can"),bjson_bool(grant,"capped",false)))
+    row
+}
+
+priv fn bfmt_grant_row(grant: std.json.Value)->str {
+    std.text.join(bfmt_grant_cells(grant),"  ")
+}
+
+priv fn bfmt_grants(grants: Vec<std.json.Value>)->str {
+    let rows: Vec<Vec<str>>=Vec.new()
+    for g in grants { rows.push(bfmt_grant_cells(g)) }
+    bfmt_table(rows)
+}
+
+// ---------- schemas ----------
+
+priv fn bfmt_fitted(text: str, width: u64)->str {
+    let collapsed=std.text.join(std.text.split_whitespace(text)," ")
+    let line=std.text.trim(collapsed)
+    if bfmt_clen(line)<=width { return line.clone() }
+    let take=if width>0u64 { width-1u64 } else { 0u64 }
+    "${std.text.trim_end(bfmt_take_chars(line,take))}…"
+}
+
+priv fn bfmt_schemas(schemas: Vec<std.json.Value>, now: i64)->str {
+    let ids: Vec<str>=Vec.new()
+    let regs: Vec<str>=Vec.new()
+    let descs: Vec<str>=Vec.new()
+    for s in schemas {
+        ids.push(bjson_str(s,"id",""))
+        let atv=get(s,"at")
+        let reg=if atv.is_str() { bfmt_ago(atv.as_str()??"",now) } else { "built in" }
+        regs.push(reg)
+        let d=get(s,"description")
+        descs.push(if d.is_str() { d.as_str()??"" } else { "" })
+    }
+    let w0=0u64; let w1=0u64
+    for i in 0u64..ids.len() {
+        let il=bfmt_clen(ids[i]); let rl=bfmt_clen(regs[i])
+        if il>w0 { w0=il }
+        if rl>w1 { w1=rl }
+    }
+    let rows: Vec<str>=Vec.new()
+    for i in 0u64..ids.len() {
+        let head="${bfmt_pad_end(ids[i].clone(),w0)}  ${bfmt_pad_end(regs[i].clone(),w1)}"
+        if descs[i]!="" {
+            let hl=bfmt_clen(head)
+            let room=if 80u64>hl+2u64 { 80u64-hl-2u64 } else { 0u64 }
+            rows.push("${head}  ${bfmt_fitted(descs[i],room)}")
+        } else { rows.push(std.text.trim_end(head)) }
+    }
+    std.text.join(rows,"\n")
+}
+
+priv fn bfmt_pretty_lines(value: std.json.Value, level: u64)->Vec<std.json.Value> {
+    let _=level
+    Vec.new<std.json.Value>()
+}
+
+priv fn bfmt_pretty(v: std.json.Value, level: u64)->Vec<str> {
+    let pad=std.text.repeat(" ",level*2u64)
+    let lines: Vec<str>=Vec.new()
+    if v.is_object() {
+        if v.len()==0u64 {
+            lines.push("${pad}{}")
+            return lines
+        }
+        lines.push("${pad}{")
+        if v is .Object{keys, values} {
+            for i in 0u64..keys.len() {
+                let key_json=std.json.encode(text(keys.get(i).clone()))
+                let child=bfmt_pretty(values.get(i),level+1u64)
+                let child_pad=std.text.repeat(" ",(level+1u64)*2u64)
+                if child.len()>0u64 {
+                    let first=child[0]
+                    let rest=bfmt_str_slice(first,child_pad.len,first.len)
+                    lines.push("${child_pad}${key_json}: ${rest}")
+                    for j in 1u64..child.len() { lines.push(child[j].clone()) }
+                }
+                if i+1u64<keys.len() {
+                    let last=lines.len()-1u64
+                    let _=(try lines.set(last,"${lines[last].clone()},")).ok()
+                }
+            }
+        }
+        lines.push("${pad}}")
+        return lines
+    }
+    if v.is_array() {
+        if v.len()==0u64 {
+            lines.push("${pad}[]")
+            return lines
+        }
+        lines.push("${pad}[")
+        for i in 0u64..v.len() {
+            let child=bfmt_pretty(at(v,i),level+1u64)
+            for j in 0u64..child.len() {
+                let line=child[j].clone()
+                if j+1u64==child.len() && i+1u64<v.len() { line.push(",") }
+                lines.push(line)
+            }
+        }
+        lines.push("${pad}]")
+        return lines
+    }
+    let scalar=std.json.encode(v)
+    lines.push("${pad}${scalar}")
+    lines
+}
+
+priv fn bfmt_schema(schema: std.json.Value)->str {
+    let id=bjson_str(schema,"id","")
+    let desc=bjson_str(schema,"description","")
+    let head=if desc!="" {"${id}  ${desc}"} else {id}
+    let definition=bfmt_pretty(get(schema,"schema"),0u64)
+    let indented: Vec<str>=Vec.new()
+    for line in definition { indented.push("    ${line}") }
+    "${head}\n\n${std.text.join(indented,"\n")}"
+}
+
+// ---------- whoami, channels, actors ----------
+
+priv fn bfmt_access(access: std.json.Value)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    if !access.is_object() { return out }
+    let patterns: Vec<str>=Vec.new()
+    if access is .Object{keys, values:_} { for i in 0u64..keys.len() { patterns.push(keys.get(i).clone()) } }
+    if patterns.len()==1u64 && patterns[0]=="*" {
+        let arr=get(access,"*")
+        if bfmt_can_has_manage(arr) { return out }
+    }
+    if patterns.len()==0u64 {
+        out.push("nothing")
+        return out
+    }
+    let width=0u64
+    for p in patterns.clone() { if p.len>width { width=p.len } }
+    for p in patterns {
+        let perms=get(access,p.clone())
+        let word=if bfmt_can_has_manage(perms.clone()) {"all"}
+            else if !perms.is_array() || perms.len()==0u64 {"nothing"}
+            else {
+                let ws: Vec<str>=Vec.new()
+                for i in 0u64..perms.len() { ws.push(at(perms,i).as_str()??"") }
+                std.text.join(ws," ")
+            }
+        out.push("${bfmt_pad_end(p,width)}  ${word}")
+    }
+    out
+}
+
+priv fn bfmt_whoami(me: std.json.Value, board: str, source: str, now: i64)->str {
+    let lines: Vec<str>=Vec.new()
+    lines.push("${bfmt_who(me)} (${bjson_str(me,"actor","")})")
+    let subjects: Vec<str>=Vec.new()
+    let values: Vec<str>=Vec.new()
+    subjects.push("board".clone()); values.push(board.clone())
+    if source!="" { subjects.push("source".clone()); values.push(source.clone()) }
+    let exp=get(me,"expiresAt")
+    if exp.is_str() {
+        let iso=exp.as_str()??""
+        if iso!="" {
+            let t=bfmt_parse_ms(iso) ?? now
+            let diff=t-now
+            let minutes=if diff>0i64 {(diff+30_000i64)/60_000i64} else {0i64}
+            subjects.push("token")
+            values.push("expires in ${minutes/60i64}h ${minutes%60i64}m")
+        }
+    }
+    let can=(try me.get("can")).ok()
+    if can is .Some(c) {
+        if c.is_object() {
+            let access=bfmt_access(c)
+            for i in 0u64..access.len() {
+                subjects.push(if i==0u64 {"can"} else {""})
+                values.push(access[i].clone())
+            }
+        }
+    }
+    let width=0u64
+    for s in subjects.clone() { if s.len>width { width=s.len } }
+    for i in 0u64..subjects.len() {
+        lines.push("${bfmt_pad_end(subjects[i],width)}  ${values[i]}")
+    }
+    std.text.join(lines,"\n")
+}
+
+priv fn bfmt_channels(page: std.json.Value, prefix: Option<str>, has_after: bool, more_cmd: str)->str {
+    let list=get(page,"channels")
+    let channels: Vec<std.json.Value>=Vec.new()
+    if list.is_array() {
+        for i in 0u64..list.len() { channels.push(at(list,i).clone()) }
+    }
+    channels.sort_by({ a: std.json.Value, b: std.json.Value => std.text.cmp(bjson_str(a,"path",""),bjson_str(b,"path","")) })
+    if channels.len()==0u64 {
+        let has_prefix=prefix is .Some(_)
+        if !has_prefix && !has_after { return "no channels yet" }
+        let under=""
+        if prefix is .Some(p) { under=" under ${p}" }
+        let after=if has_after {" after that page"} else {""}
+        return "no channels${under}${after}"
+    }
+    let lines: Vec<str>=Vec.new()
+    let group=""
+    for ch in channels {
+        let path=bjson_str(ch,"path","")
+        let slash=(try std.text.rfind(path.clone(),"/")).ok()
+        let grp=if slash is .Some(idx) { bfmt_str_slice(path,0u64,idx+1u64) } else { "" }
+        if grp!=group {
+            if grp!="" { lines.push(grp.clone()) }
+            group=grp.clone()
+        }
+        let threads=get(ch,"threads")
+        let messages=get(ch,"messages")
+        let counted=""
+        if !threads.is_null() && !messages.is_null() && threads.as_i64().is_some() && messages.as_i64().is_some() {
+            let tn=bfmt_i64(threads,0i64); let mn=bfmt_i64(messages,0i64)
+            let tw=if tn==1i64 {"thread"} else {"threads"}
+            let mw=if mn==1i64 {"message"} else {"messages"}
+            counted="  ${tn} ${tw} · ${mn} ${mw}"
+            let last=get(ch,"lastIndex")
+            if last.as_i64() is .Some(n) && n!=0i64 { counted.push(" · last #${n}") }
+        }
+        let ind=if grp!="" {"  "} else {""}
+        lines.push("${ind}${path}${counted}")
+    }
+    let out=std.text.join(lines,"\n")
+    if more_cmd!="" { out.push("\n\n(more not shown: ${more_cmd})") }
+    out
+}
+
+priv fn bfmt_actors(actors: Vec<std.json.Value>, more_cmd: str)->str {
+    let lines: Vec<str>=Vec.new()
+    for a in actors {
+        lines.push("@${bjson_str(a,"handle","")}  ${bfmt_actor_name(a)}  ${bjson_str(a,"id","")}")
+    }
+    let out=std.text.join(lines,"\n")
+    if more_cmd!="" { out.push("\n\n(more not shown: ${more_cmd})") }
+    out
+}
+
+// ---------- write confirmations ----------
+
+priv fn bfmt_is_digits(s: str)->bool {
+    if s.len==0u64 { return false }
+    let b:[u8]=s
+    for c in b { if c<48u8 || c>57u8 { return false } }
+    true
+}
+
+priv fn bfmt_message_ref(id: str)->str {
+    if bfmt_is_digits(id.clone()) { return id.clone() }
+    if std.text.starts_with(id.clone(),"msg_") || std.text.starts_with(id.clone(),"thr_") || std.text.starts_with(id.clone(),"key:") {
+        return id.clone()
+    }
+    "#${id}"
+}
+
+priv fn bfmt_mention_lines(mentions: Vec<std.json.Value>)->Vec<str> {
+    let lines: Vec<str>=Vec.new()
+    for m in mentions {
+        let actor=get(m,"actor")
+        if actor.is_object() {
+            let name=bfmt_name_of(actor,bjson_str(actor,"id",""))
+            lines.push("mentioned  ${name}  @${bjson_str(actor,"handle","")}")
+        }
+    }
+    lines
+}
+
+priv fn bfmt_post_human(message: std.json.Value, mentions: Vec<std.json.Value>)->str {
+    let lines: Vec<str>=Vec.new()
+    lines.push(bfmt_message_ref(bjson_str(message,"id","")))
+    for line in bfmt_mention_lines(mentions) { lines.push(line.clone()) }
+    std.text.join(lines,"\n")
+}
+
+priv fn bfmt_done_human(id: str, outcome: str, mentions: Vec<std.json.Value>)->str {
+    let lines: Vec<str>=Vec.new()
+    lines.push("${outcome} ${bfmt_message_ref(id)}")
+    for line in bfmt_mention_lines(mentions) { lines.push(line.clone()) }
+    std.text.join(lines,"\n")
+}
+
+priv fn bfmt_channel_create_human(channel: std.json.Value, created: bool)->str {
+    let path=bjson_str(channel,"path","")
+    if created { "created ${path}" } else { "${path} already exists" }
+}
+
+priv fn bfmt_channel_rename_human(from: str, channel: std.json.Value)->str {
+    "renamed ${from} to ${bjson_str(channel,"path","")}"
+}
+
+priv fn bfmt_schema_create_human(schema: std.json.Value, created: bool)->str {
+    let id=bjson_str(schema,"id","")
+    if created { "created ${id}" } else { "${id} is already registered" }
+}
+
+priv fn bfmt_grant_create_lines(grants: Vec<std.json.Value>)->str {
+    let lines: Vec<str>=Vec.new()
+    for g in grants { lines.push("created ${bfmt_grant_row(g)}") }
+    std.text.join(lines,"\n")
+}
+
+priv fn bfmt_grant_update_human(grant: std.json.Value)->str {
+    "updated ${bfmt_grant_row(grant)}"
+}
+
+priv fn bfmt_grant_revoke_human(id: str, revoked: bool)->str {
+    if revoked { "revoked ${id}" } else { "${id} is already gone" }
+}

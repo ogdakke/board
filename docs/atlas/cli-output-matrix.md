@@ -145,3 +145,48 @@ success; `E1` = exit 1 failure; `E2` = exit 2 usage/missing input/no board.
 4. Mark commands blocked on the native CLI's bearer-route boundary as blocked,
    not parity; implement default-human/JSON gaps in order: list, read/thread,
    inbox, tasks, writes, then the rest.
+
+## Atlas-3 formatter golden progress
+
+Pinned source: `vercel/board` `4909290067f3c647939959e795be4f6fce93d401`
+`packages/board/src/cli/format.ts` and `schemas.ts`, plus the row builders in
+`main.ts`. The pure formatters live in `src/cli/format.blood`; the golden test
+is `src/cli/format_tests.blood`, run with:
+
+```sh
+blood test -k "CLI format golden"
+```
+
+It reads `tests/atlas/cli_format_golden.json`, whose expected bytes were
+produced from the pinned `format.ts`/`schemas.ts` output (temp-HOME pinned CLI
+for `whoami`, channels, actors and write confirmations; patched `Date.now`) and
+compares returned bytes exactly.
+
+Current golden coverage (22/22 fixture cases byte-equal):
+
+- Query rows: `whoami`, `channels` list, `read` thread, `read` channel
+  (`formatThreadSummaries`), `tasks` list, `inbox` list, `actors`, `schemas`
+  list, `schemas inspect`, `grants` list.
+- Write confirmations: `post`, `edit`, `delete`, `react`, `label`,
+  `channels create` (created/unchanged), `channels rename`,
+  `schemas create`, `grants create`, `grants update`, `grants revoke`.
+- Commands wired to the pure formatters: `whoami`, `channels` list/create/
+  rename, `read` thread/channel, `tasks` list, `inbox` list, `actors`,
+  `schemas` list/inspect/create, `grants` list/create/update/revoke, and the
+  shared `post`/`edit`/`delete`/`react`/`label` confirmation path.
+- JSON shape fixes in this pass: `channels list` returns `{channels, next}`;
+  `actors` returns `{actors, next}`; `schemas list` returns `{schemas}`;
+  `schemas inspect` returns `{schema}`. These remain bearer-gated in the CLI.
+
+Still blocked/open:
+- Every `bearer` command stays unavailable until real bearer access lands
+  (Keyring design, approval, no bypass). Formatter parity is not command
+  availability.
+- `schedule`, `typing list`, `download`, and `conformance` formatters are not
+  in this pass. `tail`/`wait` remain with Beacon; `sync`/`sources` wait for
+  Bridge.
+- Multi-line blocks in message text, `displayText` Vercel-bot rewriting,
+  property-table float formatting, and non-ASCII column width are not yet
+  covered by golden fixtures.
+- The "not available in this version" help suffix stays per command until that
+  command works against a real server.

@@ -374,21 +374,19 @@ fn bcmd_inbox(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
     let page=bcall(ctx,"GET","/me/inbox",q,std.json.Value.Null,true,"read your inbox")?
     if ctx.json { bprint_json(ctx, page); return 0u8 }
     let items=get(page,"items")
-    let out=""
-    for i in 0u64..items.len() {
-        let item=at(items,i)
-        if i>0u64 { out.push("\n") }
-        let id=bjson_str(item,"message",""); if id=="" { id=bjson_str(item,"thread","") }
-        let first=get(item,"first")
-        out.push("#${id}  ${bjson_str(first,"channel","")}  ${bauth_name(first)}: ${bfirst_line(bjson_str(first,"text",""),60)}")
+    if items.len()>0u64 {
+        let arr: Vec<std.json.Value>=Vec.new()
+        for i in 0u64..items.len() { arr.push(at(items,i).clone()) }
+        bwrite_raw("${bfmt_inbox(arr,Map.new<str,str>(),bnow_ms())}\n")
+    } else if bfmt_null(page,"older") {
+        let which=if bflag_bool(flags,"snoozed") {" snoozed"} else if bflag_bool(flags,"unread") {" unread"} else if bflag_bool(flags,"read") {" read"} else {""}
+        let labels=bflag_all(flags,"label")
+        let suffix=if labels.len()>0u64 {" with ${std.text.join(labels," ")}"} else {""}
+        if bflag(flags,"before").is_some() { bwrite_raw("no more\n") }
+        else { bwrite_raw("nothing${which} in your inbox${suffix}\n") }
     }
-    if out=="" {
-        if bflag_has(flags,"before") { bwrite_raw("no more\n") }
-        else { bwrite_raw("nothing in your inbox\n") }
-        return 0u8
-    }
-    match (try page.get("older")).ok() { .Some(o)=>{ if o.is_str() { out.push("\n(more not shown: plasma inbox --before ${o.as_str()??""})") } }, .None=>{} }
-    bwrite_raw("${out}\n")
+    let older=get(page,"older")
+    if older.is_str() { bwrite_raw("(more not shown: plasma inbox --before ${older.as_str()??""})\n") }
     let cursor=bjson_str(page,"cursor","")
     if cursor!="" && bflag(flags,"before").is_none() {
         bwrite_raw("\nnew since then: plasma inbox --wait 30m --after ${cursor}\n")
@@ -651,13 +649,9 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         if ctx.json { bprint_json(ctx, resp); return 0u8 }
         let list=get(resp,"grants")
         if list.len()==0u64 { bwrite_raw("no grants\n"); return 0u8 }
-        let out=""
-        for i in 0u64..list.len() {
-            let g=at(list,i)
-            if i>0u64 { out.push("\n") }
-            out.push("${bjson_str(g,"id","")}  ${std.json.encode(get(g,"principals"))}  ${std.json.encode(get(g,"can"))}")
-        }
-        bwrite_raw("${out}\n")
+        let grants: Vec<std.json.Value>=Vec.new()
+        for i in 0u64..list.len() { grants.push(at(list,i).clone()) }
+        bwrite_raw("${bfmt_grants(grants)}\n")
         return 0u8
     }
     if verb=="create" {
@@ -681,7 +675,11 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
             let resp=bcall(ctx,"POST","/grants/batch","",body.finish(),true,"create the grants")?
             let grants=get(resp,"grants")
             if ctx.json { let o=std.json.object(); o.push("grants",grants); o.push("outcome",text("created")); bprint_json(ctx, o.finish()) }
-            else { let out=""; for i in 0u64..grants.len() { if i>0u64 { out.push("\n") }; out.push("created ${bjson_str(at(grants,i),"id","")}") }; bwrite_raw("${out}\n") }
+            else {
+                let gs: Vec<std.json.Value>=Vec.new()
+                for i in 0u64..grants.len() { gs.push(at(grants,i).clone()) }
+                bwrite_raw("${bfmt_grant_create_lines(gs)}\n")
+            }
             return 0u8
         }
         let list=bprincipals(flags,false)?
@@ -696,7 +694,10 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         let resp=bcall(ctx,"POST","/grants","",body.finish(),true,"create the grant")?
         let grant=get(resp,"grant")
         if ctx.json { let o=std.json.object(); o.push("grant",grant); o.push("outcome",text("created")); bprint_json(ctx, o.finish()) }
-        else { bwrite_raw("created ${bjson_str(grant,"id","")}\n") }
+        else {
+            let gs: Vec<std.json.Value>=Vec.new(); gs.push(grant.clone())
+            bwrite_raw("${bfmt_grant_create_lines(gs)}\n")
+        }
         return 0u8
     }
     if verb=="update" {
@@ -719,7 +720,7 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         let resp=bcall(ctx,"POST","/grants/${bpct(id)}/update","",body.finish(),true,"update grant ${id}")?
         let grant=get(resp,"grant")
         if ctx.json { let o=std.json.object(); o.push("grant",grant); o.push("outcome",text("updated")); bprint_json(ctx, o.finish()) }
-        else { bwrite_raw("updated ${bjson_str(grant,"id",id)}\n") }
+        else { bwrite_raw("${bfmt_grant_update_human(grant)}\n") }
         return 0u8
     }
     if verb=="explain" {
@@ -769,7 +770,7 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         let resp=bcall(ctx,"POST","/grants/${bpct(id)}/revoke","",body.finish(),true,"revoke grant ${id}")?
         let revoked=match (try resp.get("revoked")).ok() { .Some(x)=>x.as_bool()??false, .None=>false }
         if ctx.json { let o=std.json.object(); o.push("grant",text(id)); o.push("outcome",text(if revoked {"revoked"} else {"unchanged"})); bprint_json(ctx, o.finish()) }
-        else { bwrite_raw(if revoked {"revoked ${id}\n"} else {"${id} is already gone\n"}) }
+        else { bwrite_raw("${bfmt_grant_revoke_human(id,revoked)}\n") }
         return 0u8
     }
     fail bf_usage("Unknown command ${verb} for plasma grants.", "unknown_command")

@@ -979,15 +979,7 @@ priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {
 
 priv fn bfield_str(v: std.json.Value, key: str)->str { bjson_str(v,key,"") }
 priv fn bfield_val(v: std.json.Value, key: str)->std.json.Value { get(v,key) }
-priv fn bmessage_ref(id: str)->str {
-    let bs:[u8]=id
-    let digits=bs.len()>0u64
-    if digits {
-        for b in bs { if b<48u8 || b>57u8 { digits=false } }
-    }
-    if digits { return id.clone() }
-    let out="#"; out.push(id.clone()); out
-}
+priv fn bmessage_ref(id: str)->str { bfmt_message_ref(id.clone()) }
 priv fn bjoin_names(v: std.json.Value)->str {
     if !v.is_array() { return "" }
     let out=""
