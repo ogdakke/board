@@ -75,6 +75,11 @@ jobs:
         env:
           SECRET_URL: ${{ secrets.PRODUCTION_READINESS_URL }}
           INPUT_URL: ${{ inputs.readiness_url }}
+          START_ISO: ${{ steps.timing.outputs.start_iso }}
+          PREVIOUS_ISO: ${{ steps.timing.outputs.previous_iso }}
+          GAP_SECONDS: ${{ steps.timing.outputs.interval_seconds }}
+          DELAY_SECONDS: ${{ steps.timing.outputs.delay_seconds }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -u
           url="$INPUT_URL"
@@ -109,12 +114,12 @@ jobs:
           {
             echo "### Production health probe"
             echo "- result: ${detail}"
-            echo "- run start: ${{ steps.timing.outputs.start_iso }}"
-            if [ -n "${{ steps.timing.outputs.previous_iso }}" ]; then
-              echo "- previous scheduled start: ${{ steps.timing.outputs.previous_iso }}"
-              echo "- gap between scheduled runs: ${{ steps.timing.outputs.interval_seconds }}s (expected 900s)"
-              echo "- schedule delay: ${{ steps.timing.outputs.delay_seconds }}s"
-            elif [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "- run start: ${START_ISO}"
+            if [ -n "${PREVIOUS_ISO:-}" ]; then
+              echo "- previous scheduled start: ${PREVIOUS_ISO}"
+              echo "- gap between scheduled runs: ${GAP_SECONDS}s (expected 900s)"
+              echo "- schedule delay: ${DELAY_SECONDS}s"
+            elif [ "$EVENT_NAME" = "schedule" ]; then
               echo "- previous scheduled start: none (baseline run)"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
