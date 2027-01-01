@@ -915,6 +915,47 @@
           "if_file": "tests/bridge/native/probe.py"
         }
       ]
+    },
+    {
+      "id": "atlas-cli",
+      "paths": [
+        "^src/cli/",
+        "^src/main\\.blood$",
+        "^tests/atlas/",
+        "^src/api/plasma/routes\\.blood$",
+        "^src/api/plasma/identity\\.blood$"
+      ],
+      "flags": [
+        "cli"
+      ],
+      "highRisk": false,
+      "sqlite": [
+        [
+          "{python}",
+          "tests/atlas/native_cli_profile.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
+        ],
+        [
+          "{python}",
+          "tests/atlas/cli_local_parity.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
+        ],
+        [
+          "{python}",
+          "tests/atlas/cli_entrypoints.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
+        ]
+      ],
+      "postgres": []
     }
   ],
   "fixtures": [

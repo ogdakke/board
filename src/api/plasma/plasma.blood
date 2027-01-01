@@ -443,6 +443,10 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
     let w=std.json.Writer.new()
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
+    if req.route_id==ME_ROUTE {
+        let _=query(req,[],[])?
+        return me(p,rid,ws)?
+    }
     match req.route_id {
         LIST_SCHEMAS|GET_SCHEMA|CREATE_SCHEMA=>schema_response(p,ws,rid,req)?,
         LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT|BATCH_BOARD_GRANTS=>board_grants_response(p,ws,rid,req)?,
