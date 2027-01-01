@@ -41,8 +41,11 @@ class Intake(unittest.TestCase):
                 if value:self.cookies[name]=value
                 else:self.cookies.pop(name,None)
         return r
-    def req(self,target,body=None,**kwargs):
-        r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],200,r["body"][:300]);return json.loads(r["body"])
+    def req(self,target,body=None,status=None,**kwargs):
+        if status is None:
+            # Board CREATED set includes post: serve.ts:96,1250; post-id.test.ts:21.
+            status=201 if body is not None and target.endswith("/messages") else 200
+        r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:300]);return json.loads(r["body"])
     def channel(self,path,created=True):
         # Pinned Board serve.ts:1249-1250 returns 201 only when createChannel
         # says created=true, else 200; writes.ts:913-915 sets created; channels
