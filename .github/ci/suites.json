@@ -14,9 +14,11 @@
   "suites": [
     {
       "id": "ci-workflow",
+      "shard": "live-web",
       "paths": [
         "^\\.github/",
-        "^tests/gauge/"
+        "^tests/gauge/",
+        "^scripts/"
       ],
       "flags": [],
       "highRisk": false,
@@ -33,6 +35,7 @@
     },
     {
       "id": "build-provenance",
+      "shard": "live-web",
       "paths": [
         "^package\\.blood$",
         "^package\\.lock$",
@@ -81,6 +84,7 @@
     },
     {
       "id": "auth-keyring",
+      "shard": "live-web",
       "paths": [
         "^src/auth/",
         "^src/api/admin/",
@@ -242,6 +246,7 @@
     },
     {
       "id": "protocol-mcp",
+      "shard": "live-web",
       "paths": [
         "^src/mcp/",
         "^src/contracts/mcp/",
@@ -324,6 +329,7 @@
     },
     {
       "id": "events-beacon",
+      "shard": "live-web",
       "paths": [
         "^src/events/",
         "^src/contracts/events/",
@@ -405,6 +411,7 @@
     },
     {
       "id": "migration-db",
+      "shard": "live-web",
       "paths": [
         "^src/db/",
         "^src/contracts/db/",
@@ -471,6 +478,7 @@
     },
     {
       "id": "catalog-uploads",
+      "shard": "live-web",
       "paths": [
         "^src/attachments/",
         "^src/storage/",
@@ -612,6 +620,7 @@
     },
     {
       "id": "core-domain",
+      "shard": "core-domain",
       "paths": [
         "^src/tasks/",
         "^src/messages/",
@@ -789,13 +798,13 @@
             "{pg_native}",
             "--fixture-venv",
             "{venv}"
-          ],
-          "if_file": "web/node_modules/@playwright/test/package.json"
+          ]
         }
       ]
     },
     {
       "id": "cli-u4",
+      "shard": "live-web",
       "paths": [
         "^src/cli/",
         "^src/mcp/tools/",
@@ -862,6 +871,7 @@
     },
     {
       "id": "bridge-sync",
+      "shard": "live-web",
       "paths": [
         "^src/sync/",
         "^tests/bridge/"

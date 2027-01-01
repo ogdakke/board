@@ -272,7 +272,7 @@ priv fn envelope(ws:str,e:plasma.db.sqlite.StoredEvent,v:std.json.Value)->std.js
     obj.push("workspaceId",jstr(ws))
     obj.push("channelId",jstr(e.channel_id??""))
     obj.push("actorId",jstr(e.actor_id))
-    obj.push("occurredAt",jstr(std.time.format_rfc3339(std.time.Timestamp{ns:e.occurred_ms*1000000i64})))
+    obj.push("occurredAt",jstr(plasma.schemas.rfc3339_ms(e.occurred_ms)))
     obj.push("subject",subject.finish())
     obj.push("data",v)
     obj.finish()
