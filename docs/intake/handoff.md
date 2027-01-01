@@ -41,8 +41,9 @@ mention-materialization change is included here.
 # Intake candidate 3 — MCP/CLI inbox alignment
 
 Branch `swarm/candidate-intake-3` starts from `4a9ed59fcbbe74e0383d47162d8b09f57628c328`
-(Keyring caller profiles on main) and merges batch-1 (including Intake 2a's
-browser page window/root-label query) before its final local preflight.
+(Keyring caller profiles on main), merges `origin/main` `cd13fe9` and the
+content-approved batch-2 `a33dbe3a153b3f194d5df2ea277bfd4f7a1da4d5`, and will
+pick up batch-2's final test/CI commits before its final local preflight.
 
 Pinned Board behavior (`packages/board` at
 `4909290067f3c647939959e795be4f6fce93d401`):
@@ -62,58 +63,63 @@ Pinned Board behavior (`packages/board` at
 
 Changes:
 
-- `src/messages/inbox.blood::inbox_delegated` accepts limit 1..500, applies the
-  same 500-raw-item look window for unread/read/snoozed and ANDed root labels
-  as the browser page, loads labels for the at-most-500 looked roots in one
-  `root_labels` query, returns `InboxPage` with next `older` position, `unread`
-  count and inbox position. The browser path in batch-1 (2a) uses the same
-  shared `root_labels`/`root_matches_labels` helpers.
+- `src/messages/inbox.blood`: `inbox_window` is the one page-selection path
+  shared by browser and MCP pages (limit 1..500, 500-raw-item look window,
+  unread/read/snoozed and ANDed root labels, `older`/next position, unread
+  count). Root labels load in one bounded `root_labels` query.
+- `notifications`/`page_target` load all page root/reply messages in one
+  `messages_by_ids` query, channels in one `channels_by_ids` query and
+  restricted channel ACLs in one `accessible_channels` query, then still make
+  every row's independent `inbox.follow_read` and `inbox.read_self` policy
+  decision. The batch `page_target` matches the single-row
+  `agents.channel_target`/`workspaces.channel_target` rules; tests compare it
+  against the single `notification()` path for restricted channels with and
+  without human/service ACL rows, mixed open+restricted pages, inactive or
+  missing delegated humans, and narrowed browser callers.
 - `src/mcp/tools/tools.blood::board_inbox_list` advertises and accepts optional
   `unread`, `read`, `snoozed`, `labels`, `limit` (default 50, max 500) and
   `before`, while retaining `state`, `label`, `limit` and `cursor` for existing
   clients. It returns `items`, sealed `nextCursor` (the older page token),
   sealed `cursor` (inbox position), `older` (same older page token) and
-  `unread`. Cursors sealed by the previous binary under the legacy
-  state/label filter binding remain accepted when no new filter field is
-  present; new tokens are bound to the full filter. Installed CLI tolerance of
-  additive schema/result fields is Queue's separate work, not claimed here.
+  `unread`. The description tells callers to pass `older`/`nextCursor` as
+  `before` (or `cursor`) and that returned `cursor` is a position snapshot no
+  tool accepts yet. The old legacy filter-bound cursor acceptance was removed;
+  an old token is refused as invalid args. New tokens bind the full filter.
+  Installed CLI tolerance of additive schema/result fields is Queue's separate
+  work, not claimed here.
 - `src/cli/*` (legacy Plasma client): `plasma inbox` lists with Board's list
   options and prints one JSON page `{items,cursor,older,unread}`; `inbox list`
   remains a compatibility alias using the sealed `nextCursor`/`cursor` fields;
   repeated `--label` is ANDed; `--limit` accepts 1..500 with server default 50;
-  `--before` pages backward through `older`. Items remain Plasma notification
-  objects; this CLI is JSON-only (no human-row renderer). `inbox follows`,
-  `--wait`/`--after` are not part of this slice.
+  `--before` pages backward through `older`; `inbox mark --unread` is accepted.
+  Items remain Plasma notification objects; this CLI is JSON-only (no
+  human-row renderer). `inbox follows`, `--wait`/`--after` are not in this
+  slice.
+- Page-cost measurements through the exact fixture binary (fixture QueryBudget
+  wrapping dispatch; limit 50 vs limit 500, page with 500 distinct roots and
+  500 distinct replies, live handler elapsed):
+  SQLite **44 / 44 SQL statements**, median handler **71.7 ms / 163.5 ms**;
+  PostgreSQL **44 / 44 SQL statements**, median handler **56.2 ms / 100.8 ms**.
+  `tests/intake/test_native.py::test_board_inbox_mcp_page_cost_constant`
+  asserts equal statement counts and 500 distinct root/reply IDs on both
+  databases.
 
-Evidence (local preflight through heavy: build/fixture 4096m, priority 5;
-SQLite suite 2048m, PostgreSQL suite 1536m; exact code commit `b71bc7c` before
-the final `origin/main` merge `cd13fe9`):
+Evidence (local, before final batch-2 SHA; final priority-5 preflight runs on
+the final merged commit after Sol sends that SHA):
 
-- `blood --frozen check --all-errors` and `tests/coordinator/lint_gate.py`
-  (`1` tracked unfinished integration port, no other warnings/errors) passed.
-  Native unit tests `76/76` passed. Root artifact sha256
-  `52bbdb9c49bf0c091ba4d9d11e43accc126b3dfd82f5e80794d99079d940ecdd`;
-  fixture queue/ intake built from the same tree (`65701cf8…`,
-  `babf44cf…`).
-- `ci_plan.py --baseline 4a9ed59` selected `cli-u4, core-domain,
-  migration-db, protocol-mcp` with fixtures `queue,intake` (no unmapped
-  fallback).
-- SQLite selected suites: `cli-u4` PASS 113 checks (including the new
-  paging/filter/window assertions); `core-domain` providers local PASS,
-  queue 9/9, intake 6/6 and H1 7/7; `migration-db` migrate CLI PASS;
-  `protocol-mcp` MCP OAuth 163 checks, c2 11/11, c8 10/10.
-- PostgreSQL 18.7 TLS/SCRAM selected suites: `cli-u4` PASS 115 checks;
-  `core-domain` providers PG PASS, queue 9/9, intake 6/6; `migration-db`
-  deduped to identical core-domain command; `protocol-mcp` MCP OAuth 165
-  checks (c2/c8 are SQLite-only).
-- Both local suite scripts passed and exited 0. The final branch also merges
-  `origin/main` `cd13fe9` (timestamp formatter, CI dispatcher, H1 PG test)
-  cleanly; its local preflight is repeated on the merged commit before push.
+- Local fixture build with `tests/intake/run.sh` compiles check cleanly;
+  `blood --frozen check --all-errors` and `lint_gate.py` pass on the source
+  after the content-approved merge (checked before the latest test-only edits;
+  final lint evidence will be refreshed with the final preflight).
+- SQLite `tests/intake/test_native.py`: **12/12 passed**; PostgreSQL 18.7 TLS/
+  SCRAM `tests/intake/pg_native.py`: **12/12 passed**. Includes batch-2 page
+  window/snooze tests, the constant-statement/distinct-1000-ID cost test, and
+  the new batch-vs-single restricted ACL, inactive/missing human and narrowed
+  caller cases.
 - Existing MCP clients: `board_inbox_list` keeps `state`, `label`, `cursor`,
-  `nextCursor` and the sealed cursor format; legacy filter-bound cursors are
-  accepted when no new filter field is sent. New rows add only optional fields
-  and extra output fields; installed CLI tolerance of additive schema/result
-  fields is Queue's separate change.
+  `nextCursor` and the sealed cursor format; new rows add only optional fields
+  and extra output fields. Browser and MCP share `inbox_window`; browser still
+  uses its existing `view` projection for first/last message shapes.
 
 # Intake candidate 2a — non-parking inbox slice
 
