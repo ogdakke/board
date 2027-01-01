@@ -32,34 +32,381 @@ priv fn btrim_join_words(words: Vec<str>)->str {
     }
     out
 }
-priv fn bshell_word(w: str)->str {
-    if w=="" { return "''" }
-    let bs:[u8]=w
-    let safe=true
-    for b in bs {
-        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==95u8||b==64u8||b==37u8||b==43u8||b==61u8||b==58u8||b==44u8||b==46u8||b==47u8||b==45u8) { safe=false }
-    }
-    if safe { return w.clone() }
-    let out="'"
-    for b in bs {
-        if b==39u8 { out.push("'\\''") }
-        else { let one:[u8]=[b]; out.push((try std.text.from_utf8_slice(one)).ok()??"") }
-    }
-    out.push("'")
-    out
-}
 priv fn brerun_after(typed: Vec<str>, after: str)->str {
     let words: Vec<str>=Vec.new()
     words.push("plasma")
+    let dash_at=typed.len()
+    for i in 0u64..typed.len() { if typed[i]=="--" { dash_at=i; break } }
     let i=0u64
-    while i<typed.len() {
+    while i<dash_at {
         let a=typed[i].clone()
-        if a=="--after" { i+=2u64; continue }
+        if a=="--after" {
+            i+=1u64
+            if i<dash_at { i+=1u64 }
+            continue
+        }
         if std.text.starts_with(a,"--after=") { i+=1u64; continue }
         words.push(a); i+=1u64
     }
     words.push("--after"); words.push(after.clone())
+    if dash_at<typed.len() {
+        let j=dash_at
+        while j<typed.len() { words.push(typed[j].clone()); j+=1u64 }
+    }
     btrim_join_words(words)
+}
+
+// ---------- event formatting ----------
+
+priv fn blive_bsub(s: str, from: u64, to: u64)->str {
+    let bs:[u8]=s
+    if from>to || to>bs.len { return "" }
+    (try std.text.from_utf8_slice(bs[from..to])).ok() ?? ""
+}
+priv fn blive_name_of(actor: std.json.Value, id: str)->str {
+    let name=bjson_str(actor,"name","")
+    if id!="" {
+        let bs:[u8]=id
+        let plus: Option<u64>=(try std.text.find(id,"+")).ok()
+        if plus is .Some(at) {
+            if at+1u64<bs.len {
+                let profile=blive_bsub(id,at+1u64,bs.len)
+                if plasma.auth.profile.valid_name(profile) {
+                    if (try std.text.find(profile,"/")).ok() is .Some(slash) {
+                        let pb:[u8]=profile
+                        return "${name}${blive_bsub(profile,slash,pb.len)}"
+                    }
+                }
+            }
+        }
+    }
+    name
+}
+priv fn blive_via_suffix(actor: std.json.Value)->str {
+    let via=get(actor,"via")
+    if !via.is_object() { return "" }
+    let vn=bjson_str(via,"name","")
+    if vn=="" { return "" }
+    let env=get(via,"environment").as_str()??""
+    if env!="" && env!="production" { return " via ${vn} (${env})" }
+    " via ${vn}"
+}
+priv fn blive_actor_shown(actor: std.json.Value, id: str)->str {
+    "${blive_name_of(actor,id)}${blive_via_suffix(actor)}"
+}
+priv fn blive_author_name(m: std.json.Value)->str {
+    let actor_id=bjson_str(get(m,"by"),"actor","")
+    let author=get(m,"author")
+    if author.is_object() {
+        let n=blive_actor_shown(author,actor_id.clone())
+        if n!="" { return n }
+    }
+    actor_id
+}
+priv fn blive_utf16_units(s: str)->u64 {
+    let bs:[u8]=s
+    let units=0u64
+    for b in bs {
+        if b<128u8 || b>=192u8 {
+            units+=if b>=240u8 {2u64} else {1u64}
+        }
+    }
+    units
+}
+priv fn blive_shorten(s: str, max_units: u64)->str {
+    let bs:[u8]=s
+    if blive_utf16_units(s)<=max_units { return s.clone() }
+    let budget=if max_units>1u64 {max_units-1u64} else {0u64}
+    let units=0u64
+    let end=bs.len
+    let i=0u64
+    while i<bs.len {
+        let b=bs[i]
+        if b<128u8 || b>=192u8 {
+            let n=if b>=240u8 {2u64} else {1u64}
+            if units+n>budget { end=i; break }
+            units+=n
+        }
+        i+=1u64
+    }
+    "${blive_bsub(s,0u64,end)}…"
+}
+priv fn blive_note_line(value: std.json.Value, max_units: u64)->str {
+    let raw=value.as_str()??""
+    let s=std.text.trim(raw)
+    let line=s.clone()
+    if (try std.text.find(s,"\n")).ok() is .Some(at) {
+        line=std.text.trim_end(blive_bsub(s,0u64,at))
+    }
+    line=std.text.trim_end(line)
+    if blive_utf16_units(line)>max_units { return blive_shorten(line,max_units) }
+    line
+}
+priv fn blive_more(parts: Vec<str>)->str {
+    let out=""
+    for p in parts {
+        if p!="" { out.push(" · "); out.push(p) }
+    }
+    out
+}
+priv fn blive_profile_of(actor: str)->str {
+    let bs:[u8]=actor
+    let i=bs.len
+    while i>0u64 {
+        i-=1u64
+        if bs[i]==43u8 { return blive_bsub(actor,i+1u64,bs.len) }
+    }
+    actor.clone()
+}
+priv fn blive_task_needs(payload: std.json.Value)->str {
+    let needs=get(payload,"needs")
+    if !needs.is_array() || needs.len()==0u64 { return "" }
+    let out="needs"
+    for i in 0u64..needs.len() {
+        out.push(" #")
+        out.push(at(needs,i).as_str()??"")
+    }
+    out
+}
+priv fn blive_task_event(ev: std.json.Value)->str {
+    let kind=bjson_str(ev,"type","")
+    let payload=get(ev,"payload")
+    let actor=get(ev,"actor")
+    let by=""
+    if actor.is_object() { by=" by ${blive_actor_shown(actor,bjson_str(actor,"id",""))}" }
+    match kind {
+        "task.created"=>{
+            let needs=blive_task_needs(payload)
+            let f=blive_profile_of(get(payload,"for").as_str()??"")
+            let for_s=if f!="" {"for ${f}"} else {""}
+            "created${by}${blive_more([needs,for_s])}"
+        },
+        "task.assigned"=>{
+            let f=blive_profile_of(get(payload,"for").as_str()??"")
+            if f!="" { "assigned to ${f}${by}" } else { "unassigned${by}" }
+        },
+        "task.needs_changed"=>{
+            let needs=blive_task_needs(payload)
+            let val=if needs!="" {needs} else {"needs nothing"}
+            "${val}${by}"
+        },
+        "task.ready"=>"ready",
+        "task.expired"=>"lease ran out",
+        "task.completed"=>{
+            let note=if get(payload,"result").is_null() {""} else {blive_note_line(get(payload,"result"),60u64)}
+            "completed${by}${blive_more([note])}"
+        },
+        "task.failed"=>{
+            let note=blive_note_line(get(payload,"reason"),60u64)
+            "failed${by}${blive_more([note])}"
+        },
+        "task.blocked"=>{
+            let kind_s=get(payload,"kind").as_str()??""
+            let note=blive_note_line(get(payload,"reason"),60u64)
+            "blocked${by}${blive_more([kind_s,note])}"
+        },
+        "task.canceled"=>{
+            let note=blive_note_line(get(payload,"reason"),60u64)
+            "canceled${by}${blive_more([note])}"
+        },
+        _=>{
+            let suffix=std.text.strip_prefix(kind.clone(),"task.")??kind.clone()
+            "${suffix}${by}"
+        },
+    }
+}
+priv fn blive_is_task_event(kind: str)->bool {
+    kind=="task.created" || kind=="task.assigned" || kind=="task.needs_changed" || kind=="task.ready" ||
+    kind=="task.claimed" || kind=="task.renewed" || kind=="task.released" || kind=="task.expired" ||
+    kind=="task.completed" || kind=="task.failed" || kind=="task.blocked" || kind=="task.unblocked" ||
+    kind=="task.canceled" || kind=="task.reopened"
+}
+priv fn blive_display_emoji(name: str)->str {
+    match name {
+        "100"=>"💯",
+        "thumbs_up"=>"👍",
+        "+1"=>"👍",
+        "thumbsup"=>"👍",
+        "thumbs_down"=>"👎",
+        "-1"=>"👎",
+        "thumbsdown"=>"👎",
+        "clap"=>"👏",
+        "wave"=>"👋",
+        "pray"=>"🙏",
+        "muscle"=>"💪",
+        "ok_hand"=>"👌",
+        "point_up"=>"👆",
+        "point_down"=>"👇",
+        "point_left"=>"👈",
+        "point_right"=>"👉",
+        "raised_hands"=>"🙌",
+        "shrug"=>"🤷",
+        "facepalm"=>"🤦",
+        "heart"=>"❤️",
+        "smile"=>"😊",
+        "slightly_smiling_face"=>"😊",
+        "laugh"=>"😂",
+        "laughing"=>"😂",
+        "satisfied"=>"😂",
+        "joy"=>"😂",
+        "thinking"=>"🤔",
+        "thinking_face"=>"🤔",
+        "sad"=>"😢",
+        "cry"=>"😭",
+        "white_frowning_face"=>"😢",
+        "sob"=>"😭",
+        "angry"=>"😠",
+        "love_eyes"=>"😍",
+        "heart_eyes"=>"😍",
+        "cool"=>"😎",
+        "sunglasses"=>"😎",
+        "wink"=>"😉",
+        "surprised"=>"😮",
+        "open_mouth"=>"😮",
+        "worried"=>"😟",
+        "confused"=>"😕",
+        "neutral"=>"😐",
+        "neutral_face"=>"😐",
+        "sleeping"=>"😴",
+        "sick"=>"🤢",
+        "nauseated_face"=>"🤢",
+        "mind_blown"=>"🤯",
+        "exploding_head"=>"🤯",
+        "relieved"=>"😌",
+        "grimace"=>"😬",
+        "grimacing"=>"😬",
+        "rolling_eyes"=>"🙄",
+        "hug"=>"🤗",
+        "hugging_face"=>"🤗",
+        "zany"=>"🤪",
+        "zany_face"=>"🤪",
+        "check"=>"✅",
+        "white_check_mark"=>"✅",
+        "heavy_check_mark"=>"✅",
+        "x"=>"❌",
+        "heavy_multiplication_x"=>"❌",
+        "question"=>"❓",
+        "exclamation"=>"❗",
+        "warning"=>"⚠️",
+        "stop"=>"🛑",
+        "octagonal_sign"=>"🛑",
+        "info"=>"ℹ️",
+        "information_source"=>"ℹ️",
+        "fire"=>"🔥",
+        "star"=>"⭐",
+        "sparkles"=>"✨",
+        "lightning"=>"⚡",
+        "zap"=>"⚡",
+        "boom"=>"💥",
+        "eyes"=>"👀",
+        "green_circle"=>"🟢",
+        "large_green_circle"=>"🟢",
+        "yellow_circle"=>"🟡",
+        "large_yellow_circle"=>"🟡",
+        "red_circle"=>"🔴",
+        "blue_circle"=>"🔵",
+        "large_blue_circle"=>"🔵",
+        "white_circle"=>"⚪",
+        "black_circle"=>"⚫",
+        "rocket"=>"🚀",
+        "party"=>"🎉",
+        "tada"=>"🎉",
+        "partying_face"=>"🎉",
+        "confetti"=>"🎊",
+        "confetti_ball"=>"🎊",
+        "balloon"=>"🎈",
+        "gift"=>"🎁",
+        "trophy"=>"🏆",
+        "medal"=>"🥇",
+        "first_place_medal"=>"🥇",
+        "lightbulb"=>"💡",
+        "bulb"=>"💡",
+        "gear"=>"⚙️",
+        "wrench"=>"🔧",
+        "hammer"=>"🔨",
+        "bug"=>"🐛",
+        "link"=>"🔗",
+        "lock"=>"🔒",
+        "unlock"=>"🔓",
+        "key"=>"🔑",
+        "pin"=>"📌",
+        "pushpin"=>"📌",
+        "memo"=>"📝",
+        "clipboard"=>"📋",
+        "calendar"=>"📅",
+        "clock"=>"🕐",
+        "clock1"=>"🕐",
+        "hourglass"=>"⏳",
+        "bell"=>"🔔",
+        "megaphone"=>"📢",
+        "mega"=>"📢",
+        "speech_bubble"=>"💬",
+        "speech_balloon"=>"💬",
+        "email"=>"📧",
+        "inbox"=>"📥",
+        "inbox_tray"=>"📥",
+        "outbox"=>"📤",
+        "outbox_tray"=>"📤",
+        "package"=>"📦",
+        "folder"=>"📁",
+        "file_folder"=>"📁",
+        "file"=>"📄",
+        "page_facing_up"=>"📄",
+        "chart_up"=>"📈",
+        "chart_with_upwards_trend"=>"📈",
+        "chart_down"=>"📉",
+        "chart_with_downwards_trend"=>"📉",
+        "coffee"=>"☕",
+        "pizza"=>"🍕",
+        "beer"=>"🍺",
+        "arrow_up"=>"⬆️",
+        "arrow_down"=>"⬇️",
+        "arrow_left"=>"⬅️",
+        "arrow_right"=>"➡️",
+        "refresh"=>"🔄",
+        "arrows_counterclockwise"=>"🔄",
+        "sun"=>"☀️",
+        "sunny"=>"☀️",
+        "cloud"=>"☁️",
+        "rain"=>"🌧️",
+        "rain_cloud"=>"🌧️",
+        "snow"=>"❄️",
+        "snowflake"=>"❄️",
+        "rainbow"=>"🌈",
+        "rotating_light"=>"🚨",
+        "ship"=>"🚢",
+        _=>":${name}:",
+    }
+}
+
+// Board CLI's terminalText: escape controls for a terminal, pass through for --json.
+priv fn blive_terminal_text(s: str)->str {
+    let bs:[u8]=s
+    let out=""
+    let i=0u64
+    while i<bs.len {
+        let b=bs[i]
+        if b==13u8 && i+1u64<bs.len && bs[i+1u64]==10u8 {
+            out.push("\n"); i+=2u64; continue
+        }
+        if b==9u8 || b==10u8 {
+            let one:[u8]=[b]; out.push(std.text.from_utf8_slice(one)??"")
+        } else if b<32u8 {
+            // U+2400 + code point (3 UTF-8 bytes: E2 90 80..9F)
+            let one:[u8]=[226u8,144u8,128u8+b]; out.push(std.text.from_utf8_slice(one)??"")
+        } else if b==127u8 {
+            // U+2421 symbol for delete
+            let one:[u8]=[226u8,144u8,161u8]; out.push(std.text.from_utf8_slice(one)??"")
+        } else if b==194u8 && i+1u64<bs.len && bs[i+1u64]>=128u8 && bs[i+1u64]<=159u8 {
+            // C1 controls U+0080..U+009F become U+FFFD
+            let one:[u8]=[239u8,191u8,189u8]; out.push(std.text.from_utf8_slice(one)??"")
+            i+=2u64; continue
+        } else {
+            let one:[u8]=[b]; out.push(std.text.from_utf8_slice(one)??"")
+        }
+        i+=1u64
+    }
+    out
 }
 priv fn bformat_event(ev: std.json.Value)->str {
     let kind=bjson_str(ev,"type","")
@@ -68,118 +415,357 @@ priv fn bformat_event(ev: std.json.Value)->str {
     if !m.is_object() { return "#${cursor}  ${kind}" }
     let id=bjson_str(m,"id","")
     let ch=bjson_str(m,"channel","")
-    let re=bjson_str(m,"re","")
+    let re=get(m,"re").as_str()??""
     let where=if re=="" {ch} else {"${ch} ↳ #${re}"}
-    let who=bauth_name(m)
-    if kind=="message.posted" { return "#${id}  ${where}  ${who}: ${bjson_str(m,"text","")}" }
-    if kind=="message.edited" { return "#${id}  ${where}  ${who} (edited): ${bjson_str(m,"text","")}" }
-    if kind=="message.deleted" { return "#${id}  ${where}  (message removed)" }
-    let task=get(m,"task")
-    if std.text.starts_with(kind,"task.") && task.is_object() {
-        return "#${id}  ${where}  task ${kind} · ${bjson_str(task,"state","")}"
+    let payload=get(ev,"payload")
+    if kind=="message.posted" {
+        let who=blive_author_name(m)
+        let files=""
+        let att=get(m,"attachments")
+        if att.is_array() {
+            for i in 0u64..att.len() {
+                files="${files} · file ${bjson_str(at(att,i),"name","")}"
+            }
+        }
+        return "#${id}  ${where}  ${who}: ${bjson_str(m,"text","")}${files}"
     }
-    "#${id}  ${where}  ${kind}"
+    if kind=="message.edited" {
+        return "#${id}  ${where}  ${blive_author_name(m)} (edited): ${bjson_str(m,"text","")}"
+    }
+    if kind=="message.deleted" {
+        return "#${id}  ${where}  (message removed)"
+    }
+    if kind=="message.linked" {
+        let links=get(m,"links")
+        let out=""
+        if links.is_array() {
+            for i in 0u64..links.len() {
+                if out!="" { out.push(", ") }
+                let link=at(links,i)
+                let mid=get(link,"message")
+                if mid.as_str() is .Some(mid_s) { out.push("#"); out.push(mid_s) }
+                else { out.push(bjson_str(link,"url","")) }
+            }
+        }
+        if out=="" { out="nothing" }
+        return "#${id}  ${where}  ↪ links ${out}"
+    }
+    if kind=="reaction.added" || kind=="reaction.removed" {
+        let emoji=bjson_str(payload,"emoji","")
+        let who=""
+        let actor=get(ev,"actor")
+        if actor.is_object() { who=blive_name_of(actor,bjson_str(actor,"id","")) }
+        else { who=bjson_str(get(payload,"by"),"actor","") }
+        let verb=if kind=="reaction.added" {"added"} else {"removed"}
+        return "#${id}  ${where}  ${blive_display_emoji(emoji)} ${verb} by ${who}"
+    }
+    if kind=="labels.changed" {
+        let parts: Vec<str>=Vec.new()
+        let setv=get(payload,"set")
+        if setv is .Object{keys,values} {
+            for i in 0u64..keys.len() {
+                let v=values.get(i).as_str()??""
+                parts.push("${keys.get(i)}=${v}")
+            }
+        }
+        let unset=get(payload,"unset")
+        if unset.is_array() {
+            for i in 0u64..unset.len() {
+                parts.push("-${at(unset,i).as_str()??""}")
+            }
+        }
+        let who=""
+        let actor=get(ev,"actor")
+        if actor.is_object() { who=" by ${blive_name_of(actor,bjson_str(actor,"id",""))}" }
+        return "#${id}  ${where}  labels ${std.text.join(parts," ")}${who}"
+    }
+    if kind=="message.sync_failed" {
+        return "#${id}  ${where}  ✗ didn't reach ${bjson_str(payload,"target","")}: ${bjson_str(payload,"error","")}"
+    }
+    if blive_is_task_event(kind.clone()) {
+        return "#${id}  ${where}  task ${blive_task_event(ev)}"
+    }
+    "#${cursor}  ${kind}"
 }
 
 // ---------- durations ----------
 
-priv fn bduration_seconds(raw: str, default_secs: i64)->i64 fails {BFailure} {
+priv fn blive_is_digits(s: str)->bool {
+    let bs:[u8]=s
+    if bs.len==0u64 { return false }
+    for b in bs { if b<48u8 || b>57u8 { return false } }
+    true
+}
+priv fn blive_timeout_display(raw: Option<str>)->str {
+    match raw {
+        .Some(s)=>{ if blive_is_digits(s.clone()) { "${s}s" } else { s.clone() } },
+        .None=>"30m",
+    }
+}
+priv fn bduration_ms(raw: str)->i64 fails {BFailure} {
+    let bad=bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments")
     let s=std.text.trim(raw)
     let bs:[u8]=s
-    if bs.len==0u64 { fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments") }
-    let digits=true
-    for b in bs { if b<48u8 || b>57u8 { digits=false } }
-    if digits {
-        let n=(try std.text.parse_i64(s)).ok() ?? fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments")
-        if n<0i64 { fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments") }
-        return n
+    if bs.len==0u64 { fail bad }
+    let unit_ms=1i64
+    let end=bs.len
+    if bs.len>=2u64 && bs[bs.len-2u64]==109u8 && bs[bs.len-1u64]==115u8 {
+        unit_ms=1i64; end=bs.len-2u64
+    } else if bs[bs.len-1u64]==115u8 {
+        unit_ms=1000i64; end=bs.len-1u64
+    } else if bs[bs.len-1u64]==109u8 {
+        unit_ms=60000i64; end=bs.len-1u64
+    } else if bs[bs.len-1u64]==104u8 {
+        unit_ms=3600000i64; end=bs.len-1u64
+    } else if bs[bs.len-1u64]==100u8 {
+        unit_ms=86400000i64; end=bs.len-1u64
+    } else if bs[bs.len-1u64]>=48u8 && bs[bs.len-1u64]<=57u8 {
+        unit_ms=1i64; end=bs.len
+    } else { fail bad }
+    if end==0u64 { fail bad }
+    let dot: Option<u64>=.None
+    let seen_digit=false
+    let prev_digit=false
+    let i=0u64
+    while i<end {
+        let b=bs[i]
+        if b==46u8 {
+            if dot is .Some(_) || !prev_digit { fail bad }
+            dot=.Some(i)
+            prev_digit=false
+        } else if b>=48u8 && b<=57u8 {
+            seen_digit=true
+            prev_digit=true
+        } else { fail bad }
+        i+=1u64
     }
-    let mult=0i64
-    let end=bs.len-1u64
-    let unit=bchar(s,bs.len-1u64).clone()
-    if unit=="s" { mult=1i64 } else if unit=="m" { mult=60i64 } else if unit=="h" { mult=3600i64 } else if unit=="d" { mult=86400i64 }
-    if mult==0i64 && bs.len>=2u64 && bchar(s,bs.len-2u64)=="m" && unit=="s" { mult=0i64; end=bs.len-2u64; let n=(try std.text.parse_i64(std.text.from_utf8_slice(bs[..end])??"")).ok() ?? -1i64; if n>=0i64 { return if n/1000i64>0i64 {n/1000i64} else {0i64} } }
-    if mult==0i64 { fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments") }
-    let num=std.text.from_utf8_slice(bs[..end])??""
-    let n=(try std.text.parse_i64(num)).ok() ?? fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments")
-    if n<0i64 { fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments") }
-    let total=n*mult
-    let _=default_secs
-    total
+    if !seen_digit { fail bad }
+    if dot is .Some(_) && !prev_digit { fail bad }
+    let int_end=if dot is .Some(d) {d} else {end}
+    if int_end==0u64 { fail bad }
+    let whole=(try std.text.parse_i64(blive_bsub(s,0u64,int_end))).ok() ?? fail bad
+    let mut_total=whole*unit_ms
+    if dot is .Some(d) {
+        let frac=0i64
+        let pow=1i64
+        let j=d+1u64
+        let digits_seen=0u64
+        while j<end && digits_seen<9u64 {
+            let b=bs[j]
+            frac=frac*10i64+(b-48u8).to_i64()
+            pow=pow*10i64
+            j+=1u64
+            digits_seen+=1u64
+        }
+        mut_total=mut_total+(frac*unit_ms)/pow
+    }
+    if mut_total<0i64 { fail bad }
+    mut_total
 }
 
 // ---------- wait / tail ----------
 
-priv fn bwait_query(ctx: BCtx, flags: BFlags, target: str, after: Option<str>)->str needs {Native} fails {BFailure} {
-    let q=""
-    let thread=bis_message_ref(target) && !bflag_has(flags,"re")
-    if thread {
-        let id=std.text.strip_prefix(target.clone(),"#")??target.clone()
-        let thread_view=bcall(ctx,"GET","/messages/${bpct(id)}","",std.json.Value.Null,true,"read #${id}")?
-        let root=bjson_str(get(thread_view,"message"),"id","")
-        bquery_add(mut q,"re",root)
-        let use_after: Option<str>=if after is .Some(_) { after.clone() } else { .Some(id) }
-        if use_after is .Some(a) { bquery_add(mut q,"after",std.text.strip_prefix(a.clone(),"#")??a.clone()) }
-        return q
-    }
-    // channel or none, plus filters
-    if target!="" { bquery_add(mut q,"channel",target.clone()) }
-    if bflag(flags,"re") is .Some(s) { bquery_add(mut q,"re",std.text.strip_prefix(s,"#")??s) }
-    if bflag(flags,"by") is .Some(s) { bquery_add(mut q,"by",std.text.strip_prefix(s,"@")??s) }
-    if bflag(flags,"mentions") is .Some(s) { bquery_add(mut q,"mentions",std.text.strip_prefix(s,"@")??s) }
+priv fn blive_after_norm(a: str)->str {
+    std.text.strip_prefix(a.clone(),"#")??a.clone()
+}
+priv fn blive_filters_into(mut q: str, flags: BFlags) {
+    if bflag(flags,"by") is .Some(s) { bquery_add(mut q,"by",std.text.strip_prefix(s.clone(),"@")??s.clone()) }
+    if bflag(flags,"mentions") is .Some(s) { bquery_add(mut q,"mentions",std.text.strip_prefix(s.clone(),"@")??s.clone()) }
     for l in bflag_all(flags,"label") { bquery_add(mut q,"label",l) }
     if bflag(flags,"source") is .Some(s) { bquery_add(mut q,"from",s) }
     if bflag(flags,"text") is .Some(s) { bquery_add(mut q,"text",s) }
-    if after is .Some(a) { bquery_add(mut q,"after",std.text.strip_prefix(a.clone(),"#")??a.clone()) }
+}
+priv fn blive_wait_query(flags: BFlags, target: str, root: Option<str>, after: Option<str>)->str {
+    let q=""
+    if root is .Some(r) {
+        bquery_add(mut q,"re",r.clone())
+    } else {
+        if target!="" { bquery_add(mut q,"channel",target.clone()) }
+        if bflag(flags,"re") is .Some(s) { bquery_add(mut q,"re",std.text.strip_prefix(s.clone(),"#")??s.clone()) }
+    }
+    blive_filters_into(mut q, flags)
+    if after is .Some(a) { bquery_add(mut q,"after",blive_after_norm(a.clone())) }
     q
+}
+priv fn blive_tail_base(flags: BFlags, target: str)->str {
+    let q=""
+    if target!="" { bquery_add(mut q,"channel",target.clone()) }
+    if bflag(flags,"re") is .Some(s) { bquery_add(mut q,"re",std.text.strip_prefix(s.clone(),"#")??s.clone()) }
+    blive_filters_into(mut q, flags)
+    if bflag_bool(flags,"all") { bquery_add(mut q,"all","true") }
+    q
+}
+priv fn blive_retryable(status: i64)->bool {
+    if status>=400i64 && status<500i64 { return false }
+    if status==501i64 { return false }
+    true
+}
+priv fn blive_backoff(failures: i64)->i64 {
+    let b=500i64
+    let i=0i64
+    while i<failures && b<30000i64 { b=b*2i64; i+=1i64 }
+    if b>30000i64 { b=30000i64 }
+    b
+}
+priv fn blive_hex_or_dash(b: u8)->bool {
+    (b>=48u8 && b<=57u8) || (b>=97u8 && b<=102u8) || b==45u8
+}
+priv fn blive_is_message_ref(s: str)->bool {
+    let bs:[u8]=s
+    if bs.len==0u64 { return false }
+    if bs[0]==35u8 {
+        if bs.len<2u64 { return false }
+        for i in 1u64..bs.len {
+            let b=bs[i]
+            if b<=32u8 || b==47u8 { return false }
+        }
+        return true
+    }
+    let digits=true
+    for b in bs { if b<48u8 || b>57u8 { digits=false } }
+    if digits { return true }
+    if bs.len>4u64 && std.text.starts_with(s,"key:") {
+        for i in 4u64..bs.len { if bs[i]<=32u8 { return false } }
+        return true
+    }
+    if bs.len==40u64 && std.text.starts_with(s,"thr_") {
+        for i in 4u64..40u64 { if !blive_hex_or_dash(bs[i]) { return false } }
+        return true
+    }
+    if bs.len>=42u64 && std.text.starts_with(s,"msg_") && bs[40u64]==95u8 {
+        for i in 4u64..40u64 { if !blive_hex_or_dash(bs[i]) { return false } }
+        if bs[41u64]<49u8 || bs[41u64]>57u8 { return false }
+        for i in 42u64..bs.len { if bs[i]<48u8 || bs[i]>57u8 { return false } }
+        return true
+    }
+    // Native Plasma message IDs are opaque 43-character base64url tokens.
+    if bs.len==43u64 {
+        for b in bs {
+            if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==95u8||b==45u8) { return false }
+        }
+        return true
+    }
+    false
 }
 fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     let ctx=bconnect(typed.clone(),flags)?
     if words.len()>2u64 { fail bf_usage("wait takes one channel or message ID: ${words[2]} is one too many.", "invalid_arguments") }
     let target=if words.len()>1u64 { words[1].clone() } else { "" }
-    let timeout_raw=bflag(flags,"timeout")??"30m"
-    let timeout=if bflag(flags,"timeout") is .None {1800i64} else { bduration_seconds(timeout_raw.clone(),1800i64)? }
-    let where=if target=="" {"the board"} else {target}
-    let after: Option<str>=if bflag(flags,"after") is .Some(_) { bflag(flags,"after") } else {
-        // start from now: poll once with wait=0 for the current cursor
-        let q0=bwait_query(ctx,flags,target,.None)?
-        let q0b=if q0=="" { "wait=0" } else { "${q0}&wait=0" }
-        let first=bcall(ctx,"GET","/events",q0b,std.json.Value.Null,true,"wait on ${where}")?
-        .Some(bjson_str(first,"cursor",""))
+    let timeout_display=blive_timeout_display(bflag(flags,"timeout"))
+    let timeout_ms=bduration_ms(timeout_display.clone())?
+    let where=if target=="" {"the board"} else {target.clone()}
+    let thread_id: Option<str>=if blive_is_message_ref(target.clone()) && !bflag_has(flags,"re") { .Some(blive_after_norm(target.clone())) } else { .None }
+    let mut_root: Option<str>=.None
+    if thread_id is .Some(id) {
+        let thread_view=bcall(ctx,"GET","/messages/${bpct(id.clone())}","",std.json.Value.Null,true,"read #${id}")?
+        let root=bjson_str(get(thread_view,"message"),"id","")
+        mut_root=.Some(root)
     }
-    let mut_after=after
-    let deadline=bnow_ms()+timeout*1000i64
-    loop {
+    let mut_after: Option<str>=if bflag(flags,"after") is .Some(a) { .Some(blive_after_norm(a)) }
+        else if thread_id is .Some(id) { .Some(id.clone()) }
+        else { .None }
+    let effective_after=mut_after.clone()
+    let deadline=bnow_ms()+timeout_ms
+    let failures=0i64
+    let watcher=std.sys.Signals.open([std.sys.Signal.Int])?
+    if mut_after is .None {
+        let have_cursor=false
+        while !have_cursor {
+            let sig_opt=(try std.sys.Signals.try_recv(watcher)).ok()
+            let sig: Option<std.sys.Signal>=match sig_opt { .Some(x)=>x, .None=>.None }
+            if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
+            let q=blive_wait_query(flags,target.clone(),mut_root.clone(),.None)
+            let qb=if q=="" {"wait=0"} else {"${q}&wait=0"}
+            let res: Option<std.json.Value>=try { .Some(bcall(ctx,"GET","/events",qb,std.json.Value.Null,true,"wait on ${where}")?) } catch {
+                f=>{
+                    let status=f.data_status
+                    if !blive_retryable(status) { bclose_signals(watcher)?; fail f }
+                    let backoff=blive_backoff(failures)
+                    failures+=1i64
+                    if bnow_ms()+backoff>=deadline { bclose_signals(watcher)?; fail f }
+                    let slept=0i64
+                    let interrupted=false
+                    while slept<backoff && !interrupted {
+                        let step=if backoff-slept>100i64 {100i64} else {backoff-slept}
+                        Native.pause(step.to_u64()); slept+=step
+                        let sq=(try std.sys.Signals.try_recv(watcher)).ok()
+                        let ss: Option<std.sys.Signal>=match sq { .Some(x)=>x, .None=>.None }
+                        if ss is .Some(_) { interrupted=true }
+                    }
+                    if interrupted { bclose_signals(watcher)?; return 130u8 }
+                    .None
+                },
+            }
+            if res is .Some(page) {
+                mut_after=.Some(bjson_str(page,"cursor",""))
+                have_cursor=true
+            }
+        }
+    }
+    let mut_event=std.json.Value.Null
+    let have_event=false
+    while !have_event {
+        let sig_opt=(try std.sys.Signals.try_recv(watcher)).ok()
+        let sig: Option<std.sys.Signal>=match sig_opt { .Some(x)=>x, .None=>.None }
+        if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
         let now=bnow_ms()
         if now>=deadline { break }
-        let left=deadline-now
-        let wait_secs=if left/1000i64<25i64 { if left/1000i64>0i64 {left/1000i64} else {1i64} } else {25i64}
-        let q=bwait_query(ctx,flags,target,mut_after)?
-        let q2=if q=="" { "wait=${wait_secs}" } else { "${q}&wait=${wait_secs}" }
-        let page=bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"wait on ${where}")?
-        let events=get(page,"events")
-        if events.len()>0u64 {
-            let ev=at(events,0)
-            if ctx.json {
-                let o=std.json.object(); o.push("event",ev); bprint_json(ctx, o.finish())
-            } else {
-                bwrite_raw("${bformat_event(ev)}\n")
-                let cur=bjson_str(ev,"cursor","")
-                bwrite_raw("next: ${brerun_after(typed,cur)}\n")
-            }
-            return 0u8
+        let q=blive_wait_query(flags,target.clone(),mut_root.clone(),mut_after.clone())
+        let q2=if q=="" {"wait=1"} else {"${q}&wait=1"}
+        let res: Option<std.json.Value>=try { .Some(bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"wait on ${where}")?) } catch {
+            f=>{
+                let status=f.data_status
+                if !blive_retryable(status) { bclose_signals(watcher)?; fail f }
+                let backoff=blive_backoff(failures)
+                failures+=1i64
+                if bnow_ms()+backoff>=deadline { bclose_signals(watcher)?; fail f }
+                let slept=0i64
+                let interrupted=false
+                while slept<backoff && !interrupted {
+                    let step=if backoff-slept>100i64 {100i64} else {backoff-slept}
+                    Native.pause(step.to_u64()); slept+=step
+                    let sq=(try std.sys.Signals.try_recv(watcher)).ok()
+                    let ss: Option<std.sys.Signal>=match sq { .Some(x)=>x, .None=>.None }
+                    if ss is .Some(_) { interrupted=true }
+                }
+                if interrupted { bclose_signals(watcher)?; return 130u8 }
+                .None
+            },
         }
-        mut_after=.Some(bjson_str(page,"cursor",""))
-        if bnow_ms()-now<200i64 { Native.pause(200) }
+        if res is .Some(page) {
+            failures=0i64
+            let events=get(page,"events")
+            if events.len()>0u64 {
+                mut_event=at(events,0)
+                have_event=true
+                break
+            }
+            mut_after=.Some(bjson_str(page,"cursor",""))
+        }
+    }
+    bclose_signals(watcher)?
+    if have_event {
+        let ev=mut_event
+        if ctx.json {
+            let o=std.json.object(); o.push("event",ev); bprint_json(ctx, o.finish())
+        } else {
+            bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n")
+            let cur=bjson_str(ev,"cursor","")
+            bwrite_raw("next: ${brerun_after(typed,cur)}\n")
+        }
+        return 0u8
     }
     let details: Vec<str>=Vec.new()
-    if bflag_has(flags,"after") { details.push("Nothing came after ${bflag(flags,"after")??""}.") }
+    if effective_after is .Some(a) { details.push("Nothing came after ${a}.") }
     else { details.push("wait sees only what arrives after it starts. For what is already there, read, or pass --after <id>.") }
-    let f=bf_class("timeout","timeout","Nothing matched within ${timeout_raw}.")
+    let f=bf_class("timeout","timeout","Nothing matched within ${timeout_display}.")
     let mut_f=f
     for d in details { mut_f.details.push(d.clone()) }
+    let next_ref=if thread_id is .Some(_) { target.clone() }
+        else if bflag(flags,"re") is .Some(r) { r.clone() }
+        else { target.clone() }
     let nextw: Vec<str>=Vec.new(); nextw.push("plasma"); nextw.push("read")
-    if target!="" { nextw.push(target.clone()) }
+    if next_ref!="" { nextw.push(next_ref) }
     mut_f.next_why.push("See what is there now"); mut_f.next_cmd.push(nextw)
     fail mut_f
 }
@@ -187,51 +773,79 @@ fn bcmd_tail(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     let ctx=bconnect(typed.clone(),flags)?
     if words.len()>2u64 { fail bf_usage("tail takes one channel: ${words[2]} is one too many.", "invalid_arguments") }
     let target=if words.len()>1u64 { words[1].clone() } else { "" }
-    let base=bwait_query(ctx,flags,target,.None)?
-    let where=if target=="" {"the board"} else {target}
-    let mut_cursor: Option<str>=.None
-    match bflag(flags,"last") {
-        .Some(raw)=>{
+    let where=if target=="" {"the board"} else {target.clone()}
+    let base=blive_tail_base(flags,target.clone())
+    let mut_cursor: Option<str>=if bflag(flags,"after") is .Some(a) { .Some(blive_after_norm(a)) } else { .None }
+    let mut_initial_done=false
+    if mut_cursor is .None {
+        if bflag(flags,"last") is .Some(raw) {
             let n=(try std.text.parse_i64(raw)).ok() ?? fail bf_usage("--last takes 1 to 100 events, and ${raw} isn't one.", "invalid_arguments")
             if n<1i64 || n>100i64 { fail bf_usage("--last takes 1 to 100 events, and ${raw} isn't one.", "invalid_arguments") }
-            let q=if base=="" { "last=${n}" } else { "${base}&last=${n}" }
-            let page=bcall(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${if target=="" {"the board"} else {target.clone()}}")?
+            let q=if base=="" {"last=${n}"} else {"${base}&last=${n}"}
+            let page=bcall(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${where}")?
             let events=get(page,"events")
             for i in 0u64..events.len() {
                 let ev=at(events,i)
-                if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${bformat_event(ev)}\n") }
+                if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n") }
             }
             mut_cursor=.Some(bjson_str(page,"cursor",""))
-        },
-        .None=>{
-            let q=if base=="" { "wait=0" } else { "${base}&wait=0" }
-            let page=bcall(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${if target=="" {"the board"} else {target.clone()}}")?
-            mut_cursor=.Some(bjson_str(page,"cursor",""))
-        },
-    }
-    let watcher=std.sys.Signals.open([std.sys.Signal.Int])?
-    loop {
-        loop {
-            let sig_opt=(try std.sys.Signals.try_recv(watcher)).ok()
-            let sig: Option<std.sys.Signal> = match sig_opt { .Some(x)=>x, .None=>.None }
-            if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
-            if sig is .None { break }
+            mut_initial_done=true
         }
-        let q=match (try bwait_query(ctx,flags,target,mut_cursor.clone())).ok() {
-            .Some(x)=>x,
-            .None=>{ bclose_signals(watcher)?; fail bf_class("platform","api_error","Couldn't read the event filter.") },
-        }
-        let q2=if q=="" { "wait=1" } else { "${q}&wait=1" }
-        let page=match (try bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"follow ${where}")).ok() {
-            .Some(x)=>x,
-            .None=>{ bclose_signals(watcher)?; fail bf_class("platform","api_error","Couldn't follow the board.") },
-        }
+    } else {
+        let q=base.clone()
+        let start_a=blive_after_norm(mut_cursor??"")
+        let q1=if q=="" { "after=${bpct(start_a)}" } else { "${q}&after=${bpct(start_a)}" }
+        let page=bcall(ctx,"GET","/events",q1,std.json.Value.Null,true,"follow ${where}")?
         let events=get(page,"events")
         for i in 0u64..events.len() {
             let ev=at(events,i)
-            if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${bformat_event(ev)}\n") }
+            if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n") }
         }
         mut_cursor=.Some(bjson_str(page,"cursor",""))
+        mut_initial_done=true
+    }
+    if !mut_initial_done {
+        let q=if base=="" {"wait=0"} else {"${base}&wait=0"}
+        let page=bcall(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${where}")?
+        mut_cursor=.Some(bjson_str(page,"cursor",""))
+    }
+    let watcher=std.sys.Signals.open([std.sys.Signal.Int])?
+    let failures=0i64
+    loop {
+        let sig_opt=(try std.sys.Signals.try_recv(watcher)).ok()
+        let sig: Option<std.sys.Signal>=match sig_opt { .Some(x)=>x, .None=>.None }
+        if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
+        let q=base.clone()
+        let a=blive_after_norm(mut_cursor??"")
+        let q1=if q=="" { "after=${bpct(a)}" } else { "${q}&after=${bpct(a)}" }
+        let q2="${q1}&wait=1"
+        let page: Option<std.json.Value>=try { .Some(bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"follow ${where}")?) } catch {
+            f=>{
+                if !blive_retryable(f.data_status) { bclose_signals(watcher)?; fail f }
+                let backoff=blive_backoff(failures)
+                failures+=1i64
+                let slept=0i64
+                let interrupted=false
+                while slept<backoff && !interrupted {
+                    let step=if backoff-slept>100i64 {100i64} else {backoff-slept}
+                    Native.pause(step.to_u64()); slept+=step
+                    let sq=(try std.sys.Signals.try_recv(watcher)).ok()
+                    let ss: Option<std.sys.Signal>=match sq { .Some(x)=>x, .None=>.None }
+                    if ss is .Some(_) { interrupted=true }
+                }
+                if interrupted { bclose_signals(watcher)?; return 130u8 }
+                .None
+            },
+        }
+        if page is .Some(p) {
+            failures=0i64
+            let events=get(p,"events")
+            for i in 0u64..events.len() {
+                let ev=at(events,i)
+                if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n") }
+            }
+            mut_cursor=.Some(bjson_str(p,"cursor",""))
+        }
     }
 }
 

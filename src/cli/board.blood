@@ -550,7 +550,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
                         for i in 0u64..rest.len() { if rest[i]=="--" { dash=i.to_i64(); break } }
                         let text: Vec<str>=Vec.new()
                         if dash<0i64 {
-                            for x in rest { text.push(x) }
+                            for x in rest { text.push(x.clone()) }
                             text.push("--".clone()); text.push(a.clone())
                         } else {
                             let at=dash.to_u64()
@@ -560,7 +560,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
                             }
                         }
                         let again: Vec<str>=Vec.new(); again.push("plasma".clone())
-                        for x in text { again.push(x) }
+                        for x in text { again.push(x.clone()) }
                         f.next_why.push("Or, for text that starts with -, put it after --".clone())
                         f.next_cmd.push(again)
                     }
@@ -1056,10 +1056,10 @@ priv fn bmissing_usage(cmd: str, words: Vec<str>, typed: Vec<str>, flags: BFlags
         let named=bflag(flags,"url").is_some() || bflag(flags,"name").is_some() || benv("BOARD_URL")!="" || benv("BOARD_NAME")!=""
         if !named {
             let f=bf_usage("conformance posts and changes grants, so name a scratch board for it.", "needs_scratch_board")
-            let by_name: Vec<str>=Vec::new(); by_name.push("plasma".clone())
+            let by_name: Vec<str>=Vec.new(); by_name.push("plasma".clone())
             for w in typed.clone() { by_name.push(w.clone()) }
             by_name.push("--name".clone()); by_name.push("<BOARD>".clone())
-            let by_url: Vec<str>=Vec::new(); by_url.push("plasma".clone())
+            let by_url: Vec<str>=Vec.new(); by_url.push("plasma".clone())
             for w in typed.clone() { by_url.push(w.clone()) }
             by_url.push("--url".clone()); by_url.push("<URL>".clone())
             f.next_why.push("Check a scratch board on this team, by its name".clone()); f.next_cmd.push(by_name)
