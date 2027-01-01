@@ -146,6 +146,39 @@ test "limit validation and fail-closed control" {
     }
 }
 
+test "body reservation budget preserves connection pool and clean overload" {
+    provide { std.sys.Clock.Live } {
+        let c = plasma.runtime.http.Control.new(plasma.runtime.http.Limits {
+            max_request_bytes: 104_857_600u64,
+            max_connections: 16u64,
+            max_operations: 8u64,
+        })?
+        defer c.release()
+        let m1 = http.RequestMeta { request_id: 1u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        let m2 = http.RequestMeta { request_id: 2u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        let m3 = http.RequestMeta { request_id: 3u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        let m4 = http.RequestMeta { request_id: 4u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        let m5 = http.RequestMeta { request_id: 5u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        let m6 = http.RequestMeta { request_id: 6u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        assert c.try_reserve_body(m1, 30_000_000_000u64)
+        assert c.try_reserve_body(m2, 30_000_000_000u64)
+        assert c.try_reserve_body(m3, 30_000_000_000u64)
+        assert c.try_reserve_body(m4, 30_000_000_000u64)
+        assert c.try_reserve_body(m5, 30_000_000_000u64)
+        assert !c.try_reserve_body(m6, 30_000_000_000u64)
+        assert c.body_reserved() == 524_288_000u64
+        let get = http.RequestMeta { request_id: 7u64, body_plan: http.BodyPlan.Discard }
+        assert c.try_reserve_body(get, 30_000_000_000u64)
+        c.release_body(get)
+        assert c.body_reserved() == 524_288_000u64
+        c.release_body(m1)
+        assert c.body_reserved() == 419_430_400u64
+        assert c.try_reserve_body(m6, 30_000_000_000u64)
+        assert c.body_reserved() == 524_288_000u64
+        c.release_body(m6)
+    }
+}
+
 test "readiness cannot remain fresh indefinitely and SSE options stay bounded" {
     provide { std.sys.Clock.Live } {
         let c = plasma.runtime.http.Control.new(plasma.runtime.http.Limits { readiness_max_age_ms: 10u64, stream_idle_ms: 5000u64 })?

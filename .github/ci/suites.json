@@ -436,7 +436,10 @@
         "^src/db/searchnorm/",
         "^tests/catalog/",
         "^tests/c5/",
-        "^tests/s3/"
+        "^tests/s3/",
+        "^src/runtime/http/lifecycle\\.blood$",
+        "^src/runtime/limits\\.blood$",
+        "^tests/coordinator/attachment_conn\\.py$"
       ],
       "flags": [
         "data_safety"
@@ -479,7 +482,24 @@
           "{scratch}",
           "--only",
           "sqlite-local"
-        ]
+        ],
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/coordinator/attachment_conn.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}"
+          ],
+          "if_file": "tests/coordinator/attachment_conn.py"
+        }
       ],
       "postgres": [
         {
@@ -520,7 +540,28 @@
           "{scratch}",
           "--only",
           "pg-local"
-        ]
+        ],
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/coordinator/attachment_conn.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}",
+            "--engine",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/coordinator/attachment_conn.py"
+        }
       ]
     },
     {
