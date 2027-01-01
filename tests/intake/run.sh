@@ -14,7 +14,11 @@ export BLOOD_JOBS=${BLOOD_JOBS:-1}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP/src/auth" "$TMP/src/db" "$TMP/src/api" "$TMP/src/events" "$TMP/fixture" "$TMP/toolchain"
-cp -R "$ROOT/src/auth/google" "$ROOT/src/auth/accounts" "$ROOT/src/auth/policy" "$ROOT/src/auth/trust" "$ROOT/src/auth/agents" "$ROOT/src/auth/governance" "$ROOT/src/auth/tokens" "$TMP/src/auth/"
+for part in google accounts policy trust agents governance tokens profile; do
+    if test -d "$ROOT/src/auth/$part"; then
+        cp -R "$ROOT/src/auth/$part" "$TMP/src/auth/"
+    fi
+done
 cp -R "$ROOT/src/db/sqlite" "$ROOT/src/db/searchnorm" "$ROOT/src/db/postgres" "$ROOT/src/db/migrate" "$TMP/src/db/"
 cp -R "$ROOT/src/api/admin" "$ROOT/src/api/plasma" "$TMP/src/api/"
 cp -R "$ROOT/src/workspaces" "$ROOT/src/messages" "$ROOT/src/typing" "$ROOT/src/schemas" "$ROOT/src/tasks" "$ROOT/src/interactions" "$TMP/src/"
