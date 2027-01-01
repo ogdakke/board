@@ -1,0 +1,62 @@
+namespace plasma.sync
+
+// Shared pure provider-record contract for Slack, GitHub and Linear.
+// No network, API lookup, route, database, credential or runtime wiring lives
+// here. Provider functions return concrete records plus explicit lookup
+// requests; callers resolve those requests outside the pure code and call the
+// provider again with the result.
+
+// Provider identity supplied by the caller (never fetched here). Slack uses
+// bot_id and bot_user_id for self-echo suppression; GitHub/Linear may pass
+// .None when they do not need self-echo filtering.
+pub struct ProviderIdentity {
+    pub bot_id: Option<str>,
+    pub bot_user_id: Option<str>,
+}
+
+// One normalized provider event ready for the sync engine.
+// event is Board's ExternalEvent JSON shape; dedupe is the provider-specific
+// idempotency key (never derived from fetched/guessed data).
+pub struct ProviderRecord {
+    pub dedupe: str,
+    pub event: std.json.Value,
+}
+
+// Explicit request for data the pure normalizer cannot obtain itself.
+// kind is a closed lookup kind, currently "slack_thread_root"; key is a stable
+// request identifier; request is the exact provider arguments as JSON.
+pub struct ProviderLookup {
+    pub kind: str,
+    pub key: str,
+    pub request: std.json.Value,
+}
+
+// Caller-supplied answer to a previous ProviderLookup, matched by kind/key.
+// value is .Some(found) or .None when the lookup was unavailable/not found.
+pub struct ProviderLookupResult {
+    pub kind: str,
+    pub key: str,
+    pub value: Option<str>,
+}
+
+pub enum ProviderOutcome {
+    Record(ProviderRecord),
+    NeedsLookup(ProviderLookup),
+}
+
+// Provider output: zero or more outcomes plus Slack's url_verification
+// challenge (None for every non-challenge payload and for GitHub/Linear).
+pub struct ProviderBatch {
+    pub outcomes: Vec<ProviderOutcome>,
+    pub challenge: Option<str>,
+}
+
+// Shared provider entry-point shapes. Provider-specific event construction and
+// controlled drop/refusal classification remain inside each provider port.
+// - slack_records: key is the sync connection key.
+// - github_records/linear_records: channel is the configured Board channel key.
+// - lookup is the answer to an earlier NeedsLookup; pass .None on the first
+//   call and the matching ProviderLookupResult on the retry.
+//   pub fn slack_records(key:str, body_text:str, identity:ProviderIdentity, lookup:Option<ProviderLookupResult>) -> ProviderBatch
+//   pub fn github_records(delivery_name:str, body_text:str, channel:str, identity:ProviderIdentity, lookup:Option<ProviderLookupResult>) -> ProviderBatch
+//   pub fn linear_records(delivery_name:str, body_text:str, channel:str, identity:ProviderIdentity, lookup:Option<ProviderLookupResult>) -> ProviderBatch
