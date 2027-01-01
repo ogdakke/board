@@ -664,6 +664,7 @@
         "^web/",
         "^design/",
         "^tests/ui/",
+        "^tests/window/",
         "^src/interactions/",
         "^src/typing/",
         "^tests/coordinator/live_web\\.py$"
@@ -680,9 +681,39 @@
           "{venv}",
           "{revision}",
           "{scratch}"
+        ],
+        [
+          "{venv_python}",
+          "tests/window/run_native_human.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}",
+          "--backend",
+          "sqlite",
+          "--fixture-venv",
+          "{venv}"
         ]
       ],
-      "postgres": []
+      "postgres": [
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/window/run_native_human.py",
+            "--binary",
+            "{binary}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}",
+            "--fixture-venv",
+            "{venv}"
+          ],
+          "if_file": "web/node_modules/@playwright/test/package.json"
+        }
+      ]
     },
     {
       "id": "cli-u4",
