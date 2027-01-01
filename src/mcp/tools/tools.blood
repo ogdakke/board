@@ -851,20 +851,85 @@ pub fn invoke(v:plasma.auth.agents.VerifiedAccess,rid:str,cursor_key:str,r:plasm
 
 // Compare the protocol-facing schema shape while allowing metadata such as
 // descriptions to evolve independently of the client.
-priv fn client_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+priv fn client_schema_shape(actual:std.json.Value,expected:std.json.Value)->bool {
     if lookup(actual,"type")!=.Some(jstr("object")) || lookup(actual,"additionalProperties")!=.Some(jbool(false)) {return false}
-    let properties=lookup(actual,"properties")??.Null
-    let target=lookup(expected,"properties")??.Null
-    let .Object{keys,..}=target else {return false}
-    if !properties.is_object() || properties.len()!=keys.len() {return false}
-    for i in 0u64..keys.len() {if lookup(properties,keys.get(i)).is_none() {return false}}
+    if !(lookup(actual,"properties")??.Null).is_object() || !(lookup(expected,"properties")??.Null).is_object() {return false}
     let required=lookup(actual,"required")??.Null
     let needed=lookup(expected,"required")??.Null
-    if !required.is_array() || required.len()!=needed.len() {return false}
-    for i in 0u64..needed.len() {
-        let item=(try needed.at(i)).ok()??.Null
+    if !required.is_array() || !needed.is_array() {return false}
+    true
+}
+priv fn schema_types(schema:std.json.Value)->Vec<str> {
+    let out:Vec<str>=[]
+    let ty=lookup(schema,"type")??.Null
+    if ty.as_str() is .Some(value) {out.push(value.clone())}
+    else if ty.is_array() {
+        for i in 0u64..ty.len() {
+            let item=(try ty.at(i)).ok()??.Null
+            if item.as_str() is .Some(value) {out.push(value.clone())}
+        }
+    }
+    out
+}
+// The server may widen a property's accepted type but must still accept the
+// client's expected JSON type; a disjoint type is an incompatible argument.
+priv fn property_types_compatible(actual:std.json.Value,expected:std.json.Value)->bool {
+    let want=schema_types(expected)
+    if want.len()==0u64 {return true}
+    let got=schema_types(actual)
+    if got.len()==0u64 {return false}
+    for w in want {for g in got {if w==g {return true}}}
+    false
+}
+// An installed client keeps its expected input shape. A newer server may add
+// optional inputs (never new required ones) and must keep every expected
+// property; required inputs may not be added, removed or promoted.
+priv fn client_input_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+    if !client_schema_shape(actual,expected) {return false}
+    let properties=lookup(actual,"properties")??.Null
+    let target=lookup(expected,"properties")??.Null
+    let .Object{keys:expected_keys,..}=target else {return false}
+    for i in 0u64..expected_keys.len() {
+        let key=expected_keys.get(i)
+        let .Some(actual_property)=lookup(properties,key) else {return false}
+        let .Some(expected_property)=lookup(target,key) else {return false}
+        if !property_types_compatible(actual_property,expected_property) {return false}
+    }
+    let required=lookup(actual,"required")??.Null
+    let needed=lookup(expected,"required")??.Null
+    let .List{items:actual_required}=required else {return false}
+    let .List{items:expected_required}=needed else {return false}
+    if actual_required.len()!=expected_required.len() {return false}
+    for i in 0u64..expected_required.len() {
+        let item=expected_required.get(i)
         let found=false
-        for j in 0u64..required.len() {if (try required.at(j)).ok()==.Some(item.clone()) {found=true}}
+        for j in 0u64..actual_required.len() {if actual_required.get(j)==item {found=true}}
+        if !found {return false}
+        if lookup(properties,item.as_str()??"").is_none() {return false}
+    }
+    true
+}
+// Additional output properties are safe when clients ignore extra fields;
+// expected properties and their required status must remain.
+priv fn client_output_schema(actual:std.json.Value,expected:std.json.Value)->bool {
+    if !client_schema_shape(actual,expected) {return false}
+    let properties=lookup(actual,"properties")??.Null
+    let target=lookup(expected,"properties")??.Null
+    let .Object{keys:expected_keys,..}=target else {return false}
+    for i in 0u64..expected_keys.len() {
+        let key=expected_keys.get(i)
+        let .Some(actual_property)=lookup(properties,key) else {return false}
+        let .Some(expected_property)=lookup(target,key) else {return false}
+        if !property_types_compatible(actual_property,expected_property) {return false}
+    }
+    let required=lookup(actual,"required")??.Null
+    let needed=lookup(expected,"required")??.Null
+    let .List{items:actual_required}=required else {return false}
+    let .List{items:expected_required}=needed else {return false}
+    for i in 0u64..expected_required.len() {
+        let item=expected_required.get(i)
+        let found=false
+        for j in 0u64..actual_required.len() {if actual_required.get(j)==item {found=true}}
         if !found {return false}
     }
     true
@@ -873,8 +938,8 @@ pub fn client_descriptor(name:str,actual:std.json.Value)->bool {
     for spec in specs() {
         if spec.name==name {
             return lookup(lookup(actual,"annotations")??.Null,"readOnlyHint")==.Some(jbool(spec.read)) &&
-                client_schema(lookup(actual,"inputSchema")??.Null,input_schema(spec)) &&
-                client_schema(lookup(actual,"outputSchema")??.Null,output_schema(spec))
+                client_input_schema(lookup(actual,"inputSchema")??.Null,input_schema(spec)) &&
+                client_output_schema(lookup(actual,"outputSchema")??.Null,output_schema(spec))
         }
     }
     true
@@ -886,12 +951,9 @@ pub fn client_arguments(name:str,args:std.json.Value)->bool {
 pub fn client_result(name:str,args:std.json.Value)->bool {
     for spec in specs() {
         if spec.name==name {
-            if name=="board_task_create" {
-                let keys:Vec<str>=["task","replayed","claim"]
-                if !allowed_keys(args,keys) {return false}
-                return lookup(args,"task").is_some() && lookup(args,"replayed").is_some()
-            }
-            return args.len()==spec.output.len() && allowed_keys(args,spec.output)
+            if !args.is_object() {return false}
+            for key in spec.output {if lookup(args,key).is_none() {return false}}
+            return true
         }
     }
     false
