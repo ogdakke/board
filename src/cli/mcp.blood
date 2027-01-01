@@ -2,7 +2,7 @@ namespace plasma.cli
 
 priv const mcp_version:str="2026-07-28"
 priv struct Response {status:i32,flags:i32,retry:i32,body:std.bytes.Bytes}
-priv struct Connection {origin:str,token:str,tools:Vec<str>,deadline:u64}
+priv struct Connection {origin:str,token:str,profile:str,tools:Vec<str>,deadline:u64}
 
 priv fn request(url:str,method:str,headers:str,body:[u8],limit:u64,timeout:u64)->Response needs {Native} fails {Failure} {
     let status=0;let flags=0;let retry=0;let frame=0u64;let n=0u64
@@ -12,6 +12,14 @@ priv fn request(url:str,method:str,headers:str,body:[u8],limit:u64,timeout:u64)-
     Response{status,flags,retry,body:copy_frame(frame,n)}
 }
 
+priv fn body_code(r:Response)->str {
+    let v=(try std.json.Value.parse_bytes(r.body.view_of())).ok()??return ""
+    if !plasma.mcp.protocol.unique_keys(v) {return ""}
+    let e=(try v.get("error")).ok()??return ""
+    if e.is_str() {return e.as_str()??""}
+    if e.is_object() {return member(e,"code")}
+    ""
+}
 priv fn http_error(r:Response,transfer:bool) fails {Failure} {
     let status=r.status
     if status==200 {return}
@@ -25,6 +33,10 @@ priv fn http_error(r:Response,transfer:bool) fails {Failure} {
     if status>=500 || status==408 {fail uncertain()}
     if transfer && status==404 {fail missing()}
     if transfer && status==413 {fail tool_error("too_large")}
+    if status==400 && r.flags%4==1 {
+        let code=body_code(r)
+        if code=="invalid_profile" || code=="invalid_scope" || code=="invalid_request" {fail tool_error(code)}
+    }
     fail protocol()
 }
 
@@ -49,6 +61,7 @@ priv fn rpc(c:Connection,method:str,name:str,args:std.json.Value)->std.json.Valu
     let body=std.json.encode(object([("jsonrpc",text("2.0")),("id",number(id)),("method",text(method)),("params",params.finish())]))
     if body.len>cap {fail usage()}
     let headers="Content-Type: application/json\nAccept: application/json, text/event-stream\nCache-Control: no-store\nAuthorization: Bearer ${c.token}\nMcp-Protocol-Version: ${mcp_version}\nMcp-Method: ${method}"
+    if c.profile!="" {headers.push("\nX-Board-Profile: ${c.profile}")}
     if name!="" {headers.push("\nMcp-Name: ${name}")}
     let remaining=c.deadline-now
     let ceiling=if method=="tools/call" {15000u64} else {10000u64}
@@ -65,8 +78,8 @@ priv fn private_result(v:std.json.Value)->bool {
     member(v,"cacheScope")=="private" && get(v,"ttlMs").as_i64()==.Some(0i64)
 }
 
-priv fn connect(origin:str,token:str)->Connection needs {Native} fails {Failure} {
-    let c=Connection{origin:origin.clone(),token:token.clone(),tools:[],deadline:Native.millis(0)+35_000u64}
+priv fn connect(origin:str,token:str,profile:str)->Connection needs {Native} fails {Failure} {
+    let c=Connection{origin:origin.clone(),token:token.clone(),profile:profile.clone(),tools:[],deadline:Native.millis(0)+35_000u64}
     let discover=rpc(c,"server/discover","",object([]))?
     if !private_result(discover) || !has_json(get(discover,"supportedVersions"),mcp_version) ||
         !get(get(discover,"capabilities"),"tools").is_object() {fail protocol()}
@@ -130,6 +143,10 @@ priv fn tool_error(code:str)->Failure {
         "reserved_schema"=>Failure{status:64u8,code:code.clone(),message:"This schema name belongs to Plasma."},
         "too_many_schemas"=>Failure{status:64u8,code:code.clone(),message:"The workspace holds at most 500 custom schema versions."},
         "invalid_after"=>Failure{status:64u8,code:code.clone(),message:"Invalid reply anchor."},
+        "invalid_profile"=>Failure{status:64u8,code:code.clone(),message:"Invalid profile name or avatar."},
+        "invalid_scope"=>Failure{status:64u8,code:code.clone(),message:"Invalid access narrowing."},
+        "invalid_from"=>Failure{status:64u8,code:code.clone(),message:"Invalid task owner list."},
+        "task_not_owned"=>Failure{status:77u8,code:code.clone(),message:"Task change requires its owner or channel manage permission."},
         "not_found"=>Failure{status:66u8,code:code.clone(),message:"Resource not found or not visible."},
         "unsupported_feature"=>Failure{status:69u8,code:code.clone(),message:"Operation is not supported."},
         "forbidden"=>Failure{status:77u8,code:code.clone(),message:"Scope or grant denied."},
