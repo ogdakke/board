@@ -221,8 +221,19 @@ in-repo plasmactl step invokes `plasma --help` or `plasma --version`.
 
 Plain `http://` token transport: pinned Board does not restrict `BOARD_TOKEN`
 to HTTPS or loopback. `packages/board/src/client/node.ts:411-415` reads
-`BOARD_TOKEN` and returns it as the credential, and lines 443-454 attach
+`BOARD_TOKEN` and returns it as the credential, lines 443-454 attach
 `Authorization: Bearer <token>` to requests without any URL scheme or host
-check; `packages/board/src/client/node.ts:360+` accepts the configured URL
-as given. This CLI therefore matches Board's source and does not add a
-scheme/host refusal, while still refusing to print the token in errors.
+check, and `packages/board/src/cli/main.ts:1404-1415` passes the configured
+URL to `connect` without a scheme restriction. This CLI therefore matches
+Board's source and does not add a scheme/host refusal, while still refusing to
+print the token in errors.
+
+Private channel creator: Board `packages/board/src/client/client.ts:376-383`
+derives the creator grant from `/me.principal` (`vercel|local:user:<id>` ->
+`kind:"user"`, `vercel:project:<id>:<environment>` -> `kind:"project"` with
+`environments:[environment]`) and feeds it into `owner` grants before closing
+the channel. `board_commands.blood` now parses `/me.principal` the same way and
+no longer reads the removed `userId` field. Open defect: Plasma `/me.principal`
+currently returns the opaque actor ID rather than Board's `source:kind:id`
+shape, so `channels create --private` fails closed with `no_own_principal` until
+the server exposes the Board-shaped principal.

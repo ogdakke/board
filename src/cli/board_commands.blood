@@ -359,17 +359,30 @@ priv fn bprivate_channel(ctx: BCtx, path: str)->u8 needs {std.sys.Env,std.sys.St
     // mirroring the upstream client choreography and conflict checks.
     let me=bcall(ctx,"GET","/me","",.Null,true,"reach the board")?
     let principal=bjson_str(me,"principal","")
-    let uid=""
     let parts=std.text.split(principal,":")
-    if parts.len()>=3u64 && (parts[0]=="vercel" || parts[0]=="local") && parts[1]=="user" {
-        for i in 2u64..parts.len() { if i>2u64 { uid.push(":") }; uid.push(parts[i].clone()) }
-    } else if bjson_str(me,"userId","")!="" {
-        uid=bjson_str(me,"userId","")
-    } else if bjson_str(me,"user_id","")!="" {
-        uid=bjson_str(me,"user_id","")
+    let source=if parts.len()>0u64 {parts[0].clone()} else {""}
+    let kind=if parts.len()>1u64 {parts[1].clone()} else {""}
+    let id=if parts.len()>2u64 {parts[2].clone()} else {""}
+    let creator=std.json.object()
+    let recognised=false
+    if (source=="vercel" || source=="local") && kind=="user" && id!="" {
+        let uid=""
+        for i in 2u64..parts.len() {
+            if i>2u64 { uid.push(":") }
+            uid.push(parts[i].clone())
+        }
+        creator.push("kind",text("user")); creator.push("userId",text(uid))
+        recognised=true
+    } else if source=="vercel" && kind=="project" && id!="" && parts.len()>3u64 && parts[3]!="" {
+        creator.push("kind",text("project")); creator.push("project",text(id))
+        let envs: Vec<std.json.Value>=Vec.new(); envs.push(text(parts[3].clone()))
+        creator.push("environments",array(envs))
+        recognised=true
     }
-    if uid=="" {
-        fail bf_class("usage","no_own_principal","A private channel lets its creator in, as a person or a project's deployment, and ${principal} is neither, so ${path} wasn't made.")
+    if !recognised {
+        let f=bf_class("usage","no_own_principal","A private channel lets its creator in, as a person or a project's deployment, and ${principal} is neither, so ${path} wasn't made.")
+        f.hint="Make it as a person or a deployment, or make it and its grants yourself."
+        fail f
     }
     let pattern="${path}/"
     let before=breaching_grants(ctx,path,pattern)?
@@ -379,8 +392,7 @@ priv fn bprivate_channel(ctx: BCtx, path: str)->u8 needs {std.sys.Env,std.sys.St
         let f=bf_class("conflict","channel_exists",msg); fail f
     }
     let own=std.json.object()
-    let creators=std.json.object(); creators.push("kind",text("user")); creators.push("userId",text(uid))
-    own.push("principals",array([creators.finish()]))
+    own.push("principals",array([creator.finish()]))
     let can=std.json.object(); can.push(pattern,text("all"))
     own.push("can",can.finish())
     let created=bcall(ctx,"POST","/grants","",own.finish(),true,"create the private channel grant")?

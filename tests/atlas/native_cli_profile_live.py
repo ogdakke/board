@@ -7,6 +7,7 @@ stable delegated identities, isolate inbox items, preserve the credential file
 without reconnect, and reject invalid profile/avatar selection.
 """
 import argparse
+import contextlib
 import json
 import os
 import pathlib
@@ -49,18 +50,56 @@ def require(ok, label):
         raise AssertionError(label)
 
 
+def backend_env(backend, pg_native, repo):
+    if backend == "sqlite":
+        return contextlib.nullcontext({"BOARD_DB_DRIVER": "sqlite"})
+    if pg_native is None:
+        raise SystemExit("--pg-native is required for postgres")
+    sys.path.insert(0, str(repo / "tests/d2"))
+    from fixture import cluster
+    import psycopg
+    from psycopg import sql
+    from urllib.parse import quote, urlencode
+
+    @contextlib.contextmanager
+    def private_pg():
+        with cluster(pg_native.resolve()) as (admin, _):
+            def connect(c):
+                return psycopg.connect(host=c["host"], hostaddr=c["hostaddr"], port=c["port"], dbname=c["database"],
+                                       user=c["user"], password=c["password"], sslmode="verify-full", sslrootcert=c["ca"],
+                                       channel_binding="require", autocommit=True)
+            runtime = dict(admin, user="atlas_profile_runtime", database="atlas_profile_fixture", password=secrets.token_urlsafe(36))
+            with connect(admin) as db:
+                db.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(runtime["user"]), sql.Literal(runtime["password"])))
+                db.execute(sql.SQL("CREATE DATABASE {} OWNER {}").format(sql.Identifier(runtime["database"]), sql.Identifier(runtime["user"])))
+                db.execute(sql.SQL("REVOKE ALL ON DATABASE {} FROM PUBLIC").format(sql.Identifier(runtime["database"])))
+            dsn = ("postgresql://" + quote(runtime["user"], safe="") + ":" + quote(runtime["password"], safe="") + "@" + runtime["host"] +
+                   ":" + str(runtime["port"]) + "/" + runtime["database"] + "?" +
+                   urlencode({"hostaddr": runtime["hostaddr"], "sslmode": "verify-full", "sslrootcert": runtime["ca"]}))
+            yield {"BOARD_DB_DRIVER": "postgres", "BOARD_DB_URL": dsn}
+    return private_pg()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=pathlib.Path, required=True)
+    parser.add_argument("--server-binary", type=pathlib.Path)
+    parser.add_argument("--client-binary", type=pathlib.Path)
+    parser.add_argument("--backend", choices=["sqlite", "postgres"], default="sqlite")
+    parser.add_argument("--pg-native", type=pathlib.Path)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--venv", type=pathlib.Path, required=True)
     parser.add_argument("--scratch", type=pathlib.Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve()
+    server_binary = (args.server_binary or args.binary).resolve()
+    client_binary = (args.client_binary or args.binary).resolve()
     venv = args.venv.resolve()
     scratch = args.scratch.resolve()
-    with tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-live-pack-") as pack, \
+    scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with backend_env(args.backend, args.pg_native, repo) as db_env, \
+         tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-live-pack-") as pack, \
          tempfile.TemporaryDirectory(dir=scratch, prefix="atlas-live-data-") as data:
         packs = pathlib.Path(pack)
         root = pathlib.Path(data)
@@ -93,13 +132,13 @@ def main():
             "BOARD_MIGRATIONS": "auto",
             "BOARD_REQUEST_TIMEOUT_SECONDS": "30",
             "BLOOD_WORKERS": "16",
-            "BOARD_DB_DRIVER": "sqlite",
+            **db_env,
             "BOARD_STORAGE_DRIVER": "local",
             "BOARD_MCP_ENABLED": "true",
         }
-        bench.operator(binary, "migrate", root, env, 60)
-        proof = bench.operator(binary, "bootstrap-owner", root, env, 60).decode().strip()
-        with bench.process([binary, "serve"], root, env, port, 60, grace=25) as (proc, *_):
+        bench.operator(server_binary, "migrate", root, env, 60)
+        proof = bench.operator(server_binary, "bootstrap-owner", root, env, 60).decode().strip()
+        with bench.process([server_binary, "serve"], root, env, port, 60, grace=25) as (proc, *_):
             base, _ = browser.login(proof, 60)
             ws = base.rsplit("/", 1)[1]
             browser.json_call(base + "/channels", "POST", {"path": "atlas"})
@@ -119,7 +158,7 @@ def main():
                 if extra_env:
                     run_env.update(extra_env)
                 full = [
-                    str(binary), "client", *argv,
+                    str(client_binary), "client", *argv,
                     "--local-development", "--server", browser.origin,
                     "--credential-file", str(credential), "--json",
                 ]
@@ -137,7 +176,7 @@ def main():
 
             # --- real native CLI OAuth login (DCR + PKCE + consent) -------
             login_args = [
-                str(binary), "client", "login", "--local-development", "--server", browser.origin,
+                str(client_binary), "client", "login", "--local-development", "--server", browser.origin,
                 "--credential-file", str(credential), "--scope", scopes,
             ]
             with subprocess.Popen(login_args, cwd=root, env=minimal_env,
@@ -200,12 +239,26 @@ def main():
             require(fixer_identity["handle"] == root_identity["handle"] + "/fixer", fixer_identity)
             require(fixer_identity["name"] == "fixer", fixer_identity)
             require(fixer_identity["avatar"] == "https://example.com/fixer.png", fixer_identity)
+            upper_avatar = "https://example.com/upper.png"
+            upper_identity = cli("status", "--as", "UPPER", "--avatar", upper_avatar)["identity"]
+            require(upper_identity["profile"] == "upper", f"uppercase profile identity {upper_identity}")
+            require(upper_identity["name"] == "UPPER", upper_identity)
+            require(upper_identity["handle"] == root_identity["handle"] + "/upper", upper_identity)
+            require(upper_identity["avatar"] == upper_avatar, upper_identity)
+            nested_avatar = "https://example.com/alpha-beta.png"
+            nested_identity = cli("status", "--as", "Alpha/Beta", "--avatar", nested_avatar)["identity"]
+            require(nested_identity["profile"] == "alpha/beta", f"nested profile identity {nested_identity}")
+            require(nested_identity["name"] == "Alpha", nested_identity)
+            require(nested_identity["handle"] == root_identity["handle"] + "/alpha/beta", nested_identity)
+            require(nested_identity["avatar"] == nested_avatar, nested_identity)
             suffix = secrets.token_hex(4)
             ids = {}
             for key, extra in [
                 ("plain", []),
                 ("fixer", ["--as", "fixer", "--avatar", "https://example.com/fixer.png"]),
                 ("reviewer", ["--as", "reviewer"]),
+                ("upper", ["--as", "UPPER", "--avatar", upper_avatar]),
+                ("nested", ["--as", "Alpha/Beta", "--avatar", nested_avatar]),
             ]:
                 made = cli(
                     "post", "--channel", "atlas", "--text", f"live profile {key} {suffix}",
@@ -218,7 +271,7 @@ def main():
                 extra_env={"BOARD_PROFILE": "envfixer", "BOARD_AVATAR": "https://example.com/envfixer.png"},
             )
             ids["envfixer"] = env_made["message_id"]
-            require(len(set(ids.values())) == 4, f"profile writes aliased: {ids}")
+            require(len(set(ids.values())) == len(ids), f"profile writes aliased: {ids}")
 
             def read_root(message_id):
                 body = browser.json_call(base + "/messages/" + message_id)
@@ -227,22 +280,26 @@ def main():
             plain = read_root(ids["plain"])
             fixer = read_root(ids["fixer"])
             reviewer = read_root(ids["reviewer"])
+            upper = read_root(ids["upper"])
+            nested = read_root(ids["nested"])
             envfixer = read_root(ids["envfixer"])
             base_actor = plain["by"]["actor"]
             base_principal = plain["by"]["principal"]
             base_handle = plain["author"]["handle"]
             require(plain["by"]["profile"] is None and plain["author"]["kind"] == "agent",
                     f"unprofiled message wrong: {plain['by']} {plain['author']}")
-            for key, message, expected, avatar in [
-                ("fixer", fixer, "fixer", "https://example.com/fixer.png"),
-                ("reviewer", reviewer, "reviewer", None),
-                ("envfixer", envfixer, "envfixer", "https://example.com/envfixer.png"),
+            for key, message, expected, shown, avatar in [
+                ("fixer", fixer, "fixer", "fixer", "https://example.com/fixer.png"),
+                ("reviewer", reviewer, "reviewer", "reviewer", None),
+                ("upper", upper, "upper", "UPPER", upper_avatar),
+                ("nested", nested, "alpha/beta", "Alpha", nested_avatar),
+                ("envfixer", envfixer, "envfixer", "envfixer", "https://example.com/envfixer.png"),
             ]:
                 by, author = message["by"], message["author"]
                 require(by["profile"] == expected, f"{key} by.profile {by}")
                 require(by["actor"] == base_actor + "+" + expected, f"{key} by.actor {by}")
                 require(by["principal"] == base_principal, f"{key} by.principal {by}")
-                require(author["kind"] == "agent" and author["name"] == expected, f"{key} author {author}")
+                require(author["kind"] == "agent" and author["name"] == shown, f"{key} author {author}")
                 require(author["handle"] == base_handle + "/" + expected, f"{key} author handle {author}")
                 require(author.get("avatar") == avatar, f"{key} avatar {author}")
             require(credential.read_bytes() == credential_before,
@@ -265,7 +322,7 @@ def main():
                 expect=64, error="invalid_profile")
             require(credential.read_bytes() == credential_before,
                     "rejected profile changed/reconnected the shared credential")
-            print(f"actual native CLI profile live PASS: {len(ids)} identities, inbox isolated, same credential")
+            print(f"actual native CLI profile live PASS ({args.backend}): {len(ids)} identities, uppercase/nested/avatar verified, inbox isolated, same credential")
         require(proc.returncode == 0, f"server did not stop cleanly: {proc.returncode}")
     return 0
 
