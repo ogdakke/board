@@ -202,6 +202,12 @@ priv fn sqlite_manifest() -> Vec<Migration> {
         catalog_hash: "9f6eb2e6dacf845d9103223819e0de074f3ad751c820ec2a7897abfb768c1099",
         statements:plasma.db.sqlite.messages_blind_migration(),
     })
+    plan.push(Migration {
+        version: 12,
+        checksum: "968050df6ace88bd143c87fc16ba96e3be269f6108e5786502e4eb2a8d940b5e",
+        catalog_hash: "31bc02386d7ec01482469143f6ab87226773e7c1a5e021ac6db15bc5ee2663cb",
+        statements:plasma.sync.schema.sqlite_migration(),
+    })
     plan
 }
 

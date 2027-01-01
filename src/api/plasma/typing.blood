@@ -39,7 +39,7 @@ priv fn typing_snapshot(c:Config,p:plasma.auth.accounts.Principal,ws:str,rid:str
     (cursor,"{\"typing\":${data},\"cursor\":\"${cursor}\"}")
 }
 priv fn typing_inner(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta,timeout:u64,req:http.Request)->http.Response
-    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native}
+    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.sync.Native}
     fails {Error,plasma.messages.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.db.sqlite.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let start=req.route_id==TYPING_START
@@ -49,8 +49,12 @@ priv fn typing_inner(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta
     if start {
         let _=query(req,[],[])?
         let v=if req.body_bytes().len()==0u64 {std.json.object().finish()} else {body(req,["status","lease"],[],8192u64)?}
-        let entry=plasma.messages.typing_start(p,rid,ws,path_arg(req,1u64,128u64)?,typing_status(v)?,now+typing_lease(v)?*1000000000u64)?
+        let id=path_arg(req,1u64,128u64)?
+        let status=typing_status(v)?
+        let entry=plasma.messages.typing_start(p,rid.clone(),ws,id.clone(),status.clone(),now+typing_lease(v)?*1000000000u64)?
         store.start(entry,std.sys.Clock.now())
+        let audience=plasma.auth.accounts.token_audience(c.admin.google.clone())
+        let _=plasma.sync.outbound_typing(ws,audience,rid.clone(),id,status)
         return reply(200u16,"{\"targets\":[]}")
     }
     if req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
@@ -81,7 +85,7 @@ priv fn typing_inner(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta
     reply(200u16,final)
 }
 pub fn handle_typing(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta,timeout:u64,req:http.Request)->http.Response
-    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native} {
+    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.sync.Native} {
     try {typing_inner(c,store,meta,timeout,req)?} catch {
         Error.InvalidRequest | plasma.messages.Error.InvalidRequest | plasma.workspaces.Error.InvalidPath | plasma.auth.policy.AuthError.InvalidInput =>err(400u16,"invalid_request"),
         plasma.messages.Error.MessageNotFound | plasma.auth.policy.AuthError.NotFound | plasma.auth.accounts.Error.NotFound=>err(404u16,"message_not_found"),

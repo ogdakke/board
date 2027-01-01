@@ -1,0 +1,380 @@
+namespace plasma.sync
+
+@derive(Copy,Eq,Show)
+pub enum Error {
+    InvalidRequest, Forbidden, Narrowed, NotFound, MessageNotFound, AlreadySynced, NotSynced,
+    BadOrigin, NotTarget, DuplicateId, BadAuthor, BadPerson, BadInbox, MessageDeleted,
+    RevisionConflict, LabelConflict, NotSyncedHere, NoManagedSync, Unsupported, Corrupt,
+    TooMany, StaleLease, NoItem, EmojiInvalid, InvalidAfter, NewerMessage, ThreadNotFound,
+    ChannelNotFound, ChannelShared, SyncLimit, ProviderUnavailable,
+}
+
+pub struct PlatformAuthor {
+    pub id:str,
+    pub handle:str,
+    pub name:str,
+    pub avatar:Option<str>,
+    pub is_bot:bool,
+    pub person:Option<str>,
+}
+
+pub struct LinkFileInput {
+    pub name:str,
+    pub url:Option<str>,
+    pub attachment_id:Option<str>,
+}
+
+pub struct LinkSnapshotInput {
+    pub author:str,
+    pub text:str,
+    pub created_at:Option<str>,
+    pub files:Vec<LinkFileInput>,
+}
+
+pub struct LinkInput {
+    pub url:str,
+    pub message:Option<str>,
+    pub snapshot:Option<LinkSnapshotInput>,
+    pub unavailable:Option<str>,
+}
+
+pub struct OriginInput {
+    pub channel:Option<str>,
+    pub thread:str,
+    pub subthread:Option<str>,
+    pub message:Option<str>,
+    pub context:Option<str>,
+}
+
+pub struct ImportInput {
+    pub op:str,
+    pub author:PlatformAuthor,
+    pub from_key:Option<str>,
+    pub origin:Option<OriginInput>,
+    pub source_key:Option<str>,
+    pub source_channel:Option<str>,
+    pub source_thread:Option<str>,
+    pub channel:Option<str>,
+    pub re:Option<str>,
+    pub text:str,
+    pub labels:Vec<plasma.messages.LabelView>,
+    pub no_sync:bool,
+    pub attachments:Vec<str>,
+    pub links_present:bool,
+    pub links:Vec<LinkInput>,
+    pub mentioned:Vec<PlatformAuthor>,
+    pub client_id:Option<str>,
+    pub after:Option<str>,
+    pub message:Option<str>,
+    pub revision:Option<i64>,
+    pub emoji:Option<str>,
+    pub remove:bool,
+    pub set_labels:Vec<plasma.messages.LabelView>,
+    pub unset_labels:Vec<str>,
+    pub expect_labels:Vec<plasma.messages.LabelExpect>,
+}
+
+pub struct ImportResult { pub message:Option<str> }
+
+pub struct ExternalMessage { pub thread:str, pub message:str }
+
+pub struct ReceiptInput {
+    pub kind:str,
+    pub message:str,
+    pub target:str,
+    pub external:Option<ExternalMessage>,
+    pub files_present:bool,
+    pub files:Option<Vec<str>>,
+    pub error:Option<str>,
+    pub target_kind:Option<str>,
+    pub cause:Option<str>,
+}
+
+pub struct ReceiptResult { pub ok:bool, pub attached:Option<bool> }
+
+pub struct SyncThreadResult {
+    pub thread:str,
+    pub root:str,
+    pub channel:str,
+    pub targets:Vec<str>,
+    pub external_targets:Vec<str>,
+    pub external_threads:Vec<str>,
+}
+
+pub struct SyncFindResult { pub thread:Option<str>, pub message:Option<str> }
+
+pub struct CopyViewRow {
+    pub message_id:str,
+    pub target:str,
+    pub external_thread:str,
+    pub external_message:str,
+    pub files_state:str,
+    pub files_json:str,
+}
+
+pub struct SyncCopyResult { pub message_id:str, pub visible:bool, pub copies:Vec<CopyViewRow> }
+
+pub struct SyncedTargetView {
+    pub target:str,
+    pub key:str,
+    pub thread:Option<str>,
+    pub message:Option<str>,
+    pub undelivered:Option<str>,
+}
+
+@derive(std.Json)
+pub struct EntryInput { pub key:str, pub platform:str }
+
+pub struct RegisterResult {
+    pub owner:str,
+    pub watch_json:str,
+    pub entries:Vec<EntryInput>,
+    pub hash:str,
+}
+
+pub struct AuthorPlan {
+    pub actor_id:str,
+    pub principal:str,
+    pub profile_id:str,
+    pub platform:str,
+    pub handle:str,
+    pub name:str,
+    pub avatar:Option<str>,
+    pub person:Option<str>,
+    pub is_bot:bool,
+    pub via_name:str,
+    pub handle_set:bool,
+    pub avatar_set:bool,
+}
+
+pub fn valid_key_text(s:str) -> bool {
+    let n=plasma.sync.model.units(s)
+    n>=1u64 && n<=64u64
+}
+
+pub fn valid_target_location(key:str,s:str) -> bool {
+    let n=plasma.sync.model.units(s)
+    n>=3u64 && n<=300u64 && std.text.starts_with(s,"${key}:")
+}
+
+pub fn has_plus(s:str) -> bool {
+    let bs:[u8]=s
+    for b in bs {if b.to_u32()==43u32 {return true}}
+    false
+}
+
+pub fn authenticates_id(id:str) -> bool {
+    std.text.starts_with(id,"vercel:") || std.text.starts_with(id,"oidc:") ||
+    std.text.starts_with(id,"local:") || std.text.starts_with(id,"board:") ||
+    std.text.starts_with(id,"github:repo:")
+}
+
+pub fn valid_https_url(s:str) -> bool {
+    if s.len>2048u64 || !std.text.starts_with(s,"https://") {return false}
+    let bs:[u8]=s
+    for b in bs {if b.to_u32()<=32u32 || b.to_u32()>126u32 || b.to_u32()==34u32 || b.to_u32()==60u32 || b.to_u32()==62u32 || b.to_u32()==92u32 {return false}}
+    true
+}
+
+pub fn clean_avatar(v:Option<str>) -> Option<str> {
+    if v is .Some(s) {if valid_https_url(s) {return .Some(s.clone())}}
+    .None
+}
+
+// Sync writes as platform users; a read-only OAuth/PAT scope set cannot hold sync.
+pub fn token_can_sync(p:plasma.auth.accounts.Principal) -> bool {
+    let scopes=try {std.json.decode<Vec<str>>(p.scopes_json)?} catch {_=>return false}
+    for s in scopes {if s=="message:write" || s=="workspace:manage" {return true}}
+    false
+}
+
+pub fn any_sync(ctx:plasma.auth.policy.AuthContext) -> bool {
+    if !ctx.board_access.admitted {return false}
+    for r in ctx.board_access.lines {if (r.permissions & plasma.auth.policy.CAN_SYNC)!=0i64 {return true}}
+    false
+}
+
+pub fn sync_at(ctx:plasma.auth.policy.AuthContext,ws:str,path:str) -> bool {
+    if (plasma.auth.policy.board_can_at(ctx.board_access,ws,path) & plasma.auth.policy.CAN_SYNC)==0i64 {return false}
+    match ctx.can {
+        .Some(c)=>plasma.auth.policy.can_gives(c,"sync",path),
+        .None=>true,
+    }
+}
+
+pub fn read_at(ctx:plasma.auth.policy.AuthContext,ws:str,path:str) -> bool {
+    if (plasma.auth.policy.board_can_at(ctx.board_access,ws,path) & plasma.auth.policy.CAN_READ)==0i64 {return false}
+    match ctx.can {
+        .Some(c)=>plasma.auth.policy.can_gives(c,"read",path),
+        .None=>true,
+    }
+}
+
+pub fn require_records(ctx:plasma.auth.policy.AuthContext) fails {Error} {
+    if ctx.can is .Some(_) {fail Error.Narrowed}
+    if !any_sync(ctx) {fail Error.Forbidden}
+}
+
+pub fn require_any_sync(ctx:plasma.auth.policy.AuthContext) fails {Error} {
+    if !any_sync(ctx) {fail Error.Forbidden}
+}
+
+// Revalidate the caller in the current transaction and return their sync
+// entries. A caller narrowed with x-board-can never keeps sync records.
+pub fn entries_for(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ws:str,records:bool) -> (plasma.auth.policy.AuthContext,Vec<plasma.db.sqlite.SyncEntryRow>) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.db.sqlite.Error,sql.Error} {
+    if !token_can_sync(p) {fail Error.Forbidden}
+    let ctx=plasma.workspaces.browser_context(scope,p,rid)?
+    if records {require_records(ctx)?} else {require_any_sync(ctx)?}
+    (ctx,plasma.db.sqlite.sync_entries_for(scope,p.actor_id)?)
+}
+
+pub fn validate_import_text(text:str,allow_empty:bool) fails {Error} {
+    let bs:[u8]=text
+    let units=0u64
+    let content=false
+    let cp=0u32
+    let left=0u8
+    for b in bs {
+        if b==0u8 {fail Error.InvalidRequest}
+        if b<128u8 {cp=b.to_u32();left=0u8;units+=1u64}
+        else if b>=240u8 {cp=(b&7u8).to_u32();left=3u8;units+=2u64}
+        else if b>=224u8 {cp=(b&15u8).to_u32();left=2u8;units+=1u64}
+        else if b>=192u8 {cp=(b&31u8).to_u32();left=1u8;units+=1u64}
+        else {cp=cp*64u32+(b&63u8).to_u32();left-=1u8}
+        if units>10000u64 {fail Error.InvalidRequest}
+        if left==0u8 {
+            let white=cp==32u32 || (cp>=9u32 && cp<=13u32) || cp==133u32 || cp==160u32 || cp==5760u32 || (cp>=8192u32 && cp<=8202u32) || cp==8232u32 || cp==8233u32 || cp==8239u32 || cp==8287u32 || cp==12288u32 || cp==65279u32
+            if !white {content=true}
+        }
+    }
+    if !content && !allow_empty {fail Error.InvalidRequest}
+}
+
+pub fn validate_label_set(set:Vec<plasma.messages.LabelView>,allow_reserved:bool) fails {Error} {
+    if set.len()>64u64 {fail Error.InvalidRequest}
+    let seen:Vec<str>=[]
+    for l in set {
+        if !plasma.messages.valid_label_key(l.key) || !plasma.messages.valid_label_value(l.value) {fail Error.InvalidRequest}
+        for old in seen {if old==l.key {fail Error.InvalidRequest}}
+        seen.push(l.key.clone())
+        if !allow_reserved && std.text.starts_with(l.key,"board.") && !std.text.starts_with(l.key,"board.author.") {fail Error.InvalidRequest}
+    }
+}
+
+pub fn author_plan(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,entries:Vec<plasma.db.sqlite.SyncEntryRow>,from_key:Option<str>,who:PlatformAuthor,via_name:str) -> AuthorPlan needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    let id=who.id
+    if id.len==0u64 || id.len>400u64 || who.handle=="" || who.handle.len>512u64 || who.name=="" || who.name.len>512u64 {fail Error.BadAuthor}
+    if authenticates_id(id) {fail Error.BadAuthor}
+    let person:Option<str>=if who.person is .Some(v) {
+        if v.len==0u64 || v.len>256u64 || has_plus(v) {fail Error.BadPerson}
+        .Some(v.clone())
+    } else {.None}
+    if from_key is .Some(k) {if !valid_key_text(k) {fail Error.BadAuthor}}
+    let platform=""
+    let matched=false
+    for e in entries {
+        if !valid_key_text(e.key) {continue}
+        if from_key is .Some(k) && e.key!=k {continue}
+        if std.text.starts_with(id,"${e.key}:") {platform=e.platform.clone();matched=true;break}
+    }
+    if !matched {fail Error.Forbidden}
+    if from_key is .Some(k) {
+        let found=false
+        for e in entries {if e.key==k {found=true;break}}
+        if !found {fail Error.Forbidden}
+    }
+    // Never let a sync write as a board identity, a host principal, one of its
+    // profiles, or an existing actor this board owns rather than imports.
+    if plasma.db.sqlite.auth_actor(scope,id)? is .Some(a) {
+        if plasma.db.sqlite.sync_external_actor_row(scope,a.actor_id)? is .None {fail Error.BadAuthor}
+    }
+    let at=(try std.text.find(id,"+")).ok()
+    if at is .Some(pos) {
+        let bs:[u8]=id
+        let base=(try std.text.from_utf8_slice(bs[..pos])).ok() ?? ""
+        if base!="" {
+            if plasma.db.sqlite.auth_actor(scope,base)? is .Some(a) {
+                if plasma.db.sqlite.sync_external_actor_row(scope,a.actor_id)? is .None {fail Error.BadAuthor}
+            }
+        }
+    }
+    if id==p.actor_id {fail Error.BadAuthor}
+    let handle=if who.handle!="" {if via_name!="" {"${via_name}/${who.handle}"} else {who.handle.clone()}} else {id.clone()}
+    let avatar=clean_avatar(who.avatar)
+    AuthorPlan{actor_id:"${p.actor_id}+${id}",principal:p.actor_id.clone(),profile_id:id.clone(),platform:platform,handle:handle,name:who.name.clone(),avatar:avatar,person:person,is_bot:who.is_bot,via_name:via_name.clone(),handle_set:true,avatar_set:true}
+}
+
+// Create/update the global actor rows before opening the workspace write.
+// Profile metadata changes are not an authorization grant; the final workspace
+// transaction revalidates the principal, entries and author exactly.
+pub fn ensure_external_actor_rows(ws:str,author:AuthorPlan,mentioned:Vec<AuthorPlan>) needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    try {plasma.db.sqlite.global_write(|g:plasma.db.sqlite.GlobalScope| -> () {
+        let actor=plasma.db.sqlite.Actor{actor_id:author.actor_id.clone(),kind:"agent",user_id:.None,handle:author.handle.clone(),display_name:author.name.clone(),avatar:author.avatar.clone(),active:true}
+        plasma.db.sqlite.put_profile(g,actor.clone())?
+        plasma.db.sqlite.meet_profile(g,ws,actor,author.principal.clone())?
+        for plan in mentioned {
+            let existing=plasma.db.sqlite.global_actor(g,plan.actor_id.clone())?
+            if existing is .Some(e) {
+                plasma.db.sqlite.meet_profile(g,ws,e,plan.principal.clone())?
+            } else {
+                let actor=plasma.db.sqlite.Actor{actor_id:plan.actor_id.clone(),kind:"agent",user_id:.None,handle:plan.handle.clone(),display_name:plan.name.clone(),avatar:plan.avatar.clone(),active:true}
+                plasma.db.sqlite.put_profile(g,actor.clone())?
+                plasma.db.sqlite.meet_profile(g,ws,actor,plan.principal.clone())?
+            }
+        }
+    })?} catch {
+        plasma.db.sqlite.Error.CommitUnknown=>fail Error.Corrupt,
+        _=>fail Error.Corrupt,
+    }
+}
+
+pub fn put_external_actor_meta(scope:plasma.db.sqlite.Scope,plan:AuthorPlan,update_person:bool) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let existing=plasma.db.sqlite.sync_external_actor_row(scope,plan.actor_id)?
+    // An existing actor's record only changes when it writes again. A mention
+    // introduces someone new, but never rewrites what the board already knows.
+    if !update_person && existing is .Some(_) {return}
+    let person=plan.person.clone()
+    let row=plasma.db.sqlite.SyncExternalActorRow{actor_id:plan.actor_id.clone(),principal_id:plan.principal.clone(),external_id:plan.profile_id.clone(),platform:plan.platform.clone(),person:person,handle:plan.handle.clone(),name:plan.name.clone(),avatar:plan.avatar.clone(),via_name:plan.via_name.clone(),is_bot:plan.is_bot}
+    plasma.db.sqlite.put_sync_external_actor(scope,row)?
+}
+
+pub fn principal_handle(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal) -> str needs {sql.Db} fails {Error,sql.Error} {
+    let .Some(a)=plasma.db.sqlite.auth_actor(scope,p.actor_id)? else {fail Error.Corrupt}
+    if a.handle=="" {a.actor_id.clone()} else {a.handle.clone()}
+}
+
+pub fn error_code(e:Error) -> str {
+    match e {
+        .InvalidRequest=>"invalid_request",
+        .Forbidden=>"forbidden",
+        .Narrowed=>"forbidden",
+        .NotFound=>"not_found",
+        .MessageNotFound=>"message_not_found",
+        .AlreadySynced=>"already_synced",
+        .NotSynced=>"not_synced",
+        .BadOrigin=>"invalid_request",
+        .NotTarget=>"not_a_target",
+        .DuplicateId=>"duplicate_id",
+        .BadAuthor=>"forbidden",
+        .BadPerson=>"invalid_request",
+        .BadInbox=>"invalid_request",
+        .MessageDeleted=>"message_deleted",
+        .RevisionConflict=>"revision_conflict",
+        .LabelConflict=>"label_conflict",
+        .NotSyncedHere=>"not_synced_here",
+        .NoManagedSync=>"no_managed_sync",
+        .Unsupported=>"unsupported_feature",
+        .Corrupt=>"internal",
+        .TooMany=>"invalid_request",
+        .StaleLease=>"stale_lease",
+        .NoItem=>"no_item",
+        .EmojiInvalid=>"invalid_request",
+        .InvalidAfter=>"invalid_after",
+        .NewerMessage=>"newer_message",
+        .ThreadNotFound=>"thread_not_found",
+        .ChannelNotFound=>"channel_not_found",
+        .ChannelShared=>"channel_shared",
+        .SyncLimit=>"sync_limit",
+        .ProviderUnavailable=>"provider_unavailable",
+    }
+}

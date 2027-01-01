@@ -197,7 +197,7 @@ priv fn Waits.enter(w:Waits)->bool {
     std.sync.Shared.with_mutex(w.inner,|mut n:u64|->bool {if n>=most {false} else {n+=1u64;true}})
 }
 priv fn Waits.leave(w:Waits) {std.sync.Shared.with_mutex(w.inner,|mut n:u64| {if n>0u64 {n-=1u64}})}
-priv fn hold_events(config:plasma.api.plasma.Config,waits:Waits,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native} {
+priv fn hold_events(config:plasma.api.plasma.Config,waits:Waits,timeout:u64,meta:http.RequestMeta,req:http.Request)->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.sync.Native} {
     let started=if meta.start_ns>0u64 {meta.start_ns} else {std.sys.Clock.now()}
     let (ws,position,seconds)=match plasma.api.plasma.poll(config,req,.None,false) {.Answer(r)=>return r,.Hold{ws,position,seconds}=>(ws.clone(),position.clone(),seconds)}
     if !waits.enter() {return match plasma.api.plasma.poll(config,req,.Some(position.clone()),true) {.Answer(r)=>r,.Hold{..}=>http.Response.status(500u16)}}
@@ -220,7 +220,7 @@ priv fn hold_events(config:plasma.api.plasma.Config,waits:Waits,timeout:u64,meta
     }
 }
 priv fn route_db(config:plasma.api.plasma.Config,mcp:Option<plasma.mcp.http.WorkerConfig>,state:plasma.mcp.http.TransportState,typing:plasma.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,meta:http.RequestMeta,req:http.Request)->http.Outcome
-    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native,std.sys.Stdio} {
+    needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native,std.sys.Stdio,plasma.sync.Native} {
     if plasma.api.admin.owns(req.route_id) {return .Reply(plasma.api.admin.handle(config.admin,req))}
     if plasma.api.plasma.is_typing(req.route_id) {return .Reply(plasma.api.plasma.handle_typing(config,typing,meta,timeout,req))}
     if plasma.api.plasma.waits(req.route_id) {return .Reply(hold_events(config,waits,timeout,meta,req))}
@@ -248,7 +248,7 @@ priv fn route_db(config:plasma.api.plasma.Config,mcp:Option<plasma.mcp.http.Work
     .Reply(http.Response.status(404u16))
 }
 priv layer Worker(config:plasma.api.plasma.Config,db:Db,host:str,web_root:Option<str>,mcp:Option<plasma.mcp.http.WorkerConfig>,state:plasma.mcp.http.TransportState,typing:plasma.typing.Presence,blob:SharedBlob,upload_limit:u64,timeout:u64,waits:Waits,admission:plasma.runtime.http.admission.Limiter):http.WorkerHandler
-    needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,plasma.auth.trust.Native,plasma.db.postgres.Native,plasma.storage.local.Native,std.sys.Stdio} {
+    needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,plasma.auth.trust.Native,plasma.db.postgres.Native,plasma.storage.local.Native,std.sys.Stdio,plasma.sync.Native} {
     fn handle(meta:http.RequestMeta,mut req:http.Request,_body:http.CompletedBody) -> http.Outcome {
         if !valid_host(req,host) {return .Reply(http.Response.status(400u16))}
         // Public auth/MCP admission precedes expensive DB open/provider authentication.
@@ -360,12 +360,12 @@ priv fn check_database(db:Db)->bool needs {std.sys.Random,std.sys.Fs,std.sys.Clo
         match db {
             .Sqlite {path}=>provide {sql.sqlite.Open(path,busy_ms:3000u64)} {
                 plasma.db.sqlite.configure()?
-                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843') OR (version=3 AND checksum='46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f') OR (version=4 AND checksum='d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c') OR (version=5 AND checksum='4f60f34ebcc14a2eed846bc40b6092fba7eb5fd02317e4eff13b63089eefdae7') OR (version=6 AND checksum='43ae587c416775609ad023f267fcdd5b77bce4c6e6cc4c0ef3233cf9e534606c') OR (version=7 AND checksum='a18b0cf93f39038c32c3941898187c372bad351a62c3c968e447c075950b1886') OR (version=8 AND checksum='cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de') OR (version=9 AND checksum='50a64e43d8948ef82a3b9b0ac0a3abc329a59a3d6a1155f7d5294f5853baffc2') OR (version=10 AND checksum='c2d92211c27ad12d781bb156bf9e962c6ff593fcaafb5b8fbfb52785298d189b'))",[])?==10i64
+                sql.scalar<i64>("SELECT count(*) FROM schema_migrations WHERE driver='sqlite' AND ((version=1 AND checksum='100538f90a96369565862fc5ef6cea231b6675ed25b3b8687f8c988c415f5100') OR (version=2 AND checksum='4637f4507f5761abaae8ff88b010a1cb1d7dad40c191429ca8c22b563f1ad843') OR (version=3 AND checksum='46cce120d69900dc1abc683e7563c0210d4b43219053e86a99d06281a034889f') OR (version=4 AND checksum='d4a43679f3d0477e2e068cc887c510e6b286f987560b685f789ea4d75572b02c') OR (version=5 AND checksum='4f60f34ebcc14a2eed846bc40b6092fba7eb5fd02317e4eff13b63089eefdae7') OR (version=6 AND checksum='43ae587c416775609ad023f267fcdd5b77bce4c6e6cc4c0ef3233cf9e534606c') OR (version=7 AND checksum='a18b0cf93f39038c32c3941898187c372bad351a62c3c968e447c075950b1886') OR (version=8 AND checksum='cfbd2ce2aa31428ab43e55f7820a6acedeabf2fe5f1a0a258a73adf63b35a7de') OR (version=9 AND checksum='50a64e43d8948ef82a3b9b0ac0a3abc329a59a3d6a1155f7d5294f5853baffc2') OR (version=10 AND checksum='c2d92211c27ad12d781bb156bf9e962c6ff593fcaafb5b8fbfb52785298d189b') OR (version=11 AND checksum='4d4205ba9731afe843311efe84b3c9cb5e1012a3bbc19029f8f2c67f524bb70a') OR (version=12 AND checksum='968050df6ace88bd143c87fc16ba96e3be269f6108e5786502e4eb2a8d940b5e'))",[])?==12i64
             },
             .Pg {config,flag}=>{
                 if flag.get()!=1u64 {return false}
                 provide {plasma.db.postgres.Open(config)} {
-                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457') OR (version=3 AND checksum='289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720') OR (version=4 AND checksum='70d548b3f5e397f6ea92fd84f16383a453905d1c0dc025d3d72cd09ff88706a0') OR (version=5 AND checksum='ecac76acf1bc3204259f034b62747250cea00932a50709f498ee3e9f07f0e2fb') OR (version=6 AND checksum='297485c25aa3931a90f5e5f4a08390770e012ffd1f92aa7367386003b6113dd9') OR (version=7 AND checksum='2886477e6de9c5e25e8621b47c876069b87b8f3e67553348c3eb26d670be0ce5') OR (version=8 AND checksum='448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208') OR (version=9 AND checksum='aa1a203f7adcf81cbf32a9752652a217a65121ecc5e01307bb652fb47a9a19c0') OR (version=10 AND checksum='c957f6f130b7e971255e4b89687d02a0d13043dda700f69ddde0339b91b69e2f'))",[])?==10i64 && flag.get()==1u64
+                    sql.scalar<i64>("SELECT count(*)::bigint FROM public.schema_migrations WHERE driver='postgres' AND ((version=1 AND checksum='1fe243b5c04f090c5a6a6841080f22ef5e2dc4c539aac0d00d21a8d4f67bd43d') OR (version=2 AND checksum='98987fa46ec1e1f8f040750402b2e59fa41289c8728fe49c590a3c0768299457') OR (version=3 AND checksum='289fe41526b20b8a8af292f9b04c904c17e0ba672e2948eaf484681d499bd720') OR (version=4 AND checksum='70d548b3f5e397f6ea92fd84f16383a453905d1c0dc025d3d72cd09ff88706a0') OR (version=5 AND checksum='ecac76acf1bc3204259f034b62747250cea00932a50709f498ee3e9f07f0e2fb') OR (version=6 AND checksum='297485c25aa3931a90f5e5f4a08390770e012ffd1f92aa7367386003b6113dd9') OR (version=7 AND checksum='2886477e6de9c5e25e8621b47c876069b87b8f3e67553348c3eb26d670be0ce5') OR (version=8 AND checksum='448818bbd5c6ff77fbd24fc64f0065d96eb6366dedabea9e4b651cea4e02b208') OR (version=9 AND checksum='aa1a203f7adcf81cbf32a9752652a217a65121ecc5e01307bb652fb47a9a19c0') OR (version=10 AND checksum='c957f6f130b7e971255e4b89687d02a0d13043dda700f69ddde0339b91b69e2f') OR (version=11 AND checksum='cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92') OR (version=12 AND checksum='c11fab7ca4c16d486a7cf32a07cc7f084eb3eb8b86160c5cb37bd6f8b459f661'))",[])?==12i64 && flag.get()==1u64
                 }
             },
         }
@@ -408,7 +408,7 @@ priv fn monitor(c:plasma.runtime.http.Control,config:plasma.api.admin.Config,db:
 }
 priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:plasma.runtime.http.Control,
     config:plasma.api.plasma.Config,db:Db,host:str,store:SharedBlob,limits:plasma.runtime.http.Limits,pool:http.WorkerPool,web_root:Option<str>,mcp:Option<plasma.mcp.http.WorkerConfig>,state:plasma.mcp.http.TransportState,upload_limit:u64)
-    -> bool needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,plasma.auth.trust.Native,plasma.storage.local.Native,plasma.db.postgres.Native,std.sys.Stdio,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker} {
+    -> bool needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,plasma.auth.trust.Native,plasma.storage.local.Native,plasma.db.postgres.Native,std.sys.Stdio,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker,plasma.sync.Native} {
     let timeout=limits.request_ms*1000000u64
     let admission=plasma.runtime.http.admission.Limiter.new(std.sys.Clock.now())
     defer plasma.runtime.http.admission.Limiter.release(move admission)
@@ -437,7 +437,7 @@ priv fn run_workers(move server:http.BoundServer,handle:http.ServerHandle,c:plas
     }
 }
 priv fn with_resources(config:plasma.runtime.config.ValidatedConfig,api:plasma.api.plasma.Config,c:plasma.runtime.http.Control,limits:plasma.runtime.http.Limits,mcp:Option<plasma.mcp.http.WorkerConfig>,move db:Db,move db_owner:DbOwner)
-    -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,plasma.auth.trust.Native,plasma.storage.local.Native,plasma.db.migrate.Native,plasma.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+    -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,plasma.auth.trust.Native,plasma.storage.local.Native,plasma.db.migrate.Native,plasma.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker,plasma.sync.Native}
     fails {plasma.db.migrate.Error,plasma.storage.local.Error,plasma.storage.s3.Error,plasma.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,plasma.runtime.http.LimitError} {
     errdefer drop_db(move db)
     errdefer {let _=close_db(move db_owner)}
@@ -481,7 +481,7 @@ priv fn with_resources(config:plasma.runtime.config.ValidatedConfig,api:plasma.a
     }
 }
 priv fn with_providers(config:plasma.runtime.config.ValidatedConfig,api:plasma.api.plasma.Config,c:plasma.runtime.http.Control,limits:plasma.runtime.http.Limits,mcp:Option<plasma.mcp.http.WorkerConfig>)
-    -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,plasma.auth.trust.Native,plasma.storage.local.Native,plasma.db.migrate.Native,plasma.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+    -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio,plasma.auth.trust.Native,plasma.storage.local.Native,plasma.db.migrate.Native,plasma.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,std.sys.Net,std.sys.Poll,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker,plasma.sync.Native}
     fails {plasma.runtime.pg_config.Error,plasma.db.migrate.Error,plasma.storage.local.Error,plasma.storage.s3.Error,plasma.auth.trust.Error,http.WorkerLimitExceeded,sql.Error,std.sys.IoError,plasma.runtime.http.LimitError} {
     let auto=config.migrations==.Auto
     match config.database {
@@ -523,7 +523,7 @@ priv fn with_providers(config:plasma.runtime.config.ValidatedConfig,api:plasma.a
         },
     }
 }
-pub fn serve(config:plasma.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Signals,std.sys.Stdio,std.sys.Net,std.sys.Poll,plasma.auth.trust.Native,plasma.db.migrate.Native,plasma.storage.local.Native,plasma.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker}
+pub fn serve(config:plasma.runtime.config.ValidatedConfig) -> u8 needs {std.sys.Random,std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Signals,std.sys.Stdio,std.sys.Net,std.sys.Poll,plasma.auth.trust.Native,plasma.db.migrate.Native,plasma.storage.local.Native,plasma.db.postgres.Native,std.tasks.Tasks,http.SseHub,http.PipeLane,http.Exchange,http.WorkerHandler,http.WorkerLane,http.Ticker,plasma.sync.Native}
     fails {std.sys.IoError} {
     let s=config.server ?? return 78u8
     let oidc=config.oidc ?? return 78u8

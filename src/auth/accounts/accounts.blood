@@ -691,3 +691,29 @@ pub fn list_user_workspaces(principal:Principal,after_id:str,limit:i64) -> Vec<p
         plasma.db.sqlite.global_user_workspaces(g,current(g,principal)?.user_id,after_id,limit)?
     })?
 }
+
+// Internal self-hosted sync principal support. Provider adapters (Slack,
+// GitHub, Linear) authenticate their own signed webhooks and perform sync
+// imports/receipts through a dedicated non-exported local-cli credential. Its
+// digest is of a random secret that is never stored or exposed; only the
+// SHA-256 digest is persisted, so no caller can mint a matching bearer token.
+pub fn internal_sync_credential_id(ws:str) -> Option<str> needs {plasma.auth.trust.Native} {
+    let data:[u8]="plasma-sync-credential:${ws}"
+    let digest:Option<str>=try {.Some(plasma.auth.trust.sha256(data)?)} catch {_=>.None}
+    match digest {
+        .Some(d)=>.Some("sync-${d}"),
+        .None=>.None,
+    }
+}
+
+pub fn internal_sync_new_digest() -> Option<str> needs {plasma.auth.trust.Native} {
+    let secret:Option<str>=try {.Some(plasma.auth.trust.new_token()?)} catch {_=>.None}
+    let .Some(s)=secret else {return .None}
+    let digest:Option<str>=try {.Some(plasma.auth.trust.token_digest(s)?)} catch {_=>.None}
+    digest
+}
+
+pub fn internal_sync_principal(g:plasma.db.sqlite.GlobalScope, expected_audience:str, ws:str, digest:str) -> Option<Principal> needs {sql.Db} {
+    let out:Option<Principal>=try {.Some(validate_token(g,expected_audience.clone(),ws.clone(),digest.clone())?)} catch {_=>.None}
+    out
+}

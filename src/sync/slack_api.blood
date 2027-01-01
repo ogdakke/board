@@ -1,0 +1,507 @@
+namespace plasma.sync
+
+// Real Slack Web API calls and Slack message/identity translation. Uses the
+// configured bot token; all endpoints are operator-selected HTTPS (or a
+// loopback fixture server). No Vercel Connect or hosted board dependency.
+
+pub struct SlackApiResult {
+    pub ok:bool,
+    pub status:i32,
+    pub error:str,
+    pub body:str,
+    pub json:Option<std.json.Value>,
+    pub transport:bool,
+}
+
+pub struct SlackChannelInfo {
+    pub id:str,
+    pub name:str,
+    pub is_private:bool,
+    pub is_ext_shared:bool,
+    pub is_archived:bool,
+    pub is_member:bool,
+}
+
+pub fn slack_url(cfg:SlackConfig, method:str) -> str {
+    let base=cfg.api_base
+    let bs:[u8]=base
+    let stem=if bs.len>0u64 && bs[bs.len-1u64]==47u8 {
+        (try std.text.from_utf8_slice(bs[..bs.len-1u64])).ok()??base.clone()
+    } else {base.clone()}
+    "${stem}/${method}"
+}
+
+pub fn slack_api(cfg:SlackConfig, method:str, body:str) -> SlackApiResult needs { Native } {
+    let url=slack_url(cfg.clone(),method.clone())
+    let headers="Authorization: Bearer ${cfg.bot_token}\r\nContent-Type: application/json; charset=utf-8\r\nAccept: application/json\r\n"
+    let r=http_request("POST",url,headers,body,30000u64)
+    if !r.ok {
+        return SlackApiResult{ok:false,status:r.status,error:"transport_error".clone(),body:"".clone(),json:.None,transport:true}
+    }
+    let parsed:Option<std.json.Value>=try {.Some(std.json.Value.parse(r.body.clone())?)} catch {_=>.None}
+    let ok_flag=if parsed is .Some(v) {
+        match cfield(v.clone(),"ok") {.Some(x)=>x.as_bool()??false,.None=>false}
+    } else {false}
+    let err=if parsed is .Some(v) {
+        match cfield(v,"error") {.Some(x)=>match x.as_str() {.Some(s)=>s.clone(),.None=>"unknown".clone()},.None=>if r.status>=200i32 && r.status<300i32 {""} else {"http_${r.status}"}}
+    } else {if r.status>=200i32 && r.status<300i32 {"invalid_json".clone()} else {"http_${r.status}"}}
+    let http_ok=r.status>=200i32 && r.status<300i32
+    let ok=http_ok && ok_flag
+    SlackApiResult{ok:ok,status:r.status,error:if ok {""} else {if err=="" {"unknown"} else {err}},body:r.body,json:parsed,transport:false}
+}
+
+pub fn slack_error_retryable(r:SlackApiResult) -> bool {
+    if r.transport {return true}
+    if r.status==429i32 || r.status>=500i32 {return true}
+    r.error=="ratelimited" || r.error=="internal_error" || r.error=="fatal_error" || r.error=="service_unavailable" || r.error=="request_timeout" || r.error=="timeout"
+}
+
+pub fn slack_channel_info_resp(cfg:SlackConfig, channel_id:str) -> SlackApiResult needs { Native } {
+    let w=std.json.Writer.new()
+    w.begin_object();w.field_str("channel",channel_id.clone());w.end_object()
+    slack_api(cfg,"conversations.info",w.finish())
+}
+
+pub fn slack_channel_info_from(r:SlackApiResult) -> SlackChannelInfo fails {Error} {
+    if !r.ok {
+        if r.transport || r.status==429i32 || r.status>=500i32 {fail Error.ProviderUnavailable}
+        if r.error=="channel_not_found" {fail Error.ChannelNotFound}
+        fail Error.ProviderUnavailable
+    }
+    let .Some(v)=r.json else {fail Error.ProviderUnavailable}
+    let .Some(chx)=cfield(v,"channel") else {fail Error.ProviderUnavailable}
+    let id=match cfield(chx.clone(),"id") {.Some(x)=>x.as_str()??fail Error.ProviderUnavailable,.None=>fail Error.ProviderUnavailable}
+    let name=match cfield(chx.clone(),"name") {.Some(x)=>x.as_str()??"",.None=>""}
+    let is_private=match cfield(chx.clone(),"is_private") {.Some(x)=>x.as_bool()??false,.None=>false}
+    let is_ext_shared=match cfield(chx.clone(),"is_ext_shared") {.Some(x)=>x.as_bool()??false,.None=>false}
+    let is_archived=match cfield(chx.clone(),"is_archived") {.Some(x)=>x.as_bool()??false,.None=>false}
+    let is_member=match cfield(chx,"is_member") {.Some(x)=>x.as_bool()??false,.None=>false}
+    SlackChannelInfo{id:id.clone(),name:name.clone(),is_private:is_private,is_ext_shared:is_ext_shared,is_archived:is_archived,is_member:is_member}
+}
+
+pub fn slack_channel_info(cfg:SlackConfig, channel_id:str) -> SlackChannelInfo needs { Native } fails {Error} {
+    let r=slack_channel_info_resp(cfg,channel_id)
+    slack_channel_info_from(r)?
+}
+
+pub fn slack_list_channels(cfg:SlackConfig, types:str) -> Vec<SlackChannelInfo> needs { Native } fails {Error} {
+    let out:Vec<SlackChannelInfo>=[]
+    let cursor=""
+    let pages=0u64
+    while pages<10u64 {
+        pages+=1u64
+        let w=std.json.Writer.new()
+        w.begin_object();w.field_i64("limit",1000i64);w.field_bool("exclude_archived",true);w.field_str("types",types.clone())
+        if cursor!="" {w.field_str("cursor",cursor.clone())}
+        w.end_object()
+        let r=slack_api(cfg.clone(),"conversations.list",w.finish())
+        if !r.ok {if r.error=="missing_scope" || r.error=="not_allowed_token_type" {fail Error.ProviderUnavailable};fail Error.ProviderUnavailable}
+        let .Some(v)=r.json else {fail Error.ProviderUnavailable}
+        let .Some(chsx)=cfield(v.clone(),"channels") else {fail Error.ProviderUnavailable}
+        if chsx is .List{items} {
+            for it in items.view_of() {
+                let ch=it.clone()
+                let id=match cfield(ch.clone(),"id") {.Some(x)=>x.as_str()??"",.None=>""}
+                let name=match cfield(ch.clone(),"name") {.Some(x)=>x.as_str()??"",.None=>""}
+                if id=="" {continue}
+                let is_private=match cfield(ch.clone(),"is_private") {.Some(x)=>x.as_bool()??false,.None=>false}
+                let is_ext_shared=match cfield(ch.clone(),"is_ext_shared") {.Some(x)=>x.as_bool()??false,.None=>false}
+                let is_archived=match cfield(ch.clone(),"is_archived") {.Some(x)=>x.as_bool()??false,.None=>false}
+                let is_member=match cfield(ch,"is_member") {.Some(x)=>x.as_bool()??false,.None=>false}
+                out.push(SlackChannelInfo{id:id.clone(),name:name.clone(),is_private:is_private,is_ext_shared:is_ext_shared,is_archived:is_archived,is_member:is_member})
+            }
+        }
+        let next=match cfield(v,"response_metadata") {
+            .Some(meta)=>match cfield(meta,"next_cursor") {.Some(x)=>x.as_str()??"",.None=>""},
+            .None=>"",
+        }
+        if next=="" {break}
+        cursor=next.clone()
+    }
+    out
+}
+
+// Resolve a Slack channel by #name or ID for source read/join and managed syncs.
+pub fn slack_resolve_channel(cfg:SlackConfig, target:str, with_names:bool) -> SlackChannelInfo needs { Native } fails {Error} {
+    let t=std.text.trim(target).clone()
+    if t=="" {fail Error.InvalidRequest}
+    let bs:[u8]=t
+    if bs[0]==35u8 {
+        let name=(try std.text.from_utf8_slice(bs[1u64..])).ok()??""
+        if name=="" {fail Error.InvalidRequest}
+        let channels=slack_list_channels(cfg.clone(),"public_channel,private_channel")?
+        for ch in channels {if ch.name==name {return ch.clone()}}
+        if with_names {
+            let pubs=slack_list_channels(cfg,"public_channel")?
+            for ch in pubs {if ch.name==name {return ch.clone()}}
+        }
+        fail Error.ChannelNotFound
+    }
+    if !valid_slack_channel_id(t.clone()) {fail Error.InvalidRequest}
+    slack_channel_info(cfg,t)?
+}
+
+pub fn valid_slack_channel_id(s:str) -> bool {
+    if s.len<1u64 || s.len>64u64 {return false}
+    let bs:[u8]=s
+    for b in bs {
+        let n=b.to_u32()
+        let ok=(n>=65u32&&n<=90u32)||(n>=48u32&&n<=57u32)||(n>=97u32&&n<=122u32)||n==95u32||n==45u32
+        if !ok {return false}
+    }
+    true
+}
+
+pub struct SlackAuthor {
+    pub id:str,
+    pub handle:str,
+    pub name:str,
+    pub avatar:Option<str>,
+    pub is_bot:bool,
+}
+
+pub fn slack_user_author(cfg:SlackConfig, user_id:str) -> SlackAuthor needs { Native } {
+    let w=std.json.Writer.new();w.begin_object();w.field_str("user",user_id.clone());w.end_object()
+    let r=slack_api(cfg,"users.info",w.finish())
+    if r.ok {
+        let v=r.json??return SlackAuthor{id:"${cfg.key}:user:${user_id}",handle:user_id.clone(),name:user_id.clone(),avatar:.None,is_bot:false}
+        if cfield(v.clone(),"user") is .Some(u) {
+            let profile=match cfield(u.clone(),"profile") {.Some(p)=>p,.None=>std.json.Value.Null}
+            let display=str_from(profile.clone(),"display_name")
+            let real=str_from(profile.clone(),"real_name")
+            let u_real=str_from(u.clone(),"real_name")
+            let username=str_from(u.clone(),"name")
+            let handle=if display!="" {display.clone()} else if real!="" {real.clone()} else if u_real!="" {u_real.clone()} else if username!="" {username.clone()} else {user_id.clone()}
+            let name=if u_real!="" {u_real.clone()} else if real!="" {real.clone()} else {handle.clone()}
+            let avatar:Option<str>=.None
+            for k in ["image_72","image_48","image_192","image_512"] {
+                if avatar is .None {
+                    let raw=str_from(profile.clone(),k)
+                    if plasma.sync.valid_https_url(raw.clone()) {avatar=.Some(raw)}
+                }
+            }
+            let is_bot=match cfield(u,"is_bot") {.Some(x)=>x.as_bool()??false,.None=>false}
+            let uid=if user_id!="" {user_id.clone()} else {str_from(v,"user")}
+            return SlackAuthor{id:"${cfg.key}:user:${uid}",handle:handle.clone(),name:name.clone(),avatar:avatar,is_bot:is_bot}
+        }
+    }
+    SlackAuthor{id:"${cfg.key}:user:${user_id}",handle:user_id.clone(),name:user_id.clone(),avatar:.None,is_bot:false}
+}
+
+pub fn str_from(v:std.json.Value,k:str) -> str {
+    match cfield(v,k) {.Some(x)=>match x.as_str() {.Some(s)=>s.clone(),.None=>"".clone()},.None=>"".clone()}
+}
+pub fn bool_from(v:std.json.Value,k:str,fallback:bool) -> bool {
+    match cfield(v,k) {.Some(x)=>x.as_bool()??fallback,.None=>fallback}
+}
+pub fn int_from(v:std.json.Value,k:str,fallback:i64) -> i64 {
+    match cfield(v,k) {.Some(x)=>x.as_i64()??fallback,.None=>fallback}
+}
+
+
+// Slack -> board text: mentions become exact @[key:user:U..] tokens, links
+// become markdown links, and Slack HTML entities are decoded.
+pub struct SlackText {
+    pub text:str,
+    pub mentioned:Vec<PlatformAuthor>,
+}
+
+pub fn slack_to_board(key:str, raw:str) -> SlackText {
+    let bs:[u8]=raw
+    let out=std.bytes.Bytes.with_capacity(bs.len+32u64)
+    let mentions:Vec<PlatformAuthor>=[]
+    let i=0u64
+    while i<bs.len {
+        let b=bs[i]
+        if b==60u8 {
+            let j=i+1u64
+            let limit=if i+500u64<bs.len {i+500u64} else {bs.len}
+            while j<limit && bs[j]!=62u8 && bs[j]!=10u8 {j+=1u64}
+            if j<bs.len && bs[j]==62u8 {
+                let inner=(try std.text.from_utf8_slice(bs[i+1u64..j])).ok()??""
+                if std.text.starts_with(inner,"@") {
+                    let rest=(try std.text.strip_prefix(inner,"@")).ok()??inner.clone()
+                    let bar=(try std.text.find(rest,"|")).ok()
+                    let user=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[0u64..at])).ok()??rest.clone()} else {rest.clone()}
+                    if user!="" {
+                        out.push_str("@[${key}:user:${user}]")
+                        let seen=false
+                        for m in mentions {if m.id=="${key}:user:${user}" {seen=true;break}}
+                        if !seen {mentions.push(PlatformAuthor{id:"${key}:user:${user}",handle:user.clone(),name:user.clone(),avatar:.None,is_bot:false,person:.None})}
+                    }
+                } else if std.text.starts_with(inner,"#") {
+                    let rest=(try std.text.strip_prefix(inner,"#")).ok()??inner.clone()
+                    let bar=(try std.text.find(rest,"|")).ok()
+                    let label=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[at+1u64..])).ok()??rest.clone()} else {rest.clone()}
+                    out.push_str("#${label}")
+                } else if std.text.starts_with(inner,"!") {
+                    let rest=(try std.text.strip_prefix(inner,"!")).ok()??"here".clone()
+                    out.push_str("@${rest}")
+                } else if std.text.contains(inner,"|") {
+                    let at=(try std.text.find(inner,"|")).ok()??0u64
+                    let url=(try std.text.from_utf8_slice(inner[0u64..at])).ok()??inner.clone()
+                    let label=(try std.text.from_utf8_slice(inner[at+1u64..])).ok()??url.clone()
+                    out.push_str("[${label}](${url})")
+                } else {
+                    out.push_str(inner)
+                }
+                i=j+1u64
+                continue
+            }
+        }
+        out.push_bytes(bs[i..i+1u64])
+        i+=1u64
+    }
+    let decoded=(try out.into_str()).ok()??raw.clone()
+    let text=decoded.replace("&amp;","&").replace("&lt;","<").replace("&gt;",">").replace("&quot;","\"")
+    SlackText{text:text,mentioned:mentions}
+}
+
+// Media/attachment names become readable notes when Slack sends file-only
+// messages (full file byte copying is tracked as a remaining gap).
+pub fn slack_files_note(files:Vec<std.json.Value>) -> str {
+    let note=""
+    let n=0u64
+    for f in files {
+        if n>=10u64 {break}
+        let name=str_from(f,"name")
+        if name=="" {continue}
+        if n>0u64 {note.push("\n")}
+        note.push("📎 ")
+        note.push(name)
+        n+=1u64
+    }
+    note
+}
+
+// Board text -> Slack mrkdwn. Mention tokens map to <@U..> for this key's
+// Slack user IDs; other actor tokens become readable @name text.
+pub fn board_to_slack(key:str, raw:str) -> str {
+    let bs:[u8]=raw
+    let out=std.bytes.Bytes.with_capacity(bs.len+32u64)
+    let i=0u64
+    while i<bs.len {
+        if bs[i]==64u8 && i+1u64<bs.len && bs[i+1u64]==91u8 {
+            let j=i+2u64
+            let limit=if i+300u64<bs.len {i+300u64} else {bs.len}
+            while j<limit && bs[j]!=93u8 && bs[j]!=10u8 {j+=1u64}
+            if j<bs.len && bs[j]==93u8 {
+                let actor=(try std.text.from_utf8_slice(bs[i+2u64..j])).ok()??""
+                let base=if (try std.text.find(actor,"+")).ok() is .Some(at) {
+                    (try std.text.from_utf8_slice(actor[at+1u64..])).ok()??actor.clone()
+                } else {actor.clone()}
+                let slack_prefix="${key}:user:"
+                let plain_prefix="slack:user:"
+                if std.text.starts_with(base,slack_prefix) {
+                    let uid=(try std.text.strip_prefix(base,slack_prefix)).ok()??""
+                    out.push_str("<@${uid}>")
+                } else if std.text.starts_with(base,plain_prefix) && key=="slack" {
+                    let uid=(try std.text.strip_prefix(base,plain_prefix)).ok()??""
+                    out.push_str("<@${uid}>")
+                } else {
+                    let shown=if (try std.text.find(base,":user:")).ok() is .Some(at) {(try std.text.from_utf8_slice(base[at+6u64..])).ok()??base.clone()} else {base.clone()}
+                    out.push_str("@${shown}")
+                }
+                i=j+1u64
+                continue
+            }
+        }
+        out.push_bytes(bs[i..i+1u64])
+        i+=1u64
+    }
+    let converted=(try out.into_str()).ok()??raw.clone()
+    let starred=converted.replace("**","*").replace("__","*")
+    // Markdown links [text](url) -> <url|text>, simple first pass.
+    slack_links_to_mrkdwn(starred)
+}
+
+priv fn slack_links_to_mrkdwn(text:str) -> str {
+    let out=""
+    let rest=text.clone()
+    let guard=0u64
+    while guard<50u64 {
+        guard+=1u64
+        let open_opt=(try std.text.find(rest,"[")).ok()
+        let .Some(open)=open_opt else {break}
+        let mid_opt=(try std.text.find(rest,"](")).ok()
+        let .Some(m)=mid_opt else {break}
+        if m<open {break}
+        let close_opt=(try std.text.find_from(rest,")",m+2u64)).ok()
+        let .Some(close_abs)=close_opt else {break}
+        let bs:[u8]=rest
+        if open>0u64 {let head=(try std.text.from_utf8_slice(bs[..open])).ok()??"";out.push(head)}
+        let label=(try std.text.from_utf8_slice(bs[open+1u64..m])).ok()??""
+        let url=(try std.text.from_utf8_slice(bs[m+2u64..close_abs])).ok()??""
+        if std.text.starts_with(url,"https://") || std.text.starts_with(url,"http://") {
+            out.push("<");out.push(url);out.push("|");out.push(label);out.push(">")
+        } else {
+            out.push("[");out.push(label);out.push("](");out.push(url);out.push(")")
+        }
+        let tail=(try std.text.from_utf8_slice(bs[close_abs+1u64..])).ok()??""
+        rest=tail.clone()
+    }
+    out.push(rest)
+    out
+}
+
+pub fn slack_author_json(cfg:SlackConfig, author:SlackAuthor) -> PlatformAuthor {
+    PlatformAuthor{id:author.id.clone(),handle:author.handle.clone(),name:author.name.clone(),avatar:author.avatar.clone(),is_bot:author.is_bot,person:.None}
+}
+
+pub fn slack_auth_test_workspace(cfg:SlackConfig) -> str needs { Native } {
+    let r=slack_api(cfg.clone(),"auth.test","{}")
+    if r.ok {
+        if r.json is .Some(v) {
+            let domain=str_from(v,"url")
+            if domain!="" {return domain}
+            let team=str_from(v,"team_id")
+            if team!="" {return team}
+        }
+    }
+    "".clone()
+}
+
+pub fn slack_post_message_once(cfg:SlackConfig, channel:str, text:str, thread_ts:Option<str>, username:Option<str>, icon_url:Option<str>) -> SlackApiResult needs { Native } {
+    let w=std.json.Writer.new()
+    w.begin_object()
+    w.field_str("channel",channel.clone())
+    w.field_str("text",text.clone())
+    if thread_ts is .Some(ts) {w.field_str("thread_ts",ts)}
+    if username is .Some(name) {
+        w.field_str("username",name.clone())
+        if icon_url is .Some(url) {w.field_str("icon_url",url)}
+    }
+    w.field_bool("unfurl_links",false)
+    w.field_bool("unfurl_media",false)
+    w.end_object()
+    slack_api(cfg,"chat.postMessage",w.finish())
+}
+
+pub fn slack_post_message(cfg:SlackConfig, channel:str, text:str, thread_ts:Option<str>, username:Option<str>, icon_url:Option<str>) -> SlackApiResult needs { Native } {
+    let first=slack_post_message_once(cfg.clone(),channel.clone(),text.clone(),thread_ts.clone(),username.clone(),icon_url.clone())
+    if first.ok || username is .None {return first}
+    if first.error=="missing_scope" || first.error=="not_allowed_token_type" || first.error=="invalid_arguments" || first.error=="unknown_error" {
+        return slack_post_message_once(cfg,channel,text,thread_ts,.None,.None)
+    }
+    first
+}
+
+pub struct SlackDelivery {
+    pub ok:bool,
+    pub message:str,
+    pub error:str,
+}
+
+pub fn slack_post_retry(cfg:SlackConfig, channel:str, text:str, thread_ts:Option<str>, username:Option<str>, icon_url:Option<str>) -> SlackDelivery needs {Native} {
+    let last=SlackApiResult{ok:false,status:0i32,error:"sync_failed".clone(),body:"".clone(),json:.None,transport:false}
+    let attempt=0u64
+    while attempt<5u64 {
+        attempt+=1u64
+        let r=slack_post_message(cfg.clone(),channel.clone(),text.clone(),thread_ts.clone(),username.clone(),icon_url.clone())
+        if r.ok {
+            let ts=if r.json is .Some(v) {str_from(v,"ts")} else {""}
+            if ts=="" {
+                last=r.clone()
+                if attempt<5u64 {sleep_ms(attempt*80u64)}
+                continue
+            }
+            return SlackDelivery{ok:true,message:ts.clone(),error:"".clone()}
+        }
+        last=r
+        if attempt<5u64 {sleep_ms(attempt*80u64)}
+    }
+    let err=if last.error=="" {"sync_failed".clone()} else {last.error.clone()}
+    SlackDelivery{ok:false,message:"".clone(),error:err}
+}
+
+pub fn slack_chat_update(cfg:SlackConfig, channel:str, ts:str, text:str) -> SlackApiResult needs { Native } {
+    let w=std.json.Writer.new()
+    w.begin_object();w.field_str("channel",channel.clone());w.field_str("ts",ts.clone());w.field_str("text",text.clone());w.end_object()
+    slack_api(cfg,"chat.update",w.finish())
+}
+
+pub fn slack_chat_delete(cfg:SlackConfig, channel:str, ts:str) -> SlackApiResult needs { Native } {
+    let w=std.json.Writer.new()
+    w.begin_object();w.field_str("channel",channel.clone());w.field_str("ts",ts.clone());w.end_object()
+    slack_api(cfg,"chat.delete",w.finish())
+}
+
+pub fn slack_react(cfg:SlackConfig, channel:str, ts:str, emoji:str, added:bool) -> SlackApiResult needs { Native } {
+    let name=slack_emoji_name(emoji)
+    let w=std.json.Writer.new()
+    w.begin_object();w.field_str("channel",channel.clone());w.field_str("timestamp",ts.clone());w.field_str("name",name);w.end_object()
+    slack_api(cfg,if added {"reactions.add"} else {"reactions.remove"},w.finish())
+}
+
+pub fn slack_emoji_name(emoji:str) -> str {
+    let t=std.text.trim(emoji).clone()
+    let t=if std.text.starts_with(t,":") {(try std.text.strip_prefix(t,":")).ok()??t.clone()} else {t}
+    let t=if std.text.ends_with(t,":") {(try std.text.strip_suffix(t,":")).ok()??t.clone()} else {t}
+    if t=="" {"question".clone()} else {t}
+}
+
+pub fn slack_typing_status(cfg:SlackConfig, channel:str, thread_ts:str, status:str) -> SlackApiResult needs { Native } {
+    let st=clip(status,50u64)
+    let filled=if st=="" {"Typing..."} else {st}
+    let w=std.json.Writer.new()
+    w.begin_object();w.field_str("channel_id",channel.clone());w.field_str("thread_ts",thread_ts.clone());w.field_str("status",filled.clone());w.key("loading_messages");w.begin_array();w.str(filled);w.end_array();w.end_object()
+    slack_api(cfg,"assistant.threads.setStatus",w.finish())
+}
+
+pub fn slack_members_contains(cfg:SlackConfig, channel_id:str, user_id:str) -> bool needs { Native } fails {Error} {
+    let cursor=""
+    let pages=0u64
+    while pages<10u64 {
+        pages+=1u64
+        let w=std.json.Writer.new()
+        w.begin_object();w.field_str("channel",channel_id.clone());w.field_i64("limit",200i64)
+        if cursor!="" {w.field_str("cursor",cursor.clone())}
+        w.end_object()
+        let r=slack_api(cfg.clone(),"conversations.members",w.finish())
+        if !r.ok {
+            if r.error=="channel_not_found" {fail Error.ChannelNotFound}
+            fail Error.ProviderUnavailable
+        }
+        let .Some(v)=r.json else {fail Error.ProviderUnavailable}
+        if cfield(v.clone(),"members") is .Some(members) {
+            if members is .List{items} {
+                for m in items.view_of() {
+                    if m.as_str() is .Some(s) {if s==user_id {return true}}
+                }
+            }
+        }
+        let next=match cfield(v,"response_metadata") {
+            .Some(meta)=>match cfield(meta,"next_cursor") {.Some(x)=>x.as_str()??"",.None=>""},
+            .None=>"",
+        }
+        if next=="" {break}
+        cursor=next.clone()
+    }
+    false
+}
+
+pub fn slack_get_permalink(cfg:SlackConfig, channel:str, ts:str) -> str needs { Native } {
+    let w=std.json.Writer.new();w.begin_object();w.field_str("channel",channel.clone());w.field_str("message_ts",ts.clone());w.end_object()
+    let r=slack_api(cfg,"chat.getPermalink",w.finish())
+    if r.ok {
+        if r.json is .Some(v) {return str_from(v,"permalink")}
+    }
+    "".clone()
+}
+
+// Slack file upload is a tracked remaining gap; text/replies/edits/deletes/
+// typing/reactions are handled directly over Web API.
+
+// String or JSON number as display text (GitHub IDs/numbers are numbers).
+pub fn str_or_num(v:std.json.Value,k:str)->str {
+    match cfield(v.clone(),k) {
+        .Some(x)=>match x.as_str() {
+            .Some(s)=>s.clone(),
+            .None=>match x.as_i64() {
+                .Some(n)=>{let out="";std.text.push_i64(mut out,n);out},
+                .None=>"".clone(),
+            },
+        },
+        .None=>"".clone(),
+    }
+}

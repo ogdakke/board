@@ -60,7 +60,7 @@ priv fn after_position(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,
     try {open_position(c,ws,wire.clone())?} catch {Error.InvalidCursor=>{return message_cursor_position(c,ws,v.clone())?},_=>?}
 }
 priv fn by_fields(mut w:std.json.Writer,a:plasma.messages.AuthorView) {
-    w.begin_object();w.field_str("actor",a.actor);w.field("principal",a.principal);w.field("profile",plasma.auth.accounts.profile_path(a.actor));w.end_object()
+    w.begin_object();w.field_str("actor",a.actor);w.field("principal",a.principal);w.field("profile",a.profile_key);w.end_object()
 }
 priv fn event(mut w:std.json.Writer,c:Config,ws:str,e:plasma.messages.FeedEvent) needs {plasma.auth.trust.Native} fails {Error,plasma.auth.trust.Error} {
     let m=e.message
@@ -69,12 +69,12 @@ priv fn event(mut w:std.json.Writer,c:Config,ws:str,e:plasma.messages.FeedEvent)
     if e.kind=="message.posted" {
         w.field_str("channel",m.channel);w.field_str("text",m.text);w.field("re",m.root_id);w.field("replyTo",m.reply_to_id)
         w.key("labels");w.begin_object();for l in m.labels {w.field_str(l.key,l.value)};w.end_object()
-        w.field_bool("noSync",m.no_sync);w.field_null("origin");w.field_null("from")
+        w.field_bool("noSync",m.no_sync);w.field("origin",m.origin);w.field("from",m.from_key)
         if m.blind {w.field_bool("blind",true)}
-        w.field("attachments",m.attachments);w.key("links");w.begin_array();w.end_array()
+        w.field("attachments",m.attachments);w.field("links",m.links)
     } else {w.field_str("id",m.id)}
     if e.kind=="message.edited" {w.field_str("text",m.text)}
-    if e.kind=="message.edited" || e.kind=="message.deleted" || std.text.starts_with(e.kind,"reaction.") {w.field_null("from")}
+    if e.kind=="message.edited" || e.kind=="message.deleted" || std.text.starts_with(e.kind,"reaction.") {w.field("from",m.from_key)}
     if e.emoji is .Some(x) {w.field_str("emoji",x)}
     if e.kind=="labels.changed" {
         w.key("set");w.begin_object();for l in e.set {w.field_str(l.key,l.value)};w.end_object();w.field("unset",e.unset)
@@ -117,7 +117,7 @@ priv fn poll_inbox(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,qs:V
     w.end_array();w.field_str("cursor",seal_inbox(c,ws,me,page.position)?);w.end_object()
     .Answer(reply(200u16,w.finish()))
 }
-priv fn poll_inner(c:Config,req:http.Request,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+priv fn poll_inner(c:Config,req:http.Request,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,plasma.sync.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let ws=path_arg(req,0u64,128u64)?
     let p=principal(c,req,ws,false)?
@@ -139,7 +139,7 @@ priv fn poll_inner(c:Config,req:http.Request,from:Option<plasma.messages.InboxPo
     .Answer(reply(200u16,w.finish()))
 }
 // A claim that waits is asked again, whole, each time something changed.
-priv fn poll_claim(c:Config,req:http.Request,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+priv fn poll_claim(c:Config,req:http.Request,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,plasma.sync.Native} {
     let ws=(try path_arg(req,0u64,128u64)).ok() ?? return .Answer(err(400u16,"invalid_request"))
     // Read before the claim, so what changes during it is looked at after.
     let at=(try plasma.messages.position_now(ws)).ok() ?? return .Answer(err(503u16,"unavailable"))
@@ -153,7 +153,7 @@ priv fn poll_claim(c:Config,req:http.Request,over:bool) -> Polled needs {std.sys
 // One look at the feed. `from` carries on a held poll; `over` ends the hold.
 // Each look signs in and decides visibility again, so a revoked credential or
 // a channel taken away is seen while a request is still being held.
-pub fn poll(c:Config,req:http.Request,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
+pub fn poll(c:Config,req:http.Request,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native,plasma.sync.Native} {
     if req.route_id==CLAIM_READY_TASK {return poll_claim(c,req,over)}
     // Caller handling (x-board-can, x-board-profile) is not on these routes yet, so
     // a request that sends either is refused rather than answered wider than meant.

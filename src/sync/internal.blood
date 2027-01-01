@@ -1,0 +1,349 @@
+namespace plasma.sync
+
+// Server-side sync identity and small record helpers shared by the Slack,
+// GitHub and Linear adapters. These are never reachable as HTTP handlers.
+
+pub struct Internal {
+    pub principal:plasma.auth.accounts.Principal,
+    pub rid:str,
+    pub user_id:str,
+    pub actor_id:str,
+}
+
+priv fn prefix32(s:str)->str {
+    let bs:[u8]=s
+    if bs.len<=32u64 {return s.clone()}
+    (try std.text.from_utf8_slice(bs[..32u64])).ok()??s.clone()
+}
+
+priv fn ids_for(ws:str)->(str,str,str) needs {plasma.auth.trust.Native} {
+    let h=plasma.auth.trust.sha256("plasma-sync-user:${ws}") ?? ""
+    let short=prefix32(h)
+    ("sync_user_${short}".clone(),"sync_actor_${short}".clone(),"sync_cred_${short}".clone())
+}
+
+pub fn internal_principal(ws:str, audience:str, rid:str) -> Option<Internal> needs {sql.Db,plasma.auth.trust.Native} {
+    let result:Option<Internal>=try { internal_principal_inner(ws,audience,rid)? } catch {_=>.None}
+    result
+}
+
+priv fn internal_principal_inner(ws:str, audience:str, rid:str) -> Option<Internal> needs {sql.Db,plasma.auth.trust.Native} fails {sql.Error,plasma.db.sqlite.Error} {
+    let (user_id,actor_id,cred_id)=ids_for(ws)
+    let cid=plasma.auth.accounts.internal_sync_credential_id(ws) ?? cred_id.clone()
+    // Ensure the hidden system user and human actor exist. They never receive
+    // an HTTP bearer secret: the credential digest comes from a random token
+    // that is discarded after hashing.
+    let role:Option<str>=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<str> {
+            match plasma.db.sqlite.membership(scope,user_id.clone())? {
+                .Some(m)=>if m.active && (m.role=="member" || m.role=="admin" || m.role=="owner") {.Some(m.role)} else {.None},
+                .None=>.None,
+            }
+        })?
+        if role is .None {
+            plasma.db.sqlite.write_enrollment(ws,|scope:plasma.db.sqlite.Scope| -> () {
+                plasma.db.sqlite.global_from_workspace(scope,|g:plasma.db.sqlite.GlobalScope| -> () {
+                    if plasma.db.sqlite.user(g,user_id.clone())? is .None {
+                        plasma.db.sqlite.global_insert_user(g,user_id.clone(),"Board Sync")?
+                    }
+                    if plasma.db.sqlite.global_sync_actor_by_user(g,user_id.clone())? is .None {
+                        plasma.db.sqlite.global_insert_actor(g,plasma.db.sqlite.Actor{actor_id:actor_id.clone(),kind:"human",user_id:.Some(user_id.clone()),handle:"board-sync",display_name:"Board Sync",avatar:.None,active:true})?
+                    }
+                })?;
+                if plasma.db.sqlite.membership(scope,user_id.clone())? is .None {
+                    plasma.db.sqlite.insert_membership(scope,plasma.db.sqlite.Membership{membership_id:"msync_${user_id}",user_id:user_id.clone(),role:"member",active:true})?
+                }
+            })?
+        }
+    plasma.db.sqlite.global_write(|g:plasma.db.sqlite.GlobalScope| -> () {
+        if plasma.db.sqlite.global_sync_actor_by_user(g,user_id.clone())? is .None {
+            plasma.db.sqlite.global_insert_actor(g,plasma.db.sqlite.Actor{actor_id:actor_id.clone(),kind:"human",user_id:.Some(user_id.clone()),handle:"board-sync",display_name:"Board Sync",avatar:.None,active:true})?
+        }
+        match plasma.db.sqlite.global_sync_credential_by_id(g,cid.clone())? {
+            .Some(_)=>{},
+            .None=>{
+                let digest=plasma.auth.accounts.internal_sync_new_digest() ?? ""
+                if digest=="" {fail plasma.db.sqlite.Error.Corrupt}
+                let c=plasma.db.sqlite.Credential{credential_id:cid.clone(),actor_id:actor_id.clone(),kind:"local-cli",audience:audience.clone(),scopes_json:plasma.auth.accounts.TOKEN_FULL_SCOPES,expires_ms:4102444800000i64,revoked_ms:.None,workspace_id:.Some(ws.clone()),grant_id:.None}
+                let _=plasma.db.sqlite.global_put_sync_credential(g,c,digest)?
+            },
+        }
+    })?
+    let found:Option<Internal>=plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> Option<Internal> {
+        let .Some(c)=plasma.db.sqlite.global_sync_credential_by_id(g,cid.clone())? else {return .None}
+        if c.actor_id!=actor_id || c.kind!="local-cli" || c.audience!=audience || c.workspace_id!=.Some(ws.clone()) || c.grant_id.is_some() || c.revoked_ms is .Some(_) || c.expires_ms<=plasma.db.sqlite.global_now(g) || c.scopes_json!=plasma.auth.accounts.TOKEN_FULL_SCOPES {return .None}
+        let found=plasma.auth.accounts.internal_sync_principal(g,audience.clone(),ws.clone(),c.digest.clone()) ?? return .None
+        .Some(Internal{principal:found,rid:rid.clone(),user_id:user_id.clone(),actor_id:actor_id.clone()})
+    })?
+    found
+}
+
+pub fn ensure_provider_entries(ws:str,it:Internal,entries:Vec<EntryInput>) -> bool needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    // Check existing entries first so repeated provider calls don't write.
+    let same=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> bool {
+        let rows=plasma.db.sqlite.sync_entries_for(scope,it.actor_id.clone())?
+        if rows.len()<entries.len() {return false}
+        for e in entries {
+            let found=false
+            for r in rows {if r.key==e.key && r.platform==e.platform {found=true;break}}
+            if !found {return false}
+        }
+        true
+    })?
+    if same {return true}
+    let _=register_sync(it.principal,it.rid.clone(),ws,0u64,entries)?
+    true
+}
+
+pub fn find_board_thread(ws:str,external_thread:str)->Option<(str,str)> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<(str,str)> {
+        let .Some(owner)=plasma.db.sqlite.sync_external_thread(scope,external_thread.clone())? else {return .None}
+        let .Some(root)=plasma.db.sqlite.sync_thread_root(scope,owner.board_thread.clone())? else {return .None}
+        .Some((owner.board_thread,root.root_id))
+    })?
+}
+
+pub fn find_board_message(ws:str,external_thread:str,external_message:str)->Option<str> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<str> {
+        plasma.db.sqlite.sync_external_message(scope,external_thread.clone(),external_message.clone())?
+    })?
+}
+
+pub fn external_origin_of(scope:plasma.db.sqlite.Scope,message_id:str)->(Option<str>,Option<str>,Option<str>,Option<str>) needs {sql.Db} fails {sql.Error} {
+    let .Some(meta)=plasma.db.sqlite.sync_message_meta(scope,message_id.clone())? else {return (.None,.None,.None,.None)}
+    let .Some(raw)=meta.origin_json else {return (.None,.None,.None,meta.from_key.clone())}
+    let origin:Option<plasma.messages.OriginView>=try {.Some(std.json.decode<plasma.messages.OriginView>(raw)?)} catch {_=>.None}
+    match origin {
+        .Some(o)=>(.Some(o.thread),o.subthread,o.channel,meta.from_key.clone()),
+        .None=>(.None,.None,.None,meta.from_key.clone()),
+    }
+}
+
+pub fn channel_path(ws:str,path:str)->bool needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> bool {
+        plasma.db.sqlite.channel_path(scope,path.clone())? is .Some(_)
+    })?
+}
+
+pub fn channel_exists(ws:str,path:str) -> bool needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
+    channel_path(ws,path)?
+}
+
+pub fn normalized_now_ms()->i64 needs { Native } { now_ms() }
+
+pub fn iso_from_ms(ms:i64)->str {
+    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+}
+
+pub fn iso_now() -> str needs { Native } { iso_from_ms(now_ms()) }
+
+// URL-encode a path segment/query value.
+pub fn url_encode(s:str) -> str {
+    let bs:[u8]=s
+    let hex="0123456789ABCDEF"
+    let out=std.bytes.Bytes.with_capacity(bs.len*3u64)
+    for b in bs {
+        let n=b.to_u32()
+        let safe=(n>=48u32&&n<=57u32)||(n>=65u32&&n<=90u32)||(n>=97u32&&n<=122u32)||n==45u32||n==46u32||n==95u32||n==126u32
+        if safe {out.push_bytes([b])} else {
+            let h1=std.text.byte(hex,(n/16u32).to_u64())
+            let h2=std.text.byte(hex,(n%16u32).to_u64())
+            out.push_bytes([37u8,h1,h2])
+        }
+    }
+    (try out.into_str()).ok()??""
+}
+
+priv fn hexval(b:u8)->i32 {
+    let n=b.to_u32()
+    if n>=48u32&&n<=57u32 {return (n-48u32).to_i32()}
+    if n>=65u32&&n<=70u32 {return (n-55u32).to_i32()}
+    if n>=97u32&&n<=102u32 {return (n-87u32).to_i32()}
+    -1i32
+}
+
+// Percent-decode a query/form component (UTF-8 preserved, '+' also a space).
+pub fn url_decode(s:str) -> str {
+    let bs:[u8]=s
+    let out=std.bytes.Bytes.with_capacity(bs.len)
+    let i=0u64
+    while i<bs.len {
+        let b=bs[i]
+        if b==43u8 {out.push_bytes([32u8]);i+=1u64;continue}
+        if b==37u8 && i+2u64<bs.len {
+            let h=hexval(bs[i+1u64])
+            let l=hexval(bs[i+2u64])
+            if h>=0i32 && l>=0i32 {
+                let v=(h*16i32+l).to_u8()
+                out.push_bytes([v])
+                i+=3u64
+                continue
+            }
+        }
+        out.push_bytes(bs[i..i+1u64])
+        i+=1u64
+    }
+    (try out.into_str()).ok()??""
+}
+
+pub fn header_value(req:http.Request,name:str)->Option<str> {
+    match plasma.api.plasma.header(req,name) {
+        .Value{value}=>.Some(value.clone()),
+        _=>.None,
+    }
+}
+
+pub fn body_text(req:http.Request)->str {
+    let b=req.body_bytes()
+    std.text.from_utf8_slice(b)??""
+}
+
+pub fn resp_json(status:u16,body:str)->http.Response {
+    http.Response{status:status,content_type:"application/json",headers:"Cache-Control: no-store\r\n",body:http.Body.Text(body.clone())}
+}
+
+pub fn resp_text(status:u16,ctype:str,body:str)->http.Response {
+    http.Response{status:status,content_type:ctype.clone(),headers:"Cache-Control: no-store\r\n",body:http.Body.Text(body.clone())}
+}
+
+pub fn json_error(code:str)->str {
+    "{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}"
+}
+
+pub fn find_thread_for_message(ws:str,key:str,channel_id:str,message_id:str)->Option<str> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    let prefix="${key}:${channel_id}:"
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<str> {
+        match plasma.db.sqlite.sync_external_message_in_channel(scope,prefix.clone(),message_id.clone())? {
+            .Some(row)=>.Some(row.external_thread),
+            .None=>.None,
+        }
+    })?
+}
+
+pub fn hash_id(prefix:str,text:str)->str needs {plasma.auth.trust.Native} {
+    let h=try {plasma.auth.trust.sha256(text)?} catch {_=>return prefix.clone()}
+    let bs:[u8]=h
+    let cut=if bs.len>40u64 {40u64} else {bs.len}
+    let part=(try std.text.from_utf8_slice(bs[..cut])).ok()??""
+    "${prefix}${part}"
+}
+
+pub fn valid_external_id(s:str,max:u64)->bool {
+    if s.len==0u64 || s.len>max {return false}
+    let bs:[u8]=s
+    for b in bs {if b.to_u32()==0u32 || b.to_u32()<32u32 {return false}}
+    true
+}
+
+pub fn ingest_imports(ws:str,audience:str,key:str,platform:str,event_id:str,channel:str,thread:str,subthread:Option<str>,event_json:str,raw_json:str,actions:Vec<ImportInput>) -> bool needs {sql.Db,plasma.auth.trust.Native,Native} fails {Error,plasma.auth.trust.Error,plasma.db.sqlite.Error,sql.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError} {
+    let rid=plasma.auth.trust.new_token()?
+    let it=internal_principal(ws,audience,rid.clone()) ?? return false
+    let p=it.principal
+    let entries:Vec<EntryInput>=[EntryInput{key:key.clone(),platform:platform.clone()}]
+    let _=ensure_provider_entries(ws,it.clone(),entries)?
+    let ev=InboxPushEvent{id:event_id.clone(),channel:channel.clone(),thread:thread.clone(),subthread:subthread.clone(),event_json:event_json.clone(),raw_json:raw_json.clone()}
+    let pushed=try {inbox_push(p,rid.clone(),ws,InboxPushInput{key:key.clone(),events:[ev]})?} catch {_=>false}
+    if !pushed {return false}
+    let existing=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<plasma.db.sqlite.SyncInboxRow> {
+        plasma.db.sqlite.sync_inbox_event(scope,it.actor_id.clone(),key.clone(),event_id.clone())?
+    })?
+    match existing {
+        .Some(row)=>{if row.acked_ms is .Some(_) || row.failed {return true}},
+        .None=>return false,
+    }
+    let success=false
+    let last_err=""
+    let attempts=0u64
+    while attempts<5u64 && !success {
+        attempts+=1u64
+        let failed=false
+        for action in actions {
+            let res:Result<ImportResult,str> = try {
+                .Ok(import_sync(p,rid.clone(),ws,action.clone())?)
+            } catch {
+                Error.AlreadySynced | Error.DuplicateId | Error.NotSynced | Error.NotSyncedHere | Error.NotTarget | Error.ThreadNotFound | Error.MessageNotFound | Error.MessageDeleted | Error.RevisionConflict=>.Ok(ImportResult{message:.None}),
+                _=>.Err("sync_failed".clone()),
+            }
+            match res {
+                .Ok(_)=>{},
+                .Err(e)=>{
+                    failed=true
+                    last_err=e
+                    break
+                },
+            }
+        }
+        if !failed {success=true;last_err=""}
+        else if attempts<5u64 {sleep_ms(attempts*50u64)}
+    }
+    let ok=success
+    let err_opt:Option<str>=if ok {.None} else {.Some("sync_failed".clone())}
+    let _=try {plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> () {
+        let _:Option<()>=try {.Some(plasma.db.sqlite.sync_inbox_finish(scope,it.actor_id.clone(),key.clone(),event_id.clone(),plasma.db.sqlite.clock_ms(scope),err_opt.clone())?)} catch {_=>.None}
+    })?} catch {_=>()}
+    ok
+}
+
+// Mark a managed mirror paused in storage and return its updated record.
+pub fn clip(text:str,max:u64)->str {
+    let bs:[u8]=text
+    if bs.len<=max {return text.clone()}
+    (try std.text.from_utf8_slice(bs[..max])).ok()??text.clone()
+}
+
+pub fn slug_label(s:str) -> str {
+    let bs:[u8]=s
+    let out=""
+    let last_dash=false
+    for b in bs {
+        let n=b.to_u32()
+        let lower=if n>=65u32&&n<=90u32 {n+32u32} else {n}
+        let ok=(lower>=97u32&&lower<=122u32)||(lower>=48u32&&lower<=57u32)||lower==46u32||lower==95u32||lower==45u32
+        if ok {
+            if out.len<64u64 {out.push_byte(lower.to_u8())}
+            last_dash=lower==45u32
+        } else if !last_dash && out.len>0u64 && out.len<63u64 {
+            out.push_byte(45u8)
+            last_dash=true
+        }
+    }
+    while out.len>0u64 && std.text.byte(out,out.len-1u64)==45u8 {
+        out=(try std.text.strip_suffix(out,"-")).ok()??out.clone()
+    }
+    if out=="" {"item".clone()} else {out}
+}
+
+pub fn label_value(s:str) -> str {
+    let v=clip(s.clone(),250u64).replace("\r"," ").replace("\n"," ")
+    if plasma.messages.valid_label_value(v.clone()) {v} else {""}
+}
+
+pub fn origin_parts(ws:str,message_id:str) -> (Option<str>,Option<str>,Option<str>) needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> (Option<str>,Option<str>,Option<str>) {
+        let .Some(meta)=plasma.db.sqlite.sync_message_meta(scope,message_id.clone())? else {return (.None,.None,.None)}
+        let .Some(raw)=meta.origin_json else {return (.None,.None,.None)}
+        let origin:Option<plasma.messages.OriginView>=try {.Some(std.json.decode<plasma.messages.OriginView>(raw)?)} catch {_=>.None}
+        match origin {
+            .Some(o)=>(.Some(o.thread),.Some(o.message),.Some(o.context??"".clone())),
+            .None=>(.None,.None,.None),
+        }
+    })?
+}
+
+pub fn board_labels(ws:str,message_id:str) -> Vec<plasma.messages.LabelView> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<plasma.messages.LabelView> {
+        let out:Vec<plasma.messages.LabelView>=[]
+        let rows:Vec<plasma.db.sqlite.Label>=try {plasma.db.sqlite.labels(scope,message_id.clone(),500i64)?} catch {_=>Vec.new<plasma.db.sqlite.Label>()}
+        for l in rows {out.push(plasma.messages.LabelView{key:l.key.clone(),value:l.value.clone()})}
+        out
+    })?
+}
+
+pub fn base_message_input(op:str,author:PlatformAuthor,key:str)->ImportInput {
+    ImportInput{op:op.clone(),author:author.clone(),from_key:.Some(key.clone()),origin:.None,
+        source_key:.None,source_channel:.None,source_thread:.None,channel:.None,re:.None,text:"".clone(),
+        labels:Vec.new<plasma.messages.LabelView>(),no_sync:false,attachments:Vec.new<str>(),links_present:false,
+        links:Vec.new<LinkInput>(),mentioned:Vec.new<PlatformAuthor>(),client_id:.None,after:.None,message:.None,
+        revision:.None,emoji:.None,remove:false,set_labels:Vec.new<plasma.messages.LabelView>(),
+        unset_labels:Vec.new<str>(),expect_labels:Vec.new<plasma.messages.LabelExpect>()}
+}

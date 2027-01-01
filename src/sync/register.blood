@@ -1,0 +1,85 @@
+namespace plasma.sync
+
+// Sync entry registration shares the watcher registration route/shape with
+// the documented Board protocol. This slice persists sync entries and hashes
+// the canonical watcher registration; watcher match delivery remains a
+// separate Beacon-owned extension.
+
+priv fn any_read(ctx:plasma.auth.policy.AuthContext) -> bool {
+    if !ctx.board_access.admitted {return false}
+    for r in ctx.board_access.lines {if (r.permissions & plasma.auth.policy.CAN_READ)!=0i64 {return true}}
+    false
+}
+
+priv fn sort_entries(entries:Vec<EntryInput>) -> Vec<EntryInput> {
+    let out:Vec<EntryInput>=entries.clone()
+    let n=out.len()
+    for i in 0u64..n {
+        let best=i
+        for j in i+1u64..n {
+            if out[j].key<out[best].key {best=j}
+        }
+        if best!=i {
+            let tmp=out[i].clone();out[i]=out[best].clone();out[best]=tmp
+        }
+    }
+    out
+}
+
+priv fn hash_registration(watch_json:str,entries:Vec<EntryInput>) -> str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    // Empty watch + nonempty sync: [["sync",[["key","platform"],...]]].
+    // Empty watch + empty sync: [] (the historical registration hash).
+    let pairs:Vec<str>=[]
+    let ordered=sort_entries(entries)
+    for e in ordered {
+        pairs.push("[${std.json.encode(e.key.clone())},${std.json.encode(e.platform.clone())}]")
+    }
+    let body=if pairs.len()==0u64 {"[]".clone()} else {
+        let joined=std.text.join(pairs,",")
+        "[[\"sync\",[${joined}]]]".clone()
+    }
+    let bytes:[u8]=body
+    let hex=plasma.auth.trust.sha256(bytes)?
+    let hb:[u8]=hex
+    (try std.text.from_utf8_slice(hb[0u64..32u64])).ok()??""
+}
+
+pub fn register_sync(p:plasma.auth.accounts.Principal,rid:str,ws:str,watch_count:u64,entries:Vec<EntryInput>) -> RegisterResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if watch_count>0u64 {fail Error.Unsupported}
+    if entries.len()>32u64 {fail Error.InvalidRequest}
+    let seen:Vec<str>=[]
+    let db_entries:Vec<plasma.db.sqlite.SyncEntryRow>=[]
+    for e in entries {
+        if !valid_key_text(e.key) || plasma.sync.model.units(e.platform)<1u64 || plasma.sync.model.units(e.platform)>64u64 {fail Error.InvalidRequest}
+        for old in seen {if old==e.key {fail Error.InvalidRequest}}
+        seen.push(e.key.clone())
+        db_entries.push(plasma.db.sqlite.SyncEntryRow{principal_id:p.actor_id.clone(),key:e.key.clone(),platform:e.platform.clone()})
+    }
+    let entries_json=std.json.encode(entries.clone())
+    let hash=hash_registration("{}".clone(),entries.clone())?
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> bool {
+        let ctx=plasma.workspaces.browser_context(scope,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+        if ctx.can is .Some(_) {fail Error.Narrowed}
+        if !any_read(ctx) {fail Error.Forbidden}
+        if entries.len()>0u64 && (!any_sync(ctx) || !token_can_sync(p)) {fail Error.Forbidden}
+        plasma.db.sqlite.save_sync_registration(scope,p.actor_id.clone(),.None,"{}".clone(),entries_json.clone(),hash.clone(),db_entries)?
+        true
+    })?
+    RegisterResult{owner:p.actor_id.clone(),watch_json:"{}".clone(),entries:entries.clone(),hash:hash}
+}
+
+pub fn watchers_view(p:plasma.auth.accounts.Principal,rid:str,ws:str) -> RegisterResult needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> RegisterResult {
+        let ctx=plasma.workspaces.browser_context(scope,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+        if ctx.can is .Some(_) {fail Error.Narrowed}
+        let reg=plasma.db.sqlite.sync_registration(scope,p.actor_id.clone())?
+        let entries:Vec<EntryInput>=[]
+        for row in plasma.db.sqlite.sync_entries_for(scope,p.actor_id.clone())? {
+            entries.push(EntryInput{key:row.key.clone(),platform:row.platform.clone()})
+        }
+        let hash=if reg is .Some(r) {r.hash.clone()} else {""}
+        RegisterResult{owner:p.actor_id.clone(),watch_json:"{}".clone(),entries:entries.clone(),hash:hash}
+    })?
+}

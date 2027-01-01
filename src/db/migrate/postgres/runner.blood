@@ -126,6 +126,12 @@ priv fn pg_manifest() -> Vec<Migration> {
         catalog_hash: "5058b52a0b12934c765c7755ea037b0841d9f35d122d06219a05751d8c615532",
         statements:plasma.db.postgres.messages_blind_migration(),
     })
+    plan.push(Migration {
+        version: 12,
+        checksum: "c11fab7ca4c16d486a7cf32a07cc7f084eb3eb8b86160c5cb37bd6f8b459f661",
+        catalog_hash: "18b3dff6d636e95757073e463a07c33986b2a09a4a090ae2f0bb78a4152dcb98",
+        statements:plasma.sync.schema.postgres_migration(),
+    })
     plan
 }
 

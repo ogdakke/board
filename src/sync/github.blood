@@ -1,0 +1,407 @@
+namespace plasma.sync
+
+// GitHub signed webhook intake. PRs, issues and reviews become board threads
+// with state/relationship labels; comments become replies. Default inbound is
+// on for mapped repos; outbound comments are opt-in (see providers.blood).
+
+pub fn github_signature_valid(cfg:GitHubConfig,req:http.Request)->bool needs {Native} {
+    let sig=header_value(req,"x-hub-signature-256") ?? return false
+    if !std.text.starts_with(sig,"sha256=") {return false}
+    let hex=(try std.text.strip_prefix(sig,"sha256=")).ok() ?? return false
+    if hex.len!=64u64 {return false}
+    hmac_ok(cfg.webhook_secret,body_text(req),hex)
+}
+
+pub fn github_find_repo(cfg:GitHubConfig,repo:str)->Option<GitHubRepoConfig> {
+    for r in cfg.repos {if r.repo==repo {return .Some(r.clone())}}
+    .None
+}
+
+priv fn arr_items(v:std.json.Value,k:str)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    if cfield(v,k) is .Some(x) {
+        if x is .List{items} {for it in items.view_of() {out.push(it.clone())}}
+    }
+    out
+}
+
+pub fn github_author(user:std.json.Value)->PlatformAuthor {
+    let login=str_from(user.clone(),"login")
+    let id=str_or_num(user.clone(),"id")
+    let uid=if id!="" {id.clone()} else if login!="" {login.clone()} else {"unknown".clone()}
+    let shown=if login!="" {login.clone()} else {"unknown".clone()}
+    let avatar0=str_from(user.clone(),"avatar_url")
+    let avatar:Option<str>=if valid_https_url(avatar0.clone()) {.Some(avatar0)} else {.None}
+    let is_bot=str_from(user,"type")=="Bot"
+    PlatformAuthor{id:"github:user:${uid}",handle:shown.clone(),name:shown,avatar:avatar,is_bot:is_bot,person:.None}
+}
+
+priv fn push_label(out:Vec<plasma.messages.LabelView>,key:str,value:str)->Vec<plasma.messages.LabelView> {
+    let result:Vec<plasma.messages.LabelView>=[]
+    if !plasma.messages.valid_label_key(key.clone()) {return out.clone()}
+    let v=label_value(value)
+    if v=="" {return out.clone()}
+    let replaced=false
+    for l in out {
+        if l.key==key {
+            if !replaced {result.push(plasma.messages.LabelView{key:key.clone(),value:v.clone()});replaced=true}
+        } else {result.push(l.clone())}
+    }
+    if !replaced {result.push(plasma.messages.LabelView{key:key.clone(),value:v})}
+    result
+}
+
+priv fn github_item_labels(item:std.json.Value,base:Vec<(str,str)>)->Vec<plasma.messages.LabelView> {
+    let out:Vec<plasma.messages.LabelView>=[]
+    for (k,v) in base {out=push_label(out,k,v)}
+    for l in arr_items(item.clone(),"labels") {
+        let name=str_from(l,"name")
+        if name!="" {out=push_label(out,"tag.${slug_label(name)}".clone(),name.clone())}
+    }
+    for a in arr_items(item,"assignees") {
+        let login=str_from(a,"login")
+        if login!="" {
+            let key="assignee.${slug_label(login)}".clone()
+            out=push_label(out,key,login.clone())
+        }
+    }
+    out
+}
+
+pub fn github_item_state(item:std.json.Value,pull:bool)->str {
+    let state=str_from(item.clone(),"state")
+    if pull {
+        let merged=bool_from(item.clone(),"merged",false) || str_from(item.clone(),"merged_at")!=""
+        if merged {return "merged".clone()}
+        if state=="closed" {return "closed".clone()}
+        if bool_from(item,"draft",false) {return "draft".clone()}
+        return "open".clone()
+    }
+    if state=="" {"open".clone()} else {state}
+}
+
+priv fn github_base_labels(item:std.json.Value,repo:str,number:str,pull:bool,state:str)->Vec<(str,str)> {
+    let out:Vec<(str,str)>=[]
+    out.push((if pull {"pr".clone()} else {"issue".clone()}, "${repo}#${number}".clone()))
+    out.push(("state".clone(),state.clone()))
+    out
+}
+
+priv fn github_channel_ext(key:str,repo:str,pull:bool)->str {
+    if pull {"${key}:${repo}:pulls"} else {"${key}:${repo}:issues"}
+}
+
+priv fn github_thread_ext(key:str,repo:str,number:str,pull:bool)->str {
+    if pull {"${key}:${repo}:${number}"} else {"${key}:${repo}:issue:${number}"}
+}
+
+priv fn kind_json(kind:str,channel:str,thread:str,message:str,text:str,author_id:str)->str fails {Error} {
+    let w=std.json.Writer.new()
+    w.begin_object()
+    w.field_str("kind",kind);w.field_str("channel",channel);w.field_str("thread",thread);w.field_null("subthread")
+    w.field_str("message",message);w.field_str("text",text)
+    w.key("author");w.begin_object();w.field_str("id",author_id);w.end_object()
+    w.end_object();w.finish()
+}
+
+priv fn ingest_safe(ws:str,audience:str,key:str,platform:str,event_id:str,channel:str,thread:str,subthread:Option<str>,event_json:str,raw_json:str,actions:Vec<ImportInput>)->bool needs {sql.Db,plasma.auth.trust.Native,Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    ingest_imports(ws,audience,key,platform,event_id,channel,thread,subthread,event_json,raw_json,actions)?
+}
+
+pub struct GhLifecycle {
+    pub key:str,
+    pub thread_ext:str,
+    pub channel_ext:str,
+    pub channel_path:Option<str>,
+    pub title:str,
+    pub url:str,
+    pub body:Option<str>,
+    pub create_root:bool,
+    pub retitled:bool,
+    pub reply:Option<str>,
+    pub labels:Vec<plasma.messages.LabelView>,
+    pub unset:Vec<str>,
+    pub owns:Vec<str>,
+    pub author:PlatformAuthor,
+}
+
+priv fn gh_lifecycle_text(lc:GhLifecycle)->str {
+    let out=lc.title.clone()
+    if lc.url!="" {out.push("\n");out.push(lc.url)}
+    if lc.body is .Some(b) {if b!="" {out.push("\n\n");out.push(b)}}
+    out
+}
+
+pub fn apply_gh_lifecycle(ws:str,audience:str,cfg:GitHubConfig,ev_id:str,raw_json:str,lc:GhLifecycle) -> bool needs {sql.Db,plasma.auth.trust.Native,Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    apply_provider_lifecycle(ws,audience,"github".clone(),ev_id,raw_json,lc)?
+}
+
+pub fn apply_provider_lifecycle(ws:str,audience:str,platform:str,ev_id:str,raw_json:str,lc:GhLifecycle) -> bool needs {sql.Db,plasma.auth.trust.Native,Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let key=lc.key.clone()
+    let channel=lc.channel_ext.clone()
+    let existing=find_board_thread(ws,lc.thread_ext.clone())?
+    let root_id_opt:Option<str>=.None
+    match existing {
+        .Some((_bt,root))=>root_id_opt=.Some(root),
+        .None=>{
+            if lc.create_root && lc.channel_path is .Some(path) {
+                let input=base_message_input("post",lc.author.clone(),key.clone())
+                input.channel=.Some(path.clone())
+                input.origin=.Some(OriginInput{channel:.Some(channel.clone()),thread:lc.thread_ext.clone(),subthread:.None,message:.Some("lifecycle:${ev_id}:root"),context:.None})
+                input.text=gh_lifecycle_text(lc.clone())
+                input.labels=lc.labels.clone()
+                input.client_id=.Some(hash_id("${platform}-", "${ev_id}:root"))
+                let ej=try {kind_json("lifecycle",channel.clone(),lc.thread_ext.clone(),"lifecycle:${ev_id}:root",lc.title.clone(),lc.author.id.clone())?} catch {_=>"{}".clone()}
+                let _=ingest_safe(ws,audience,key.clone(),platform.clone(),hash_id("${platform}-", "${ev_id}:root"),channel.clone(),lc.thread_ext.clone(),.None,ej,raw_json.clone(),[input])?
+                match find_board_thread(ws,lc.thread_ext.clone())? {.Some((_,root))=>root_id_opt=.Some(root),.None=>root_id_opt=.None}
+            } else {root_id_opt=.None}
+        },
+    }
+    let .Some(root_id)=root_id_opt else {return false}
+    let current=board_labels(ws,root_id.clone())?
+    let actions:Vec<ImportInput>=[]
+    // Labels: set changed desired labels and unset owned or explicit keys no longer desired.
+    let set_labels:Vec<plasma.messages.LabelView>=[]
+    for want in lc.labels.clone() {
+        let same=false
+        for have in current.clone() {if have.key==want.key && have.value==want.value {same=true;break}}
+        if !same {set_labels.push(want.clone())}
+    }
+    let unset_labels:Vec<str>=[]
+    for have in current.clone() {
+        let keep=false
+        for want in lc.labels.clone() {if want.key==have.key {keep=true;break}}
+        if keep {continue}
+        let mut_unset=false
+        for u in lc.unset {if u==have.key {mut_unset=true;break}}
+        if !mut_unset {
+            for p in lc.owns {
+                if std.text.starts_with(have.key,p) {mut_unset=true;break}
+            }
+        }
+        if mut_unset {
+            let seen=false
+            for old in unset_labels {if old==have.key {seen=true;break}}
+            if !seen {unset_labels.push(have.key.clone())}
+        }
+    }
+    if set_labels.len()>0u64 || unset_labels.len()>0u64 {
+        let input=base_message_input("labels",lc.author.clone(),key.clone())
+        input.origin=.Some(OriginInput{channel:.Some(channel.clone()),thread:lc.thread_ext.clone(),subthread:.None,message:.None,context:.None})
+        input.set_labels=set_labels
+        input.unset_labels=unset_labels
+        actions.push(input)
+    }
+    if lc.retitled {
+        let (oth,omsg,_)=origin_parts(ws,root_id.clone())?
+        if oth is .Some(t) && omsg is .Some(m) {
+            let text=gh_lifecycle_text(lc.clone())
+            let input=base_message_input("edit",lc.author.clone(),key.clone())
+            input.origin=.Some(OriginInput{channel:.Some(channel.clone()),thread:t,subthread:.None,message:.Some(m),context:.None})
+            input.text=text
+            actions.push(input)
+        }
+    }
+    if lc.reply is .Some(text) {
+        if text!="" {
+            let input=base_message_input("post",lc.author.clone(),key.clone())
+            input.re=.Some(root_id.clone())
+            input.origin=.Some(OriginInput{channel:.Some(channel.clone()),thread:lc.thread_ext.clone(),subthread:.None,message:.Some("reply:${ev_id}"),context:.None})
+            input.text=text.clone()
+            input.client_id=.Some(hash_id("${platform}-", "${ev_id}:reply"))
+            actions.push(input)
+        }
+    }
+    if actions.len()==0u64 {return true}
+    let ej=try {kind_json("lifecycle",channel.clone(),lc.thread_ext.clone(),"lifecycle:${ev_id}",lc.title.clone(),lc.author.id.clone())?} catch {_=>"{}".clone()}
+    let _=ingest_safe(ws,audience,key,platform,ev_id,channel,lc.thread_ext.clone(),.None,ej,raw_json,actions)?
+    true
+}
+
+pub fn handle_github_webhook(ws:str,audience:str,cfg:GitHubConfig,req:http.Request)->http.Response needs {Native,sql.Db,plasma.auth.trust.Native} {
+    let result:http.Response=try {github_webhook_inner(ws,audience,cfg,req)?} catch {_=>resp_json(500u16,json_error("internal"))}
+    result
+}
+
+priv fn github_webhook_inner(ws:str,audience:str,cfg:GitHubConfig,req:http.Request)->http.Response needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    if !github_signature_valid(cfg.clone(),req) {return resp_json(401u16,json_error("invalid_signature"))}
+    let name=header_value(req,"x-github-event") ?? return resp_json(400u16,json_error("invalid_request"))
+    let raw=body_text(req)
+    let v=try {std.json.Value.parse(raw.clone())?} catch {_=>return resp_json(400u16,json_error("invalid_request"))}
+    let repo_x=cfield(v.clone(),"repository") ?? return resp_json(200u16,"{\"ok\":true}")
+    let repo=str_from(repo_x,"full_name")
+    if repo=="" {return resp_json(200u16,"{\"ok\":true}")}
+    let route=github_find_repo(cfg.clone(),repo.clone()) ?? return resp_json(200u16,"{\"ok\":true}")
+    let delivery=header_value(req,"x-github-delivery") ?? ""
+    let ev_id=if delivery!="" && delivery.len<180u64 {"gh-${delivery}"} else {hash_id("gh-",raw.clone())}
+    let raw_json=std.json.encode(v.clone())
+    if name=="pull_request" || name=="issues" {
+        let pull=name=="pull_request"
+        let action=str_from(v.clone(),"action")
+        let item_x=cfield(v.clone(),if pull {"pull_request".clone()} else {"issue".clone()}) ?? return resp_json(200u16,"{\"ok\":true}")
+        let number=str_or_num(item_x.clone(),"number")
+        if number=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let title=str_from(item_x.clone(),"title")
+        let url=str_from(item_x.clone(),"html_url")
+        let sender=github_author(cfield(v.clone(),"sender") ?? std.json.Value.Null)
+        let state=github_item_state(item_x.clone(),pull)
+        let base=github_base_labels(item_x.clone(),repo.clone(),number.clone(),pull,state.clone())
+        let labels=github_item_labels(item_x.clone(),base)
+        let channel_ext=github_channel_ext(cfg.key.clone(),repo.clone(),pull)
+        let thread_ext=github_thread_ext(cfg.key.clone(),repo.clone(),number.clone(),pull)
+        let channel_path=if pull {route.pulls.clone()} else {route.issues.clone()}
+        let lc=GhLifecycle{key:cfg.key.clone(),thread_ext:thread_ext.clone(),channel_ext:channel_ext.clone(),channel_path:channel_path.clone(),
+            title:if pull {"PR #${number}: ${title}"} else {"Issue #${number}: ${title}"},
+            url:url.clone(),body:.None,create_root:false,retitled:false,reply:.None,labels:labels,unset:Vec.new<str>(),owns:Vec.new<str>(),author:sender.clone()}
+        // Owned prefixes: only when payload has arrays (a trimmed event leaves labels alone).
+        if cfield(item_x.clone(),"labels").is_some() {lc.owns.push("tag.".clone())}
+        if cfield(item_x.clone(),"assignees").is_some() {lc.owns.push("assignee.".clone())}
+        if action=="opened" {
+            if !pull && channel_path is .None {return resp_json(200u16,"{\"ok\":true}")}
+            lc.create_root=true
+        } else if action=="edited" {
+            let changes=cfield(v.clone(),"changes") ?? std.json.Value.Null
+            if !cfield(changes,"title").is_some() && !cfield(changes,"body").is_some() {return resp_json(200u16,"{\"ok\":true}")}
+            lc.retitled=true
+        } else if action=="reopened" {
+            lc.create_root=true
+            let who=str_from(cfield(v.clone(),"sender") ?? std.json.Value.Null,"login")
+            lc.reply=.Some("reopened by ${who}".clone())
+            if !pull && channel_path is .None {return resp_json(200u16,"{\"ok\":true}")}
+        } else if action=="closed" {
+            let who=str_from(cfield(v.clone(),"sender") ?? std.json.Value.Null,"login")
+            if pull {
+                let merged=bool_from(item_x.clone(),"merged",false) || str_from(item_x.clone(),"merged_at")!=""
+                lc.reply=.Some("${if merged {"merged"} else {"closed"}} by ${who}".clone())
+            } else {lc.reply=.Some("closed by ${who}".clone())}
+        } else if action=="ready_for_review" {
+            lc.create_root=true
+        } else if action=="synchronize" {
+            let sha=str_from(cfield(item_x.clone(),"head") ?? std.json.Value.Null,"sha")
+            if sha!="" {
+                lc.labels=push_label(lc.labels.clone(),"head".clone(),sha.clone())
+            }
+            lc.owns=Vec.new<str>()
+            lc.unset=Vec.new<str>()
+            // Keep only tag/assignee labels plus head; state stays unchanged for synchronize.
+            let keep:Vec<plasma.messages.LabelView>=[]
+            for l in lc.labels.clone() {
+                if l.key=="head" || std.text.starts_with(l.key,"tag.") || std.text.starts_with(l.key,"assignee.") {keep.push(l.clone())}
+            }
+            lc.labels=keep
+        } else if action=="labeled" || action=="unlabeled" || action=="assigned" || action=="unassigned" {
+            lc.create_root=false
+        } else if action=="converted_to_draft" {
+            lc.labels=push_label(lc.labels.clone(),"state".clone(),"draft".clone())
+        } else {
+            return resp_json(200u16,"{\"ok\":true}")
+        }
+        let _=apply_gh_lifecycle(ws,audience,cfg,ev_id,raw_json,lc)?
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    if name=="pull_request_review" {
+        let action=str_from(v.clone(),"action")
+        let pr=cfield(v.clone(),"pull_request") ?? return resp_json(200u16,"{\"ok\":true}")
+        let number=str_or_num(pr.clone(),"number")
+        if number=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let sender=github_author(cfield(v.clone(),"sender") ?? std.json.Value.Null)
+        let review=cfield(v.clone(),"review") ?? std.json.Value.Null
+        let rstate=str_from(review.clone(),"state")
+        let rbody=str_from(review,"body")
+        let state=github_item_state(pr.clone(),true)
+        let labels=github_item_labels(pr.clone(),github_base_labels(pr.clone(),repo.clone(),number.clone(),true,state.clone()))
+        let title="PR #${number}: ${str_from(pr.clone(),"title")}".clone()
+        let url=str_from(pr.clone(),"html_url")
+        let thread_ext=github_thread_ext(cfg.key.clone(),repo.clone(),number.clone(),true)
+        let channel_ext=github_channel_ext(cfg.key.clone(),repo.clone(),true)
+        let lc=GhLifecycle{key:cfg.key.clone(),thread_ext:thread_ext.clone(),channel_ext:channel_ext.clone(),channel_path:route.pulls.clone(),
+            title:title,url:url,body:.None,create_root:true,retitled:false,reply:.None,labels:labels,unset:Vec.new<str>(),owns:Vec.new<str>(),author:sender.clone()}
+        if action=="dismissed" {
+            lc.unset.push("review".clone())
+            lc.reply=.Some("review dismissed by ${sender.name}".clone())
+        } else if action=="submitted" {
+            let lower=std.text.lower(rstate.clone())
+            let verdict=if lower=="approved" {"approved".clone()} else if lower=="changes_requested" {"changes requested".clone()} else {""}
+            if verdict!="" {
+                lc.labels=push_label(lc.labels.clone(),"review".clone(),if lower=="approved" {"approved".clone()} else {"changes_requested".clone()})
+            }
+            let login=str_from(cfield(v.clone(),"sender") ?? std.json.Value.Null,"login")
+            let mut_text=if verdict!="" {"${verdict} by ${login}".clone()} else {"reviewed by ${login}".clone()}
+            if rbody!="" {mut_text.push("\n\n");mut_text.push(rbody)}
+            lc.reply=.Some(mut_text)
+        } else {return resp_json(200u16,"{\"ok\":true}")}
+        let _=apply_gh_lifecycle(ws,audience,cfg,ev_id,raw_json,lc)?
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    if name=="issue_comment" || name=="pull_request_review_comment" {
+        let review=name=="pull_request_review_comment"
+        let action=str_from(v.clone(),"action")
+        let comment=cfield(v.clone(),"comment") ?? return resp_json(200u16,"{\"ok\":true}")
+        let subject=if review {cfield(v.clone(),"pull_request") ?? std.json.Value.Null} else {cfield(v.clone(),"issue") ?? std.json.Value.Null}
+        let number=str_or_num(subject.clone(),"number")
+        let cid=str_or_num(comment.clone(),"id")
+        if number=="" || cid=="" {return resp_json(200u16,"{\"ok\":true}")}
+        let pull=review || cfield(subject.clone(),"pull_request").is_some()
+        let thread_ext=github_thread_ext(cfg.key.clone(),repo.clone(),number.clone(),pull)
+        let channel_ext=github_channel_ext(cfg.key.clone(),repo.clone(),pull)
+        let channel_path=if pull {route.pulls.clone()} else {route.issues.clone()}
+        let commenter=github_author(cfield(comment.clone(),"user") ?? std.json.Value.Null)
+        if action=="created" {
+            let text=std.text.trim(str_from(comment.clone(),"body")).clone()
+            if text=="" {return resp_json(200u16,"{\"ok\":true}")}
+            let existing=find_board_thread(ws,thread_ext.clone())?
+            let root_id_opt:Option<str>=.None
+            match existing {
+                .Some((_,root))=>root_id_opt=.Some(root),
+                .None=>{
+                    let .Some(path)=channel_path.clone() else {return resp_json(200u16,"{\"ok\":true}")}
+                    let subject_author=github_author(cfield(subject.clone(),"user") ?? std.json.Value.Null)
+                    let state=github_item_state(subject.clone(),pull)
+                    let base=github_base_labels(subject.clone(),repo.clone(),number.clone(),pull,state.clone())
+                    let labels=github_item_labels(subject.clone(),base)
+                    let lc=GhLifecycle{key:cfg.key.clone(),thread_ext:thread_ext.clone(),channel_ext:channel_ext.clone(),channel_path:.Some(path),
+                        title:if pull {"PR #${number}: ${str_from(subject.clone(),"title")}"} else {"Issue #${number}: ${str_from(subject.clone(),"title")}"},
+                        url:str_from(subject.clone(),"html_url"),body:.None,create_root:true,retitled:false,reply:.None,
+                        labels:labels,unset:Vec.new<str>(),owns:Vec.new<str>(),author:subject_author}
+                    let _=apply_gh_lifecycle(ws,audience,cfg.clone(),hash_id("gr-",ev_id.clone()),raw_json.clone(),lc)?
+                    match find_board_thread(ws,thread_ext.clone())? {.Some((_,root))=>root_id_opt=.Some(root),.None=>root_id_opt=.None}
+                },
+            }
+            let .Some(root_id)=root_id_opt else {return resp_json(200u16,"{\"ok\":true}")}
+            let context:Option<str>=if review {
+                let path=str_from(comment.clone(),"path")
+                if path=="" {.None} else {
+                    let line=std.json.Value.from_i64(int_from(comment.clone(),"line",0i64))
+                    let ls=if line.as_i64() is .Some(n) {if n>0 {"${path}:${n}"} else {path.clone()}} else {path.clone()}
+                    .Some(ls)
+                }
+            } else {.None}
+            let sub:Option<str>=if review {
+                let parent=str_or_num(comment.clone(),"in_reply_to_id")
+                let rootc=if parent!="" {parent.clone()} else {cid.clone()}
+                .Some("${thread_ext}:rc:${rootc}")
+            } else {.None}
+            let input=base_message_input("post",commenter.clone(),cfg.key.clone())
+            input.re=.Some(root_id)
+            input.origin=.Some(OriginInput{channel:.Some(channel_ext.clone()),thread:thread_ext.clone(),subthread:sub,message:.Some(cid.clone()),context:context})
+            input.text=text.clone()
+            input.client_id=.Some(hash_id("gh-", "${ev_id}:comment"))
+            let ej=try {kind_json("message",channel_ext.clone(),thread_ext.clone(),cid.clone(),text.clone(),commenter.id.clone())?} catch {_=>"{}".clone()}
+            let _=ingest_safe(ws,audience,cfg.key.clone(),"github",ev_id,channel_ext,thread_ext.clone(),.None,ej,raw_json,[input])?
+            return resp_json(200u16,"{\"ok\":true}")
+        }
+        if action=="edited" || action=="deleted" {
+            let board_id=match find_board_message(ws,thread_ext.clone(),cid.clone())? {.Some(id)=>id,.None=>return resp_json(200u16,"{\"ok\":true}")}
+            let text=std.text.trim(str_from(comment.clone(),"body")).clone()
+            if action=="edited" && text=="" {return resp_json(200u16,"{\"ok\":true}")}
+            let input=base_message_input(if action=="edited" {"edit".clone()} else {"delete".clone()},commenter.clone(),cfg.key.clone())
+            input.origin=.Some(OriginInput{channel:.Some(channel_ext.clone()),thread:thread_ext.clone(),subthread:.None,message:.Some(cid.clone()),context:.None})
+            if action=="edited" {input.text=text.clone()}
+            let ej=try {kind_json(if action=="edited" {"edited".clone()} else {"deleted".clone()},channel_ext.clone(),thread_ext.clone(),cid.clone(),text.clone(),commenter.id.clone())?} catch {_=>"{}".clone()}
+            let _=ingest_safe(ws,audience,cfg.key.clone(),"github",ev_id,channel_ext,thread_ext.clone(),.None,ej,raw_json,[input])?
+            return resp_json(200u16,"{\"ok\":true}")
+        }
+        return resp_json(200u16,"{\"ok\":true}")
+    }
+    resp_json(200u16,"{\"ok\":true}")
+}

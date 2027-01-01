@@ -1,0 +1,534 @@
+namespace plasma.api.plasma
+
+// HTTP adapters for sync records, raw external inboxes, source joins and the
+// sync-entry portion of watcher registration. Standalone has no configured
+// platform adapters, so source/webhook routes answer not_synced_here and
+// managed syncs answer no_managed_sync instead of pretending to connect.
+
+pub fn owns_sync(route_id:u32) -> bool {
+    route_id>=SYNC_IMPORT && route_id<=WATCHERS_REGISTER
+}
+
+priv fn sfield(v:std.json.Value,key:str) -> Option<std.json.Value> {
+    (try v.get(key)).ok()
+}
+priv fn snullable(v:std.json.Value,key:str) -> Option<str> fails {Error} {
+    match sfield(v,key) {
+        .None=>.None,
+        .Some(x)=>if x.is_null() {.None} else {.Some((x.as_str() ?? fail Error.InvalidRequest).clone())},
+    }
+}
+priv fn srequired(v:std.json.Value,key:str) -> str fails {Error} {
+    let s=snullable(v,key)? ?? fail Error.InvalidRequest
+    if s.len==0u64 {fail Error.InvalidRequest}
+    s
+}
+priv fn sbool(v:std.json.Value,key:str,fallback:bool) -> bool fails {Error} {
+    match sfield(v,key) {
+        .None=>fallback,
+        .Some(x)=>x.as_bool() ?? fail Error.InvalidRequest,
+    }
+}
+priv fn sobject(v:std.json.Value) fails {Error} {
+    if !v.is_object() {fail Error.InvalidRequest}
+}
+priv fn sarray(v:std.json.Value) -> Vec<std.json.Value> fails {Error} {
+    let .List{items}=v else {fail Error.InvalidRequest}
+    let out:Vec<std.json.Value>=[]
+    for it in items.view_of() {out.push(it.clone())}
+    out
+}
+
+priv fn parse_platform_author(x:std.json.Value,allow_person:bool) -> plasma.sync.PlatformAuthor fails {Error} {
+    sobject(x)?
+    validate(x,["id","handle","name","avatar","isBot","person"],[])?
+    let id=srequired(x,"id")?
+    let handle=srequired(x,"handle")?
+    let name=srequired(x,"name")?
+    let avatar=snullable(x,"avatar")?
+    let is_bot=sbool(x,"isBot",false)?
+    let person:Option<str>=if !allow_person {.None} else {match sfield(x,"person") {
+        .None=>.None,
+        .Some(p)=>if p.is_null() {.None} else {.Some((p.as_str() ?? fail Error.InvalidRequest).clone())},
+    }}
+    plasma.sync.PlatformAuthor{id:id,handle:handle,name:name,avatar:avatar,is_bot:is_bot,person:person}
+}
+
+priv fn parse_import_origin(x:std.json.Value,require_message:bool) -> plasma.sync.OriginInput fails {Error} {
+    sobject(x)?
+    validate(x,["channel","thread","subthread","message","context"],[])?
+    let thread=srequired(x,"thread")?
+    let message:Option<str>=if require_message {.Some(srequired(x,"message")?)} else {snullable(x,"message")?}
+    plasma.sync.OriginInput{channel:snullable(x,"channel")?,thread:thread,subthread:snullable(x,"subthread")?,message:message,context:snullable(x,"context")?}
+}
+
+priv fn parse_link_file(x:std.json.Value) -> plasma.sync.LinkFileInput fails {Error} {
+    sobject(x)?
+    validate(x,["name","url","attachment"],[])?
+    plasma.sync.LinkFileInput{name:srequired(x,"name")?,url:snullable(x,"url")?,attachment_id:snullable(x,"attachment")?}
+}
+
+priv fn parse_link_snapshot(x:std.json.Value) -> plasma.sync.LinkSnapshotInput fails {Error} {
+    sobject(x)?
+    validate(x,["author","text","createdAt","files"],[])?
+    let files:Vec<plasma.sync.LinkFileInput>=[]
+    if sfield(x,"files") is .Some(fs) {
+        let items=sarray(fs)?
+        if items.len()>20u64 {fail Error.InvalidRequest}
+        for f in items {files.push(parse_link_file(f)?)}
+    }
+    let text=if sfield(x,"text") is .Some(tx) {
+        if tx.is_null() {""} else {(tx.as_str() ?? fail Error.InvalidRequest).clone()}
+    } else {""}
+    plasma.sync.LinkSnapshotInput{author:srequired(x,"author")?,text:text,created_at:snullable(x,"createdAt")?,files:files}
+}
+
+priv fn parse_link(x:std.json.Value) -> plasma.sync.LinkInput fails {Error} {
+    sobject(x)?
+    validate(x,["url","message","snapshot","unavailable"],[])?
+    let snapshot:Option<plasma.sync.LinkSnapshotInput>=match sfield(x,"snapshot") {
+        .None=>.None,
+        .Some(s)=>if s.is_null() {.None} else {.Some(parse_link_snapshot(s)?)},
+    }
+    plasma.sync.LinkInput{url:srequired(x,"url")?,message:snullable(x,"message")?,snapshot:snapshot,unavailable:snullable(x,"unavailable")?}
+}
+
+priv fn parse_links(v:std.json.Value,key:str,required:bool) -> (bool,Vec<plasma.sync.LinkInput>) fails {Error} {
+    match sfield(v,key) {
+        .None=>if required {fail Error.InvalidRequest} else {(false,Vec.new<plasma.sync.LinkInput>())},
+        .Some(l)=>{
+            let items=sarray(l)?
+            if items.len()>10u64 {fail Error.InvalidRequest}
+            let out:Vec<plasma.sync.LinkInput>=[]
+            for it in items {out.push(parse_link(it)?)}
+            (true,out)
+        },
+    }
+}
+
+priv fn parse_mentioned(v:std.json.Value) -> Vec<plasma.sync.PlatformAuthor> fails {Error} {
+    match sfield(v,"mentioned") {
+        .None=>Vec.new<plasma.sync.PlatformAuthor>(),
+        .Some(m)=>{
+            let items=sarray(m)?
+            if items.len()>50u64 {fail Error.InvalidRequest}
+            let out:Vec<plasma.sync.PlatformAuthor>=[]
+            for it in items {out.push(parse_platform_author(it,false)?)}
+            out
+        },
+    }
+}
+
+priv fn parse_import(v:std.json.Value) -> plasma.sync.ImportInput fails {Error} {
+    let op=srequired(v,"op")?
+    let allowed:Vec<str>=match op {
+        "post"=>["op","author","from","origin","source","channel","re","text","labels","noSync","attachments","links","mentioned","id","after"],
+        "edit"=>["op","author","from","origin","message","text","source","revision","mentioned"],
+        "delete"=>["op","author","from","origin","message","revision"],
+        "react"=>["op","author","from","origin","message","emoji","remove"],
+        "labels"=>["op","author","from","origin","message","set","unset","if"],
+        "links"=>["op","author","from","origin","message","links"],
+        _=>fail Error.InvalidRequest,
+    }
+    validate(v,allowed,[])?
+    let author_x=sfield(v,"author") ?? fail Error.InvalidRequest
+    let author=parse_platform_author(author_x.clone(),true)?
+    let from_key=snullable(v,"from")?
+    let origin:Option<plasma.sync.OriginInput>=match sfield(v,"origin") {
+        .None=>.None,
+        .Some(o)=>if o.is_null() {
+            if op=="post" {.None} else {fail Error.InvalidRequest}
+        } else {.Some(parse_import_origin(o,op=="post")?)},
+    }
+    let source_key:Option<str>=.None
+    let source_channel:Option<str>=.None
+    let source_thread:Option<str>=.None
+    if sfield(v,"source") is .Some(s) {
+        sobject(s)?
+        validate(s,["key","channel","thread"],[])?
+        source_key=.Some(srequired(s,"key")?)
+        source_channel=.Some(srequired(s,"channel")?)
+        source_thread=.Some(srequired(s,"thread")?)
+    }
+    let text=if op=="edit" {snullable(v,"text")? ?? ""} else if op=="post" {snullable(v,"text")? ?? ""} else {""}
+    let labels=if sfield(v,"labels") is .Some(_) {label_map(v,"labels")?} else {Vec.new<plasma.messages.LabelView>()}
+    let set_labels=if op=="labels" {label_map(v,"set")?} else {Vec.new<plasma.messages.LabelView>()}
+    let unset_labels=if op=="labels" {text_list(v,"unset",64u64)?} else {Vec.new<str>()}
+    let expect_labels=if op=="labels" {label_expect(v)?} else {Vec.new<plasma.messages.LabelExpect>()}
+    let links_result=parse_links(v,"links",op=="links")?
+    let client_id:Option<str>=if op=="post" {snullable(v,"id")?} else {Option<str>.None}
+    let revision:Option<i64>=if op=="edit" || op=="delete" {revision(v)?} else {Option<i64>.None}
+    let emoji:Option<str>=if op=="react" {.Some(srequired(v,"emoji")?)} else {Option<str>.None}
+    plasma.sync.ImportInput {
+        op:op,author:author,from_key:from_key,origin:origin,
+        source_key:source_key,source_channel:source_channel,source_thread:source_thread,
+        channel:snullable(v,"channel")?,re:snullable(v,"re")?,text:text,labels:labels,
+        no_sync:sbool(v,"noSync",false)?,attachments:attachment_ids(v)?,
+        links_present:links_result.0,links:links_result.1,
+        mentioned:parse_mentioned(v)?,client_id:client_id,after:snullable(v,"after")?,
+        message:snullable(v,"message")?,revision:revision,emoji:emoji,
+        remove:sbool(v,"remove",false)?,set_labels:set_labels,unset_labels:unset_labels,expect_labels:expect_labels,
+    }
+}
+
+priv fn parse_string_list(v:std.json.Value,key:str,required:bool) -> (bool,Option<Vec<str>>) fails {Error} {
+    match sfield(v,key) {
+        .None=>if required {fail Error.InvalidRequest} else {(false,.None)},
+        .Some(x)=>if x.is_null() {(true,.None)} else {
+            let items=sarray(x)?
+            if items.len()>10u64 {fail Error.InvalidRequest}
+            let out:Vec<str>=[]
+            for it in items {out.push((it.as_str() ?? fail Error.InvalidRequest).clone())}
+            (true,.Some(out))
+        },
+    }
+}
+
+priv fn parse_receipt(v:std.json.Value) -> plasma.sync.ReceiptInput fails {Error} {
+    let kind=srequired(v,"kind")?
+    match kind {
+        "message"=>validate(v,["kind","message","target","external","files"],[])?,
+        "files"=>validate(v,["kind","message","target","files"],[])?,
+        "failed"=>validate(v,["kind","message","target","error"],[])?,
+        "thread"=>validate(v,["kind","message","target","targetKind","cause"],[])?,
+        _=>fail Error.InvalidRequest,
+    }
+    let ext:Option<plasma.sync.ExternalMessage>=match sfield(v,"external") {
+        .None=>.None,
+        .Some(x)=>if x.is_null() {.None} else {
+            sobject(x)?
+            validate(x,["thread","message"],[])?
+            .Some(plasma.sync.ExternalMessage{thread:srequired(x,"thread")?,message:srequired(x,"message")?})
+        },
+    }
+    let files_result=parse_string_list(v,"files",kind=="files")?
+    plasma.sync.ReceiptInput {kind:kind,message:srequired(v,"message")?,target:srequired(v,"target")?,external:ext,
+        files_present:files_result.0,files:files_result.1,error:snullable(v,"error")?,
+        target_kind:snullable(v,"targetKind")?,cause:snullable(v,"cause")?}
+}
+
+priv fn parse_inbox_push(key:str,v:std.json.Value) -> plasma.sync.InboxPushInput fails {Error} {
+    validate(v,["events"],[])?
+    let ex=sfield(v,"events") ?? fail Error.InvalidRequest
+    let items=sarray(ex)?
+    if items.len()==0u64 || items.len()>50u64 {fail Error.InvalidRequest}
+    let events:Vec<plasma.sync.InboxPushEvent>=[]
+    for it in items {
+        sobject(it)?
+        validate(it,["id","event","raw"],[])?
+        let id=srequired(it,"id")?
+        if plasma.sync.model.units(id)>300u64 {fail Error.InvalidRequest}
+        let ev=sfield(it,"event") ?? fail Error.InvalidRequest
+        sobject(ev)?
+        let kind=srequired(ev,"kind")?
+        let known=false
+        for k in ["message","edited","deleted","reaction","lifecycle"] {if k==kind {known=true}}
+        if !known {fail Error.InvalidRequest}
+        let channel=srequired(ev,"channel")?
+        let thread=srequired(ev,"thread")?
+        let subthread=snullable(ev,"subthread")?
+        let raw_json=if sfield(it,"raw") is .Some(x) {std.json.encode(x)} else {"null".clone()}
+        events.push(plasma.sync.InboxPushEvent{id:id,channel:channel,thread:thread,subthread:subthread,event_json:std.json.encode(ev.clone()),raw_json:raw_json})
+    }
+    plasma.sync.InboxPushInput{key:key.clone(),events:events}
+}
+
+priv fn parse_watch(v:std.json.Value) -> u64 fails {Error} {
+    let .Some(wx)=sfield(v,"watch") else {fail Error.InvalidRequest}
+    let .Object{keys,values}=wx else {fail Error.InvalidRequest}
+    if keys.len()>64u64 {fail Error.InvalidRequest}
+    for i in 0u64..keys.len() {
+        let k=keys.get(i)
+        if k=="" || plasma.sync.model.units(k)>100u64 {fail Error.InvalidRequest}
+        let spec=values.get(i)
+        sobject(spec)?
+        validate(spec,["tail"],[])?
+        let tail=srequired(spec,"tail")?
+        if plasma.sync.model.units(tail)>1000u64 {fail Error.InvalidRequest}
+    }
+    keys.len()
+}
+priv fn parse_sync_entries(v:std.json.Value) -> Vec<plasma.sync.EntryInput> fails {Error} {
+    let out:Vec<plasma.sync.EntryInput>=[]
+    match sfield(v,"sync") {
+        .None=>{},
+        .Some(sx)=>{
+            if sx.is_null() {fail Error.InvalidRequest}
+            let items=sarray(sx)?
+            if items.len()>32u64 {fail Error.InvalidRequest}
+            for it in items {
+                sobject(it)?
+                validate(it,["key","platform"],[])?
+                out.push(plasma.sync.EntryInput{key:srequired(it,"key")?,platform:srequired(it,"platform")?})
+            }
+        },
+    }
+    out
+}
+
+priv fn pjson(s:str) -> std.json.Value fails {Error} {
+    (try std.json.Value.parse(s)).ok() ?? fail Error.Internal
+}
+
+priv fn write_sync_entry(mut w:std.json.Writer,e:plasma.sync.EntryInput) {
+    w.begin_object();w.field_str("key",e.key);w.field_str("platform",e.platform);w.end_object()
+}
+priv fn write_watcher(mut w:std.json.Writer,r:plasma.sync.RegisterResult) fails {Error} {
+    w.begin_object()
+    w.field_str("owner",r.owner)
+    w.field("watch",pjson(r.watch_json)?)
+    w.key("sync");w.begin_array()
+    for e in r.entries {write_sync_entry(mut w,e)}
+    w.end_array()
+    w.field_str("hash",r.hash)
+    w.field_null("url")
+    w.end_object()
+}
+
+priv fn thread_json(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str) -> http.Response needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.messages.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    let data=plasma.messages.read_thread_page(p,rid,ws,id,.None,.None,100i64)?
+    let b=binding(p,ws,"message",id)?
+    let bb=binding(p,ws,"messageBefore",id)?
+    let w=std.json.Writer.new()
+    w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
+    for m in data.page.messages {message(mut w,m)?}
+    w.end_array();w.field("cursor",encode_cursor(c,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?);w.end_object()
+    reply(200u16,w.finish())
+}
+
+priv fn serve_index_after(got:Option<str>, low:i64, high:i64) -> Option<i64> fails {Error} {
+    let .Some(v)=got else {return .None}
+    let bs:[u8]=v
+    if bs.len==0u64 || bs.len>4u64 {fail Error.InvalidRequest}
+    let n=0i64
+    for b in bs {
+        if b.to_u32()<48u32 || b.to_u32()>57u32 {fail Error.InvalidRequest}
+        n=n*10i64+(b-48u8).to_i64()
+    }
+    if n<low || n>high {fail Error.InvalidRequest}
+    .Some(n)
+}
+
+priv fn sync_inner(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,plasma.auth.trust.Native,plasma.sync.Native} fails {plasma.sync.Error,Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    let w=std.json.Writer.new()
+    match req.route_id {
+        SYNC_IMPORT=>{
+            let v=body(req,["op","author","from","origin","source","channel","re","text","labels","noSync","attachments","links","mentioned","id","after","message","revision","emoji","remove","set","unset","if"],["blocks","schema"],262144u64,16u64)?
+            let input=parse_import(v)?
+            let result=plasma.sync.import_sync(p,rid,ws,input)?
+            w.begin_object();w.field("message",result.message);w.end_object()
+            reply(200u16,w.finish())
+        },
+        SYNC_RECEIPT=>{
+            let v=body(req,["kind","message","target","external","files","error","targetKind","cause"],[],131072u64)?
+            let input=parse_receipt(v)?
+            let result=plasma.sync.receipt_sync(p,rid,ws,input)?
+            w.begin_object();w.field_bool("ok",true)
+            if result.attached is .Some(a) {w.field_bool("attached",a)}
+            w.end_object();reply(200u16,w.finish())
+        },
+        SYNC_THREAD=>{
+            let _=query(req,[],[])?
+            let thread=path_arg(req,1u64,300u64)?
+            let result=plasma.sync.sync_thread_view(p,rid,ws,thread)?
+            w.begin_object()
+            w.field_str("thread",result.thread);w.field_str("root",result.root);w.field_str("channel",result.channel)
+            w.field("targets",result.targets)
+            w.key("external");w.begin_object()
+            let n=result.external_targets.len()
+            if result.external_threads.len()<n {fail Error.Internal}
+            for i in 0u64..n {w.field_str(result.external_targets[i].clone(),result.external_threads[i].clone())}
+            w.end_object();w.end_object();reply(200u16,w.finish())
+        },
+        SYNC_FIND=>{
+            let qs=query(req,["post","thread","message"],[])?
+            let result=plasma.sync.sync_find_view(p,rid,ws,q(qs,"post"),q(qs,"thread"),q(qs,"message"))?
+            w.begin_object();w.field("thread",result.thread);w.field("message",result.message);w.end_object()
+            reply(200u16,w.finish())
+        },
+        SYNC_COPIES=>{
+            let qs=query(req,["message"],[],["message"])?
+            let ids=q_values(qs,"message")
+            let rows=plasma.sync.sync_copies_view(p,rid,ws,ids)?
+            w.begin_object();w.key("copies");w.begin_object()
+            for row in rows {
+                w.key(row.message_id);w.begin_object()
+                for copy in row.copies {
+                    w.key(copy.target);w.begin_object()
+                    w.field_str("thread",copy.external_thread)
+                    w.field_str("message",copy.external_message)
+                    if copy.files_state=="stored" {
+                        let files:Vec<str>=try {std.json.decode<Vec<str>>(copy.files_json)?} catch {_=>fail Error.Internal}
+                        w.field("files",files)
+                    } else if copy.files_state=="refused" {w.field_null("files")}
+                    w.end_object()
+                }
+                w.end_object()
+            }
+            w.end_object();w.end_object();reply(200u16,w.finish())
+        },
+        SYNC_MESSAGE=>{
+            let _=query(req,[],[])?
+            let id=path_arg(req,1u64,128u64)?
+            let rows=plasma.sync.message_synced_view(p,rid,ws,id)?
+            w.begin_object();w.key("targets");w.begin_array()
+            for r in rows {
+                w.begin_object()
+                w.field_str("target",r.target);w.field_str("key",r.key)
+                w.field("thread",r.thread);w.field("message",r.message)
+                w.field_null("url");w.field("undelivered",r.undelivered)
+                w.end_object()
+            }
+            w.end_array();w.end_object();reply(200u16,w.finish())
+        },
+        SYNC_LINKED=>{
+            let qs=query(req,["url"],[])?
+            let url=q(qs,"url") ?? fail Error.InvalidRequest
+            let .Some(id)=plasma.sync.linked_board_message(p,rid,ws,url)? else {fail plasma.sync.Error.MessageNotFound}
+            thread_json(c,p,rid,ws,id)?
+        },
+        INBOX_PUSH=>{
+            let key=path_arg(req,1u64,64u64)?
+            let v=body(req,["events"],[],262144u64)?
+            let input=parse_inbox_push(key.clone(),v)?
+            let _=plasma.sync.inbox_push(p,rid,ws,input)?
+            reply(200u16,"{\"ok\":true}")
+        },
+        INBOX_NEXT=>{
+            let key=path_arg(req,1u64,64u64)?
+            let qs=query(req,["limit"],[])?
+            let limit=page_limit(qs,10i64)?
+            if limit>50i64 {fail Error.InvalidRequest}
+            let rows=plasma.sync.inbox_next(p,rid,ws,key,limit)?
+            w.begin_object();w.key("items");w.begin_array()
+            for r in rows {
+                w.begin_object()
+                w.field_str("id",r.id);w.field_str("key",r.key);w.field_str("thread",r.thread);w.field_str("lease",r.lease);w.field_i64("attempt",r.attempt)
+                w.field("event",pjson(r.event_json)?);w.field("raw",pjson(r.raw_json)?)
+                w.end_object()
+            }
+            w.end_array();w.end_object();reply(200u16,w.finish())
+        },
+        INBOX_ACK=>{
+            let key=path_arg(req,1u64,64u64)?
+            let id=path_arg(req,2u64,300u64)?
+            let v=body(req,["lease","error"],[],8192u64)?
+            let lease=srequired(v,"lease")?
+            if plasma.sync.model.units(lease)>64u64 {fail Error.InvalidRequest}
+            let err=optional(v,"error")?
+            if err is .Some(e) {if e=="" || plasma.sync.model.units(e)>500u64 {fail Error.InvalidRequest}}
+            let _=plasma.sync.inbox_ack(p,rid,ws,key,id,lease,err)?
+            reply(200u16,"{\"ok\":true}")
+        },
+        INBOX_LIST=>{
+            let key=path_arg(req,1u64,64u64)?
+            let qs=query(req,["channel","limit"],[])?
+            let limit=page_limit(qs,50i64)?
+            if limit>500i64 {fail Error.InvalidRequest}
+            let rows=plasma.sync.inbox_list(p,rid,ws,key.clone(),q(qs,"channel"),limit)?
+            w.begin_object();w.key("events");w.begin_array()
+            for r in rows {
+                w.begin_object()
+                w.field_str("id",r.id);w.field_str("channel",r.channel);w.field_str("createdAt",timestamp(r.created_ms)?)
+                w.field_str("sync",key)
+                w.field("event",pjson(r.event_json)?);w.field("raw",pjson(r.raw_json)?)
+                w.end_object()
+            }
+            w.end_array();w.end_object();reply(200u16,w.finish())
+        },
+        SOURCE_READ=>{
+            let key=path_arg(req,1u64,64u64)?
+            let qs=query(req,["target","limit","after"],[])?
+            let target=q(qs,"target") ?? fail Error.InvalidRequest
+            if target=="" || plasma.sync.model.units(target)>4000u64 {fail Error.InvalidRequest}
+            let limit=serve_index_after(q(qs,"limit"),1i64,200i64)? ?? 50i64
+            let after=q(qs,"after")
+            if after is .Some(a) {if a=="" || plasma.sync.model.units(a)>400u64 {fail Error.InvalidRequest}}
+            match plasma.sync.read_source_route(p,rid,ws,key,target,limit,after) {
+                .Some(resp)=>resp,
+                .None=>err(404u16,"not_synced_here"),
+            }
+        },
+        SOURCE_JOIN=>{
+            let key=path_arg(req,1u64,64u64)?
+            let v=body(req,["target"],[],16384u64)?
+            let target=srequired(v,"target")?
+            if plasma.sync.model.units(target)>4000u64 {fail Error.InvalidRequest}
+            match plasma.sync.join_source_route(p,rid,ws,key,target) {
+                .Some(resp)=>resp,
+                .None=>err(404u16,"not_synced_here"),
+            }
+        },
+        WEBHOOK=>err(404u16,"not_synced_here"),
+        SYNC_CREATE=>{
+            let cfg=plasma.sync.load_config(ws)
+            if cfg.slack is .None {return err(501u16,"no_managed_sync")}
+            let v=body(req,["channel","source","slack","connect"],[],131072u64)?
+            let o=plasma.sync.managed_create(p,ws,rid,v)?
+            plasma.sync.managed_outcome_response(o)
+        },
+        SYNC_LIST=>{
+            let cfg=plasma.sync.load_config(ws)
+            if cfg.slack is .None {return err(501u16,"no_managed_sync")}
+            let qs=query(req,["channel"],[])?
+            let o=plasma.sync.managed_list(p,ws,rid,q(qs,"channel"))?
+            plasma.sync.managed_outcome_response(o)
+        },
+        SYNC_REMOVE=>{
+            let cfg=plasma.sync.load_config(ws)
+            if cfg.slack is .None {return err(501u16,"no_managed_sync")}
+            let id=path_arg(req,1u64,128u64)?
+            if req.body_bytes().len()>0u64 {let _=body(req,[],[],8192u64)?}
+            let o=plasma.sync.managed_remove(p,ws,rid,id)?
+            plasma.sync.managed_outcome_response(o)
+        },
+        WATCHERS_LIST=>{
+            let _=query(req,[],[])?
+            let r=plasma.sync.watchers_view(p,rid,ws)?
+            w.begin_object();w.key("watchers");w.begin_array()
+            if r.hash!="" {write_watcher(mut w,r)?}
+            w.end_array();w.end_object();reply(200u16,w.finish())
+        },
+        WATCHERS_REGISTER=>{
+            let v=body(req,["watch","sync","url","path","branch"],[],131072u64)?
+            let watch_count=parse_watch(v)?
+            let entries=parse_sync_entries(v)?
+            if sfield(v,"url") is .Some(u) {if !u.is_null() {return err(501u16,"no_wake_by_url")}}
+            if sfield(v,"path") is .Some(px) {if !px.is_null() {return err(501u16,"no_wake_by_path")}}
+            if sfield(v,"branch") is .Some(b) {if !b.is_null() {fail Error.InvalidRequest}}
+            let r=plasma.sync.register_sync(p,rid,ws,watch_count,entries)?
+            write_watcher(mut w,r)?;reply(200u16,w.finish())
+        },
+        _=>err(404u16,"not_found"),
+    }
+}
+
+pub fn handle_sync(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,ws:str,rid:str) -> http.Response needs {sql.Db,plasma.auth.trust.Native,plasma.sync.Native} fails {Error,plasma.messages.Error,plasma.interactions.MentionError,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    try { sync_inner(c,req,p,ws,rid)? } catch {
+        plasma.sync.Error.InvalidRequest | plasma.sync.Error.BadOrigin | plasma.sync.Error.BadPerson | plasma.sync.Error.BadInbox | plasma.sync.Error.TooMany | plasma.sync.Error.EmojiInvalid=>err(400u16,"invalid_request"),
+        plasma.sync.Error.Forbidden | plasma.sync.Error.Narrowed | plasma.sync.Error.BadAuthor=>err(403u16,"forbidden"),
+        plasma.sync.Error.NotFound=>err(404u16,"not_found"),
+        plasma.sync.Error.MessageNotFound=>err(404u16,"message_not_found"),
+        plasma.sync.Error.ThreadNotFound=>err(404u16,"thread_not_found"),
+        plasma.sync.Error.NotSyncedHere=>err(404u16,"not_synced_here"),
+        plasma.sync.Error.NoItem=>err(404u16,"no_item"),
+        plasma.sync.Error.AlreadySynced=>err(409u16,"already_synced"),
+        plasma.sync.Error.NotSynced=>err(409u16,"not_synced"),
+        plasma.sync.Error.DuplicateId=>err(409u16,"duplicate_id"),
+        plasma.sync.Error.MessageDeleted=>err(409u16,"message_deleted"),
+        plasma.sync.Error.RevisionConflict=>err(409u16,"revision_conflict"),
+        plasma.sync.Error.LabelConflict=>err(409u16,"label_conflict"),
+        plasma.sync.Error.StaleLease=>err(409u16,"stale_lease"),
+        plasma.sync.Error.NewerMessage=>err(409u16,"newer_message"),
+        plasma.sync.Error.NotTarget=>err(400u16,"not_a_target"),
+        plasma.sync.Error.InvalidAfter=>err(400u16,"invalid_after"),
+        plasma.sync.Error.NoManagedSync=>err(501u16,"no_managed_sync"),
+        plasma.sync.Error.Unsupported=>err(501u16,"unsupported_feature"),
+        plasma.sync.Error.ChannelNotFound=>err(404u16,"channel_not_found"),
+        plasma.sync.Error.ChannelShared=>err(409u16,"channel_shared"),
+        plasma.sync.Error.SyncLimit=>err(409u16,"sync_limit"),
+        plasma.sync.Error.ProviderUnavailable=>err(502u16,"provider_unavailable"),
+        plasma.sync.Error.Corrupt=>err(500u16,"internal"),
+        _=>?,
+    }
+}

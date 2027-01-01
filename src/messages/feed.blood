@@ -111,7 +111,10 @@ priv fn in_channel(want:Option<str>,path:str) -> bool {
 priv fn feed_match(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,f:FeedFilter,m:MessageView) -> bool needs {sql.Db} fails {Error,sql.Error} {
     if !in_channel(f.channel,m.channel) {return false}
     if f.re is .Some(id) {if m.id!=id && m.root_id!=.Some(id.clone()) {return false}}
-    if f.from is .Some(key) {if key!="board" {return false}}
+    if f.from is .Some(key) {
+        if key=="board" {if m.from_key is .Some(_) {return false}}
+        else {if m.from_key!=.Some(key.clone()) {return false}}
+    }
     if f.by is .Some(who) {if !plasma.auth.accounts.names(if who=="me" {plasma.auth.accounts.acting(p)} else {who.clone()},m.actor_id,m.author.profile.handle) {return false}}
     if f.text is .Some(t) {if !std.text.contains(std.text.lower(m.text),std.text.lower(t)) {return false}}
     if f.mentions is .Some(who) {if !mentions_name(scope,who,p,m.text)? {return false}}

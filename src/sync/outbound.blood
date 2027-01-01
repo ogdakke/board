@@ -1,0 +1,508 @@
+namespace plasma.sync
+
+// Outbound board -> provider delivery. Runs after the board write commits;
+// failures are recorded on the message target and retried a bounded number of
+// times before `sync_failed`. Edits/deletes/reactions are best effort.
+
+pub struct OutboundMessage {
+    pub id:str,
+    pub text:str,
+    pub channel_path:str,
+    pub thread_id:str,
+    pub root_id:Option<str>,
+    pub reply_to_id:Option<str>,
+    pub deleted:bool,
+    pub no_sync:bool,
+    pub root_blocked:bool,
+    pub from_key:Option<str>,
+    pub origin_thread:Option<str>,
+    pub origin_subthread:Option<str>,
+    pub author_name:str,
+    pub author_handle:str,
+    pub author_avatar:Option<str>,
+    pub is_external:bool,
+}
+
+priv fn load_outbound(ws:str,id:str) -> Option<OutboundMessage> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<OutboundMessage> {
+        let .Some(m)=plasma.db.sqlite.message(scope,id.clone())? else {return .None}
+        let .Some(ch)=plasma.db.sqlite.channel(scope,m.channel_id.clone())? else {return .None}
+        let .Some(actor)=plasma.db.sqlite.auth_actor(scope,m.actor_id.clone())? else {return .None}
+        let meta=plasma.db.sqlite.sync_message_meta(scope,id.clone())?
+        let ext=plasma.db.sqlite.sync_external_actor_row(scope,m.actor_id.clone())?
+        let no_sync=(if meta is .Some(row) {row.no_sync} else {false}) || plasma.db.sqlite.unsynced(scope,id.clone())?
+        let from_key:Option<str>=if meta is .Some(row) {row.from_key.clone()} else {.None}
+        let origin_thread:Option<str>=.None
+        let origin_subthread:Option<str>=.None
+        if meta is .Some(row) {
+            if row.origin_json is .Some(raw) {
+                let origin:Option<plasma.messages.OriginView>=try {.Some(std.json.decode<plasma.messages.OriginView>(raw)?)} catch {_=>.None}
+                if origin is .Some(o) {
+                    origin_thread=.Some(o.thread.clone())
+                    origin_subthread=o.subthread.clone()
+                }
+            }
+        }
+        let root_blocked=false
+        if m.root_id is .Some(rid) {
+            if plasma.db.sqlite.message(scope,rid.clone())? is .Some(root) {
+                let rm=plasma.db.sqlite.sync_message_meta(scope,rid.clone())?
+                let rno=if rm is .Some(row) {row.no_sync} else {false}
+                root_blocked=root.deleted || rno || plasma.db.sqlite.unsynced(scope,rid)?
+            }
+        }
+        let author_name=if ext is .Some(e) {e.name.clone()} else {actor.display_name.clone()}
+        let author_handle=if ext is .Some(e) {e.handle.clone()} else {actor.handle.clone()}
+        let author_avatar=if ext is .Some(e) {e.avatar.clone()} else {actor.avatar.clone()}
+        .Some(OutboundMessage{id:m.message_id.clone(),text:if m.deleted {""} else {m.text.clone()},channel_path:ch.path.clone(),thread_id:m.thread_id.clone(),
+            root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),deleted:m.deleted,no_sync:no_sync,root_blocked:root_blocked,
+            from_key:from_key,origin_thread:origin_thread,origin_subthread:origin_subthread,author_name:author_name,author_handle:author_handle,
+            author_avatar:author_avatar,is_external:ext.is_some()})
+    })?
+}
+
+priv fn key_of_target(target:str)->str {
+    let at=(try std.text.find(target,":")).ok() ?? return "".clone()
+    let bs:[u8]=target
+    (try std.text.from_utf8_slice(bs[..at])).ok()??"".clone()
+}
+
+priv fn strip_key(target:str,key:str)->str {
+    if (try std.text.strip_prefix(target,"${key}:")).ok() is .Some(rest) {rest.clone()} else {target.clone()}
+}
+
+priv fn parse_slack_ext(key:str, external:str)->Option<(str,str)> {
+    let rest=strip_key(external.clone(),key.clone())
+    let at=(try std.text.find(rest,":")).ok() ?? return .None
+    let bs:[u8]=rest
+    let ch=(try std.text.from_utf8_slice(bs[..at])).ok()??return .None
+    let ts=(try std.text.from_utf8_slice(bs[at+1u64..])).ok()??return .None
+    if ch=="" || ts=="" {return .None}
+    .Some((ch,ts))
+}
+
+priv fn parse_github_ext(key:str, external:str)->Option<(str,str)> {
+    let rest=strip_key(external.clone(),key.clone())
+    let p1=(try std.text.find(rest,":")).ok() ?? return .None
+    let bs:[u8]=rest
+    let repo=(try std.text.from_utf8_slice(bs[..p1])).ok()??return .None
+    let tail=(try std.text.from_utf8_slice(bs[p1+1u64..])).ok()??return .None
+    let parts=std.text.split(tail.clone(),":")
+    let number=if parts.len()>=2u64 && parts[0u64]=="issue" {parts[1u64].clone()} else if parts.len()>=1u64 {parts[0u64].clone()} else {return .None}
+    if repo=="" || number=="" {return .None}
+    .Some((repo,number))
+}
+
+priv fn parse_linear_ext(key:str, external:str)->Option<(str,str)> {
+    let rest=strip_key(external.clone(),key.clone())
+    let p1=(try std.text.find(rest,":")).ok() ?? return .None
+    let bs:[u8]=rest
+    let team=(try std.text.from_utf8_slice(bs[..p1])).ok()??return .None
+    let tail=(try std.text.from_utf8_slice(bs[p1+1u64..])).ok()??return .None
+    let p2=(try std.text.find(tail.clone(),":")).ok()
+    let tbs:[u8]=tail
+    let issue=if p2 is .Some(at) {(try std.text.from_utf8_slice(tbs[..at])).ok()??tail.clone()} else {tail.clone()}
+    if team=="" || issue=="" {return .None}
+    .Some((team,issue))
+}
+
+priv fn slack_render(key:str,msg:OutboundMessage)->(str,Option<str>,Option<str>) {
+    let body=board_to_slack(key,msg.text.clone())
+    let name=clip(msg.author_name.clone(),80u64)
+    if msg.is_external {
+        ("*${name}*: ${body}".clone(),.None,.None)
+    } else {
+        let user:Option<str>=if name=="" {.None} else {.Some(name.clone())}
+        let icon:Option<str>=match msg.author_avatar {.Some(a)=>if valid_https_url(a.clone()) {.Some(a.clone())} else {.None},.None=>.None}
+        (body,user,icon)
+    }
+}
+
+priv fn slack_lost_access(error:str)->bool {
+    error=="not_in_channel" || error=="channel_not_found" || error=="is_archived" || error=="not_authed" || error=="account_inactive" || error=="restricted_action"
+}
+
+priv fn mark_failed(ws:str,it:Internal,rid:str,message_id:str,target:str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let _:bool=try {receipt_sync(it.principal.clone(),rid.clone(),ws,ReceiptInput{kind:"failed".clone(),message:message_id.clone(),target:target.clone(),external:.None,files_present:false,files:.None,error:.Some("sync_failed".clone()),target_kind:.None,cause:.None})?;true} catch {_=>false}
+}
+
+priv fn note_receipt(ws:str,it:Internal,rid:str,message_id:str,target:str,external_thread:str,external_message:str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let input=ReceiptInput{kind:"message".clone(),message:message_id.clone(),target:target.clone(),external:.Some(ExternalMessage{thread:external_thread.clone(),message:external_message.clone()}),files_present:false,files:.None,error:.None,target_kind:.None,cause:.None}
+    let _:bool=try {let _=receipt_sync(it.principal.clone(),rid.clone(),ws,input)?;true} catch {_=>false}
+}
+
+priv fn ensure_thread_target(ws:str,it:Internal,rid:str,root_id:str,target:str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let input=ReceiptInput{kind:"thread".clone(),message:root_id.clone(),target:target.clone(),external:.None,files_present:false,files:.None,error:.None,target_kind:.Some("channel".clone()),cause:.Some("config".clone())}
+    let _:bool=try {let _=receipt_sync(it.principal.clone(),rid.clone(),ws,input)?;true} catch {_=>false}
+}
+
+priv fn provider_key_config(cfg:WorkspaceConfig,key:str)->i32 {
+    if cfg.slack is .Some(s) {if s.key==key {return 1i32}}
+    if cfg.github is .Some(g) {if g.key==key {return 2i32}}
+    if cfg.linear is .Some(l) {if l.key==key {return 3i32}}
+    0i32
+}
+
+priv fn slack_channel_ids_for(ws:str,cfg:SlackConfig,path:str,audience:str)->Vec<str> needs {Native,sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    let out:Vec<str>=[]
+    if cfg.outbound {
+        for pair in cfg.channels.clone() {
+            if pair.board!=path {continue}
+            let id:Option<str>=if valid_slack_channel_id(pair.external.clone()) {.Some(pair.external.clone())} else {
+                let resolved:Option<SlackChannelInfo>=try {.Some(slack_resolve_channel(cfg.clone(),pair.external.clone(),true)?)} catch {_=>.None}
+                match resolved {.Some(info)=>.Some(info.id.clone()),.None=>.None}
+            }
+            if id is .Some(ch) {
+                let seen=false
+                for old in out {if old==ch {seen=true;break}}
+                if !seen {out.push(ch)}
+            }
+        }
+    }
+    for rec in managed_active_for_board(ws,path.clone())? {
+        if rec.slack is .Some(s) {
+            let seen=false
+            for old in out {if old==s.channel {seen=true;break}}
+            if !seen {out.push(s.channel.clone())}
+        }
+    }
+    out
+}
+
+pub fn outbound_created(ws:str,audience:str,rid:str,message_id:str)->bool needs {sql.Db,plasma.auth.trust.Native,Native} {
+    let result:bool=try {outbound_created_inner(ws,audience,rid,message_id)?} catch {_=>false}
+    result
+}
+pub fn outbound_edited(ws:str,audience:str,rid:str,message_id:str)->bool needs {sql.Db,plasma.auth.trust.Native,Native} {
+    let result:bool=try {outbound_edited_inner(ws,audience,rid,message_id)?} catch {_=>false}
+    result
+}
+pub fn outbound_deleted(ws:str,audience:str,rid:str,message_id:str)->bool needs {sql.Db,plasma.auth.trust.Native,Native} {
+    let result:bool=try {outbound_deleted_inner(ws,audience,rid,message_id)?} catch {_=>false}
+    result
+}
+pub fn outbound_reaction(ws:str,audience:str,rid:str,message_id:str,emoji:str,added:bool)->bool needs {sql.Db,plasma.auth.trust.Native,Native} {
+    let result:bool=try {outbound_reaction_inner(ws,audience,rid,message_id,emoji,added)?} catch {_=>false}
+    result
+}
+
+pub fn outbound_created_inner(ws:str,audience:str,rid:str,message_id:str)->bool needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let msg=load_outbound(ws,message_id.clone())? ?? return false
+    if msg.deleted || msg.no_sync || msg.root_blocked {return false}
+    let it=internal_principal(ws,audience.clone(),rid.clone()) ?? return false
+    let cfg=load_config(ws)
+    let _=ensure_provider_entries(ws,it.clone(),provider_entries(cfg.clone()))?
+    if msg.root_id is .None {
+        // New root: Slack mirrors and Linear team channels can open threads. GitHub never opens issues/PRs.
+        if cfg.slack is .Some(scfg) {
+            let channels=slack_channel_ids_for(ws,scfg.clone(),msg.channel_path.clone(),audience.clone())?
+            for channel in channels {
+                let target="${scfg.key}:${channel}"
+                ensure_thread_target(ws,it.clone(),rid.clone(),msg.id.clone(),target.clone())?
+                let (text,user,icon)=slack_render(scfg.key.clone(),msg.clone())
+                let delivered=slack_post_retry(scfg.clone(),channel.clone(),text,.None,user,icon)
+                if delivered.ok {
+                    let ext="${scfg.key}:${channel}:${delivered.message}"
+                    note_receipt(ws,it.clone(),rid.clone(),msg.id.clone(),target.clone(),ext,delivered.message.clone())?
+                } else {
+                    mark_failed(ws,it.clone(),rid.clone(),msg.id.clone(),target.clone())?
+                    if slack_lost_access(delivered.error.clone()) {
+                        let _=managed_pause_channel(ws,it.clone(),channel.clone(),"the Slack app can no longer reach the channel".clone())?
+                    }
+                }
+            }
+        }
+        if cfg.linear is .Some(lcfg) {
+            if lcfg.outbound {
+                for pair in lcfg.teams.clone() {
+                    if pair.board!=msg.channel_path {continue}
+                    let team=std.text.upper(pair.external.clone())
+                    if team=="" {continue}
+                    let target="${lcfg.key}:${team}"
+                    ensure_thread_target(ws,it.clone(),rid.clone(),msg.id.clone(),target.clone())?
+                    let title=linear_title(msg.text.clone())
+                    let desc=msg.text.clone()
+                    let created:Option<(str,str)>=linear_create_issue(lcfg.clone(),team.clone(),title,desc)
+                    if created is .Some(issue) {
+                        let (issue_id,_ident)=issue
+                        let ext="${target}:${issue_id}"
+                        note_receipt(ws,it.clone(),rid.clone(),msg.id.clone(),target.clone(),ext,"issue".clone())?
+                    } else {
+                        mark_failed(ws,it.clone(),rid.clone(),msg.id.clone(),target)?
+                    }
+                }
+            }
+        }
+        return true
+    }
+    // Reply: deliver to every synced target except its origin platform.
+    let targets=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<plasma.db.sqlite.SyncTargetRow> {
+        plasma.db.sqlite.sync_targets_for_thread(scope,msg.thread_id.clone())?
+    })?
+    for target_row in targets {
+        let key=key_of_target(target_row.target.clone())
+        if key=="" {continue}
+        if msg.from_key is .Some(fk) {if fk==key {continue}}
+        let ext_opt:Option<str>=if target_row.external_thread is .Some(e) {.Some(e.clone())} else if target_row.target_kind=="thread" {.Some(target_row.target.clone())} else {.None}
+        let .Some(ext)=ext_opt else {continue}
+        if msg.origin_thread is .Some(ot) {if ot==ext || ot==target_row.target {continue}}
+        let kind=provider_key_config(cfg.clone(),key.clone())
+        if kind==1i32 {
+            let scfg=cfg.slack??continue
+            if !scfg.outbound {continue}
+            let .Some(parsed)=parse_slack_ext(key.clone(),ext.clone()) else {continue}
+            let (channel,thread_ts)=parsed
+            let (text,user,icon)=slack_render(key.clone(),msg.clone())
+            let delivered=slack_post_retry(scfg.clone(),channel.clone(),text,.Some(thread_ts),user,icon)
+            if delivered.ok {
+                note_receipt(ws,it.clone(),rid.clone(),msg.id.clone(),target_row.target.clone(),ext,delivered.message)?
+            } else {
+                mark_failed(ws,it.clone(),rid.clone(),msg.id.clone(),target_row.target.clone())?
+                if slack_lost_access(delivered.error.clone()) {
+                    let _=managed_pause_channel(ws,it.clone(),channel,"the Slack app can no longer reach the channel".clone())?
+                }
+            }
+        } else if kind==3i32 {
+            let lcfg=cfg.linear??continue
+            if !lcfg.outbound {continue}
+            let .Some(parsed)=parse_linear_ext(key.clone(),ext.clone()) else {continue}
+            let (_team,issue_id)=parsed
+            let parent_id=linear_parent_for_reply(ws,msg.reply_to_id.clone())?
+            let created:Option<str>=linear_create_comment(lcfg.clone(),issue_id.clone(),msg.text.clone(),parent_id)
+            if created is .Some(cid) {
+                note_receipt(ws,it.clone(),rid.clone(),msg.id.clone(),target_row.target.clone(),ext,cid)?
+            } else {
+                mark_failed(ws,it.clone(),rid.clone(),msg.id.clone(),target_row.target.clone())?
+            }
+        } else if kind==2i32 {
+            let gcfg=cfg.github??continue
+            let .Some(parsed)=parse_github_ext(key.clone(),ext.clone()) else {continue}
+            let (repo,number)=parsed
+            let route=github_find_repo(gcfg.clone(),repo.clone()) ?? continue
+            if !route.outbound || gcfg.token=="" {continue}
+            let body="{\"body\":${std.json.encode(msg.text.clone())}}"
+            let posted=github_post_retry(gcfg.clone(),"/repos/${repo}/issues/${number}/comments",body)
+            if posted.0 {
+                note_receipt(ws,it.clone(),rid.clone(),msg.id.clone(),target_row.target.clone(),ext,posted.1)?
+            } else {
+                mark_failed(ws,it.clone(),rid.clone(),msg.id.clone(),target_row.target.clone())?
+            }
+        }
+    }
+    true
+}
+
+priv fn linear_parent_for_reply(ws:str,reply_to:Option<str>)->Option<str> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    let .Some(parent_id)=reply_to else {return .None}
+    let .Some(sub)=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<str> {
+        let .Some(meta)=plasma.db.sqlite.sync_message_meta(scope,parent_id.clone())? else {return .None}
+        let .Some(raw)=meta.origin_json else {return .None}
+        let origin:Option<plasma.messages.OriginView>=try {.Some(std.json.decode<plasma.messages.OriginView>(raw)?)} catch {_=>.None}
+        match origin {.Some(o)=>o.subthread,.None=>.None}
+    })? else {return .None}
+    if (try std.text.find(sub.clone(),":c:")).ok() is .Some(at) {
+        let bs:[u8]=sub
+        let tail=(try std.text.from_utf8_slice(bs[at+3u64..])).ok()??""
+        if tail!="" {return .Some(tail.clone())}
+    }
+    .None
+}
+
+priv fn linear_title(text:str)->str {
+    for line in std.text.split(text.clone(),"\n") {
+        let t=std.text.trim(line.clone()).clone()
+        if t!="" {
+            let clean=t.replace("**","").replace("__","").replace("`","")
+            let clean=if std.text.starts_with(clean.clone(),"#") {let trimmed=std.text.trim_start(clean.clone());trimmed.clone()} else {clean}
+            let title=clip(clean,255u64)
+            if title!="" {return title}
+        }
+    }
+    "Untitled".clone()
+}
+
+pub fn provider_entries(cfg:WorkspaceConfig)->Vec<EntryInput> {
+    let out:Vec<EntryInput>=[]
+    if cfg.slack is .Some(s) {out.push(EntryInput{key:s.key.clone(),platform:"slack".clone()})}
+    if cfg.github is .Some(g) {out.push(EntryInput{key:g.key.clone(),platform:"github".clone()})}
+    if cfg.linear is .Some(l) {out.push(EntryInput{key:l.key.clone(),platform:"linear".clone()})}
+    out
+}
+
+priv fn github_api_url(cfg:GitHubConfig,path:str)->str {
+    let base=cfg.api_base
+    let bs:[u8]=base
+    let stem=if bs.len>0u64 && bs[bs.len-1u64]==47u8 {(try std.text.from_utf8_slice(bs[..bs.len-1u64])).ok()??base.clone()} else {base.clone()}
+    // Avoid duplicate slashes; path starts with /.
+    "${stem}${path}"
+}
+
+priv fn github_rest(cfg:GitHubConfig,method:str,path:str,body:str)->(bool,i32,str) needs {Native} {
+    let url=github_api_url(cfg.clone(),path)
+    let headers="Authorization: Bearer ${cfg.token}\r\nContent-Type: application/json\r\nAccept: application/vnd.github+json\r\nUser-Agent: plasma-sync\r\nX-GitHub-Api-Version: 2022-11-28\r\n"
+    let r=http_request(method,url,headers,body,30000u64)
+    if !r.ok {return (false,0i32,"transport_error".clone())}
+    let ok=r.status>=200i32 && r.status<300i32
+    (ok,r.status,r.body)
+}
+
+priv fn github_post_retry(cfg:GitHubConfig,path:str,body:str)->(bool,str) needs {Native} {
+    let attempt=0u64
+    while attempt<5u64 {
+        attempt+=1u64
+        let (ok,status,resp)=github_rest(cfg.clone(),"POST",path.clone(),body.clone())
+        if ok {
+            let id:Option<str>=try {
+                let v=std.json.Value.parse(resp.clone())?
+                let found=str_from(v.clone(),"id")
+                if found=="" {.None} else {.Some(found)}
+            } catch {_=>.None}
+            let idv=id??"".clone()
+            if idv!="" {return (true,idv)}
+            return (false,"missing_id".clone())
+        }
+        if status>=400i32 && status<500i32 && status!=429i32 {return (false,"http_${status}".clone())}
+        if attempt<5u64 {sleep_ms(attempt*80u64)}
+    }
+    (false,"sync_failed".clone())
+}
+
+pub fn outbound_edited_inner(ws:str,audience:str,rid:str,message_id:str)->bool needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let msg=load_outbound(ws,message_id.clone())? ?? return false
+    if msg.deleted || msg.no_sync {return false}
+    let it=internal_principal(ws,audience.clone(),rid.clone()) ?? return false
+    let cfg=load_config(ws)
+    let copies=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<plasma.db.sqlite.SyncCopyRow> {
+        plasma.db.sqlite.sync_copies_for_message(scope,message_id.clone())?
+    })?
+    for copy in copies {
+        if copy.owner_principal!=it.actor_id {continue}
+        let key=key_of_target(copy.target.clone())
+        if msg.from_key is .Some(fk) {if fk==key {continue}}
+        let kind=provider_key_config(cfg.clone(),key.clone())
+        if kind==1i32 {
+            let scfg=cfg.slack??continue
+            if !scfg.outbound {continue}
+            let .Some(parsed)=parse_slack_ext(key.clone(),copy.external_thread.clone()) else {continue}
+            let (channel,thread_ts)=parsed
+            let ts=if copy.external_message!="" {copy.external_message.clone()} else {thread_ts}
+            let body=board_to_slack(key.clone(),msg.text.clone())
+            let _=slack_chat_update(scfg,channel,ts,body)
+        } else if kind==3i32 {
+            let lcfg=cfg.linear??continue
+            if !lcfg.outbound {continue}
+            let .Some(parsed)=parse_linear_ext(key.clone(),copy.external_thread.clone()) else {continue}
+            let (_team,issue_id)=parsed
+            if copy.external_message=="issue" {
+                let _=linear_update_issue(lcfg,issue_id,msg.text.clone())
+            } else {
+                let _=linear_update_comment(lcfg,copy.external_message.clone(),msg.text.clone())
+            }
+        } else if kind==2i32 {
+            let gcfg=cfg.github??continue
+            if gcfg.token=="" {continue}
+            let .Some(parsed)=parse_github_ext(key.clone(),copy.external_thread.clone()) else {continue}
+            let (repo,number)=parsed
+            let route=github_find_repo(gcfg.clone(),repo.clone()) ?? continue
+            if !route.outbound {continue}
+            let id=copy.external_message.clone()
+            let body="{\"body\":${std.json.encode(msg.text.clone())}}"
+            let _=github_rest(gcfg,"PATCH","/repos/${repo}/issues/comments/${id}",body)
+        }
+    }
+    true
+}
+
+pub fn outbound_deleted_inner(ws:str,audience:str,rid:str,message_id:str)->bool needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let msg=load_outbound(ws,message_id.clone())? ?? return false
+    let it=internal_principal(ws,audience.clone(),rid.clone()) ?? return false
+    let cfg=load_config(ws)
+    let copies=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<plasma.db.sqlite.SyncCopyRow> {
+        plasma.db.sqlite.sync_copies_for_message(scope,message_id.clone())?
+    })?
+    for copy in copies {
+        if copy.owner_principal!=it.actor_id {continue}
+        let key=key_of_target(copy.target.clone())
+        if msg.from_key is .Some(fk) {if fk==key {continue}}
+        let kind=provider_key_config(cfg.clone(),key.clone())
+        if kind==1i32 {
+            let scfg=cfg.slack??continue
+            if !scfg.outbound {continue}
+            let .Some(parsed)=parse_slack_ext(key.clone(),copy.external_thread.clone()) else {continue}
+            let (channel,thread_ts)=parsed
+            let ts=if copy.external_message!="" {copy.external_message.clone()} else {thread_ts}
+            let _=slack_chat_delete(scfg,channel,ts)
+        } else if kind==3i32 {
+            let lcfg=cfg.linear??continue
+            if !lcfg.outbound {continue}
+            if copy.external_message=="issue" {continue}
+            let _=linear_delete_comment(lcfg,copy.external_message.clone())
+        } else if kind==2i32 {
+            let gcfg=cfg.github??continue
+            if gcfg.token=="" {continue}
+            let .Some(parsed)=parse_github_ext(key.clone(),copy.external_thread.clone()) else {continue}
+            let (repo,_number)=parsed
+            let route=github_find_repo(gcfg.clone(),repo.clone()) ?? continue
+            if !route.outbound {continue}
+            let id=copy.external_message.clone()
+            if id=="" {continue}
+            let _=github_rest(gcfg,"DELETE","/repos/${repo}/issues/comments/${id}","".clone())
+        }
+    }
+    true
+}
+
+pub fn outbound_reaction_inner(ws:str,audience:str,rid:str,message_id:str,emoji:str,added:bool)->bool needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let msg=load_outbound(ws,message_id.clone())? ?? return false
+    let it=internal_principal(ws,audience.clone(),rid.clone()) ?? return false
+    let cfg=load_config(ws)
+    let copies=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<plasma.db.sqlite.SyncCopyRow> {
+        plasma.db.sqlite.sync_copies_for_message(scope,message_id.clone())?
+    })?
+    for copy in copies {
+        if copy.owner_principal!=it.actor_id {continue}
+        let key=key_of_target(copy.target.clone())
+        if msg.from_key is .Some(fk) {if fk==key {continue}}
+        let kind=provider_key_config(cfg.clone(),key.clone())
+        if kind==1i32 {
+            let scfg=cfg.slack??continue
+            if !scfg.outbound {continue}
+            let .Some(parsed)=parse_slack_ext(key.clone(),copy.external_thread.clone()) else {continue}
+            let (channel,thread_ts)=parsed
+            let ts=if copy.external_message!="" {copy.external_message.clone()} else {thread_ts}
+            let _=slack_react(scfg,channel,ts,emoji.clone(),added)
+        } else if kind==3i32 {
+            let lcfg=cfg.linear??continue
+            if !lcfg.outbound {continue}
+            if added && copy.external_message!="issue" {
+                let _=linear_react(lcfg,copy.external_message.clone(),emoji.clone())
+            }
+        }
+    }
+    true
+}
+
+pub fn outbound_typing(ws:str,audience:str,rid:str,message_id:str,status:Option<str>)->bool needs {sql.Db,plasma.auth.trust.Native,Native} {
+    let result:bool=try {outbound_typing_inner(ws,audience,rid,message_id,status)?} catch {_=>false}
+    result
+}
+
+priv fn outbound_typing_inner(ws:str,audience:str,rid:str,message_id:str,status:Option<str>)->bool needs {Native,sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,plasma.workspaces.Error} {
+    let msg=load_outbound(ws,message_id.clone())? ?? return false
+    let cfg=load_config(ws)
+    let targets=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<plasma.db.sqlite.SyncTargetRow> {
+        plasma.db.sqlite.sync_targets_for_thread(scope,msg.thread_id.clone())?
+    })?
+    for target_row in targets {
+        let key=key_of_target(target_row.target.clone())
+        let kind=provider_key_config(cfg.clone(),key.clone())
+        if kind!=1i32 {continue}
+        let scfg=cfg.slack??continue
+        let ext_opt:Option<str>=if target_row.external_thread is .Some(e) {.Some(e.clone())} else if target_row.target_kind=="thread" {.Some(target_row.target.clone())} else {.None}
+        let .Some(ext)=ext_opt else {continue}
+        let .Some(parsed)=parse_slack_ext(key.clone(),ext) else {continue}
+        let (channel,thread_ts)=parsed
+        let _=slack_typing_status(scfg,channel,thread_ts,status??"".clone())
+    }
+    true
+}
