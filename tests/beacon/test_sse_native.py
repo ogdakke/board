@@ -133,6 +133,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 "BOARD_AUTH_SESSION_KEY": secrets.token_urlsafe(32),
                 "BOARD_AUTH_CURSOR_KEY": secrets.token_urlsafe(32),
                 "BOARD_MIGRATIONS": "auto", "BOARD_REQUEST_TIMEOUT_SECONDS": "30",
+                "BOARD_STREAM_IDLE_SECONDS": "5",
                 "BLOOD_WORKERS": "8", **db_env,
             }
             bench.operator(binary, "migrate", root, env, 60)
@@ -246,6 +247,9 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 assert json.loads(fe["data"])["subject"]["id"] == live["id"]
 
                 # Invalid cursor -> reset cursor_invalid with a fresh id, then close.
+                # It must not retire the healthy stream that is already open.
+                member_stream.close()
+                time.sleep(0.3)
                 bad = Stream(port, base + "/events/stream", owner_cookie,
                              {"Last-Event-ID": "not-a-cursor"})
                 assert bad.status == 200
@@ -254,6 +258,10 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 assert bad.frame(timeout=3) is None
                 bad.close()
                 fresh_id = reset["id"]
+                bad_live_msg = owner.json_call(base + "/messages", "POST",
+                                               {"re": root_msg["id"], "text": "after bad cursor", "id": "after-bad"})["message"]
+                kept = resumed.frame_with(lambda f: f["event"] == "envelope", timeout=6)
+                assert json.loads(kept["data"])["subject"]["id"] == bad_live_msg["id"], "invalid resume retired a healthy stream"
 
                 # Burst: 25 events cross event_limit=8 pages and arrive in order.
                 burst = Stream(port, base + "/events/stream", owner_cookie, {"Last-Event-ID": fresh_id})
@@ -283,7 +291,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 gap.close()
 
                 # Bounded connections: two total, and one user may hold two
-                # (a navigation opens before the old connection cleans up).
+                # independent tabs (a reconnect opens before the old connection cleans up).
                 owner_stream.close(); member_stream.close(); resumed.close(); burst.close()
                 time.sleep(0.4)
                 s1 = Stream(port, base + "/events/stream", owner_cookie)
@@ -294,11 +302,30 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                              {"Accept": "text/event-stream", "Cookie": owner_cookie}, 429, "per-user cap")
                 reject_check(port, base + "/events/stream",
                              {"Accept": "text/event-stream", "Cookie": member_cookie}, 429, "total cap")
-                # Reconnect with Last-Event-ID retires one same-user stream
-                # instead of being refused by the cap.
-                s3 = Stream(port, base + "/events/stream", owner_cookie, {"Last-Event-ID": "not-a-cursor"})
-                assert s3.status == 200
-                s3.close(); s2.close(); s1.close()
+                # An invalid resume on a full server must not displace a live tab.
+                reject_check(port, base + "/events/stream",
+                             {"Accept": "text/event-stream", "Cookie": owner_cookie,
+                              "Last-Event-ID": "not-a-cursor"}, 429, "invalid resume must not retire a live tab")
+                tab1_msg = owner.json_call(base + "/messages", "POST",
+                                           {"re": root_msg["id"], "text": "cap tab one", "id": "cap-live-1"})["message"]
+                t1 = s1.frame_with(lambda f: f["event"] == "envelope")
+                t2 = s2.frame_with(lambda f: f["event"] == "envelope")
+                assert json.loads(t1["data"])["subject"]["id"] == tab1_msg["id"]
+                assert json.loads(t2["data"])["subject"]["id"] == tab1_msg["id"]
+                assert t1["id"] and t2["id"] and t1["id"] != t2["id"]
+                # Reconnecting one tab by its exact sealed cursor retires only that
+                # tab's old stream; the peer tab and its independent read stay live.
+                s1_re = Stream(port, base + "/events/stream", owner_cookie,
+                               {"Last-Event-ID": t1["id"]})
+                assert s1_re.status == 200
+                assert s1.frame(timeout=4) is None, "matching reconnect did not retire its own old stream"
+                tab2_msg = owner.json_call(base + "/messages", "POST",
+                                           {"re": root_msg["id"], "text": "cap tab two", "id": "cap-live-2"})["message"]
+                t2b = s2.frame_with(lambda f: f["event"] == "envelope", timeout=6)
+                tre = s1_re.frame_with(lambda f: f["event"] == "envelope", timeout=6)
+                assert json.loads(t2b["data"])["subject"]["id"] == tab2_msg["id"]
+                assert json.loads(tre["data"])["subject"]["id"] == tab2_msg["id"]
+                s1_re.close(); s2.close(); s1.close()
                 # Cleanup on disconnect: fresh connection is admitted again.
                 t0=time.monotonic(); s4=None
                 while time.monotonic()-t0<8:

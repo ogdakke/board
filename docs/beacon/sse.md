@@ -25,9 +25,10 @@ Wire contract (unchanged from the H5/H6 agreement):
 Implementation: `src/events/stream/stream.blood` plus route wiring in
 `src/api/plasma/routes.blood`, `src/api/admin/admin.blood` (session handle and
 revalidation), `src/runtime/server.blood` (one pump task, registry and pull
-layer, clean shutdown) and `src/runtime/http/lifecycle.blood` (5 s cap on the
-pull peer-EOF cleanup timer; operator `stream_idle_seconds` still bounds live
-streams). Caps derive from server connections: total half (max 128), per user
+layer, clean shutdown). `http.Config.write_ms` stays the operator's configured
+`stream_idle_seconds` for all responses (ordinary and attachment backpressure
+included); an abandoned pull/SSE slot therefore cleans up at that configured
+write timeout, while live streams stay open through their own heartbeats. Caps derive from server connections: total half (max 128), per user
 at least 2 when total >= 2, at most 16 and never above total. A reconnect with
 `Last-Event-ID` retires one older stream for the same actor/workspace.
 
