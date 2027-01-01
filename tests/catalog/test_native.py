@@ -3,10 +3,10 @@
 schema validation/errors/blocks, literal/filtered search and profile ancestry.
 Disposable loopback fixture on SQLite/local and optionally PostgreSQL/local.
 """
-import argparse, contextlib, json, os, pathlib, secrets, sqlite3, subprocess, sys, tempfile, time
+import argparse, base64, contextlib, hashlib, json, os, pathlib, secrets, shutil, socket, sqlite3, subprocess, sys, tempfile, time
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import quote, urlencode, urlparse
+from urllib.parse import quote, unquote, urlencode, urlparse
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/'perf'))
 import bench
 
@@ -26,22 +26,27 @@ def main():
     with tempfile.TemporaryDirectory(dir=a.scratch,prefix='catalog-provider-') as pdir, tempfile.TemporaryDirectory(dir=a.scratch,prefix='catalog-data-') as ddir:
         providers=Path(pdir)
         bench.create_fixture_provider(SimpleNamespace(fixture_repo=repo,fixture_venv=a.venv.resolve(),revision=a.revision),providers)
+        mcp=providers/'mcp'; mcp.mkdir()
+        shutil.copytree(a.venv.resolve(),mcp/'venv',symlinks=False,ignore=lambda path,names:['lib64'] if Path(path)==a.venv.resolve() and 'lib64' in names else [])
+        for name in ('helper.py','authorization.py'): shutil.copyfile(repo/'src/auth/mcp'/name,mcp/name)
         for postgres in ([False,True] if a.pg_native else [False]):
             with database(a.pg_native,postgres) as (db_env,pg):
                 root=Path(ddir)/('pg' if postgres else 'sqlite'); root.mkdir(); port=bench.free_port(); browser=bench.Browser(port)
                 env={'PATH':os.environ.get('PATH','/usr/bin:/bin'),'HOME':str(root),'LD_LIBRARY_PATH':os.environ.get('LD_LIBRARY_PATH',''),
                      'BOARD_DATA_DIR':str(root/'data'),'BOARD_BIND':'127.0.0.1','BOARD_PORT':str(port),'BOARD_PUBLIC_URL':browser.origin,
-                     'BOARD_AUTH_PROVIDER_ROOT':str(providers),'BOARD_MCP_ENABLED':'false',
+                     'BOARD_AUTH_PROVIDER_ROOT':str(providers),'BOARD_MCP_ENABLED':'true',
                      'BOARD_GOOGLE_CLIENT_ID':'perf-fixture.apps.googleusercontent.com','BOARD_GOOGLE_CLIENT_SECRET':secrets.token_urlsafe(32),
                      'BOARD_AUTH_SESSION_KEY':secrets.token_urlsafe(32),'BOARD_AUTH_CURSOR_KEY':secrets.token_urlsafe(32),
                      'BOARD_STORAGE_DRIVER':'local','BOARD_MODE':'single','BOARD_MIGRATIONS':'auto','BOARD_REQUEST_TIMEOUT_SECONDS':'30','BLOOD_WORKERS':'6',**db_env}
                 bench.operator(binary,'migrate',root,env,60); proof=bench.operator(binary,'bootstrap-owner',root,env,60).decode().strip()
                 with bench.process([binary,'serve'],root,env,port,60,grace=25) as (proc,*_):
                     base,_=browser.login(proof,60); ws=base.rsplit('/',1)[1]
-                    check_attachments(browser,port,base,vectors)
+                    check_attachments(browser,port,base,vectors,root,pg,ws)
                     check_schemas(browser,base)
                     check_search(browser,base,root,pg,ws)
                     check_profile_search(browser,base,root,pg,ws)
+                    check_legacy_mentions(browser,base,root,pg,ws)
+                    check_legacy_transfer(browser,port,base,root,pg,ws,env)
                 assert proc.returncode==0,'server did not stop cleanly'
                 print(('PostgreSQL18.7' if postgres else 'SQLite')+' actual listener Catalog parity PASS',flush=True)
     print(json.dumps({'productSha':a.revision,'vectors':{k:len(v) for k,v in vectors.items()},'sqlite':'pass','postgres':'pass' if a.pg_native else 'not-run'}))
@@ -86,7 +91,7 @@ def upload_headers(browser,channel='integration',name='file.bin',ctype='applicat
     return {**browser.headers(False),'Origin':browser.origin,'X-Board-CSRF':browser.csrf or '',
             'Content-Type':ctype,'X-Board-Channel':quote(channel,safe=''),'X-Board-Filename':quote(name,safe='')}
 
-def check_attachments(browser,port,base,vectors):
+def check_attachments(browser,port,base,vectors,root,pg,ws):
     browser.json_call(base+'/channels','POST',{'path':'integration'})
     route=base+'/attachments'
     for case in vectors['names']:
@@ -116,6 +121,19 @@ def check_attachments(browser,port,base,vectors):
     st,body,_=raw(port,route,'POST',b'<svg/>',upload_headers(browser,'integration','x.svg','image/svg+xml'))
     svg=json.loads(body)['attachment']; st,data,heads=raw(port,route+'/'+svg['id'],headers=browser.headers(False))
     assert heads['content-type']=='image/svg+xml' and heads['content-disposition'].startswith('attachment; filename*=UTF-8\'\''),heads
+    rfc_name="report (final)'s*data.txt"
+    st,body,_=raw(port,route,'POST',b'rfc',upload_headers(browser,'integration',rfc_name,'application/octet-stream'))
+    assert st==201,body; rfc=json.loads(body)['attachment']; assert rfc['name']==rfc_name,rfc
+    st,data,heads=raw(port,route+'/'+rfc['id'],headers=browser.headers(False))
+    assert data==b'rfc' and heads['content-disposition']=="attachment; filename*=UTF-8''report%20%28final%29%27s%2Adata.txt",heads
+    encoded=heads['content-disposition'].split("filename*=UTF-8''",1)[1]
+    assert unquote(encoded)==rfc_name,(encoded,unquote(encoded))
+    # Legacy stored dotfile metadata still reads, but download name falls back.
+    st,body,_=raw(port,route,'POST',b'legacy',upload_headers(browser,'integration','legacy.bin','application/octet-stream'))
+    legacy=json.loads(body)['attachment']
+    sql_query(root,pg,'UPDATE attachments SET name=? WHERE workspace_id=? AND attachment_id=?',('.legacy-hidden',ws,legacy['id']))
+    st,data,heads=raw(port,route+'/'+legacy['id'],headers=browser.headers(False))
+    assert data==b'legacy' and heads['content-disposition']=="attachment; filename*=UTF-8''download",heads
     # Empty upload is refused at request validation like writeUpload.
     st,body,_=raw(port,route,'POST',b'',upload_headers(browser,'integration','empty.bin','application/octet-stream'))
     assert st==400 and json.loads(body)['error']['code']=='invalid_request',(st,body)
@@ -266,3 +284,79 @@ def check_profile_search(browser,base,root,pg,ws):
     assert mids(mentions=handle+'/catalog/child')==set()
 
 if __name__=='__main__': main()
+
+def check_legacy_mentions(browser,base,root,pg,ws):
+    session=browser.json_call('/api/session'); owner=session['actor']['id']
+    owner_handle=sql_query(root,pg,'SELECT handle FROM actors WHERE actor_id=?',(owner,))[0][0]
+    legacy_id=owner+'+MixedCaseLegacy'; legacy_handle='LegacyCaseHandle'
+    hidden_id='HiddenMixedCaseID'; hidden_handle='hiddenhandle'
+    sql_query(root,pg,'INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)',(legacy_id,'agent',None,legacy_handle,'Legacy','',True))
+    sql_query(root,pg,'INSERT INTO workspace_profiles(workspace_id,actor_id,principal_id) VALUES(?,?,?)',(ws,legacy_id,owner))
+    sql_query(root,pg,'INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)',(hidden_id,'agent',None,hidden_handle,'Hidden','',True))
+    def post(body): return browser.json_call(base+'/messages','POST',body)['message']
+    m_me=post({'channel':'search','text':'LegacyMe @['+owner+']','id':'cat-legacy-me'})
+    m_legacy=post({'channel':'search','text':'LegacyOther @['+legacy_id+'] @['+legacy_id+'/SubCase] @[MixedTyped]','id':'cat-legacy-other'})
+    m_hidden=post({'channel':'search','text':'LegacyHidden @['+hidden_id+']','id':'cat-legacy-hidden'})
+    def set_legacy(mid,exact_terms,typed_terms=()):
+        sql_query(root,pg,'DELETE FROM search_mentions WHERE workspace_id=? AND message_id=?',(ws,mid))
+        for term in exact_terms:
+            sql_query(root,pg,'INSERT INTO search_mentions(workspace_id,message_id,term,exact) VALUES(?,?,?,?)',(ws,mid,term,True))
+        for term in typed_terms:
+            sql_query(root,pg,'INSERT INTO search_mentions(workspace_id,message_id,term,exact) VALUES(?,?,?,?)',(ws,mid,term,False))
+    # Schema-10 prior projection stored exact @[id] verbatim (mixed-case IDs).
+    set_legacy(m_me['id'],[owner])
+    set_legacy(m_legacy['id'],[legacy_id,legacy_id+'/SubCase','MixedTyped'],['mixedtyped'])
+    set_legacy(m_hidden['id'],[hidden_id])
+    def ids(text,**q):
+        return {t['message']['id'] for t in browser.json_call(base+'/threads?'+urlencode({'channel':'search','text':text,**q},doseq=True))['threads']}
+    assert ids('LegacyMe',mentions='me')=={m_me['id']},ids('LegacyMe',mentions='me')
+    assert ids('LegacyMe',mentions=owner_handle)=={m_me['id']},ids('LegacyMe',mentions=owner_handle)
+    assert ids('LegacyOther',mentions=legacy_handle)=={m_legacy['id']},ids('LegacyOther',mentions=legacy_handle)
+    assert ids('LegacyOther',mentions=legacy_handle+'/')=={m_legacy['id']},ids('LegacyOther',mentions=legacy_handle+'/')
+    assert ids('LegacyOther',mentions=legacy_id)=={m_legacy['id']}
+    assert ids('LegacyOther',mentions='mixedtyped')=={m_legacy['id']}
+    # Hidden actor handle must not resolve to its ID alias; exact typed ID still
+    # matches text the caller could already read.
+    assert ids('LegacyHidden',mentions=hidden_handle)==set(),ids('LegacyHidden',mentions=hidden_handle)
+    assert ids('LegacyHidden',mentions=hidden_handle+'/')==set()
+    assert ids('LegacyHidden',mentions=hidden_id)=={m_hidden['id']}
+
+def check_legacy_transfer(browser,port,base,root,pg,ws,env):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1',0)); rport=sock.getsockname()[1]
+    redirect=f'http://127.0.0.1:{rport}/callback'
+    scopes=['board:read','message:write','attachment:write']
+    client=bench.dcr_register(browser,'Catalog legacy transfer',redirect,scopes)
+    _,verifier,code=bench.dcr_enroll(browser,client,redirect,scopes)
+    form=urlencode({'grant_type':'authorization_code','client_id':client,'redirect_uri':redirect,'code':code,'code_verifier':verifier,'resource':browser.origin+'/mcp'}).encode()
+    st,body,_=raw(port,'/oauth/token','POST',form,{'Content-Type':'application/x-www-form-urlencoded'},timeout=30)
+    assert st==200,(st,body[:300]); token=json.loads(body)['access_token']
+    digest=hashlib.sha256(b'board-mcp:access\0'+token.encode()).hexdigest()
+    cred=sql_query(root,pg,'SELECT credential_id FROM credentials WHERE digest_or_issuer_ref=?',(digest,))[0][0]
+    master=env['BOARD_AUTH_CURSOR_KEY']; now=int(time.time()*1000)
+    def seal(ticket):
+        key=hashlib.sha256(b'plasma file transfer v1\n'+master.encode()).digest()
+        nonce=os.urandom(12)
+        return base64.urlsafe_b64encode(b'\x01'+nonce+AESGCM(key).encrypt(nonce,json.dumps(ticket).encode(),b'board/events/cursor/v1\0')).decode().rstrip('=')
+    def ticket(tid,name,media,size,sha):
+        return {'upload':True,'credential':cred,'workspace':ws,'id':tid,'channel':'integration','name':name,'media':media,'size':size,'sha256':sha,'expires_ms':now+600000}
+    def put(t,data):
+        return raw(port,'/mcp/files','PUT',data,{'X-Board-Transfer':seal(t),'Content-Type':'application/octet-stream'},timeout=30)
+    def seed(data):
+        tid=secrets.token_urlsafe(16)
+        st,body,_=put(ticket(tid,'seed.bin','application/octet-stream',len(data),hashlib.sha256(data).hexdigest()),data)
+        assert st==200,(st,body[:300]); return tid
+    old_name='legacy\u202e.txt'; old_media='IMAGE/PNG'
+    data=b'legacy staged transfer proof'; seed_id=seed(data)
+    legacy_id='-LegacyId-'+secrets.token_urlsafe(20)
+    sql_query(root,pg,'UPDATE attachments SET attachment_id=?,name=?,media_type=? WHERE workspace_id=? AND attachment_id=?',(legacy_id,old_name,old_media,ws,seed_id))
+    st,body,_=put(ticket(legacy_id,old_name,old_media,len(data),hashlib.sha256(data).hexdigest()),data)
+    assert st==200,(st,body[:300]); retried=json.loads(body)
+    assert retried=={'id':legacy_id,'name':old_name,'type':old_media,'size':len(data)},retried
+    data2=b'legacy pending transfer proof'; seed_id2=seed(data2)
+    legacy_id2='-LegacyPending-'+secrets.token_urlsafe(20)
+    sql_query(root,pg,"UPDATE attachments SET attachment_id=?,name=?,media_type=?,status='pending',size=NULL,checksum=NULL WHERE workspace_id=? AND attachment_id=?",(legacy_id2,old_name,old_media,ws,seed_id2))
+    st,body,_=put(ticket(legacy_id2,old_name,old_media,len(data2),hashlib.sha256(data2).hexdigest()),data2)
+    assert st==200,(st,body[:300]); pending=json.loads(body)
+    assert pending=={'id':legacy_id2,'name':old_name,'type':old_media,'size':len(data2)},pending

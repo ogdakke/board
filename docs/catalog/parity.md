@@ -24,9 +24,22 @@ names and media types:
   reversed ranges return the whole file with 200; only unsatisfiable ranges
   return 416 `range_not_satisfiable` with `Content-Range` and `Accept-Ranges`.
 - Downloads serve the stored media type, use `inline` only for the pinned safe
-  list (raster images, mp4/webm, text/plain), otherwise `attachment`; filename
-  uses `filename*=UTF-8''` percent encoding. CSP sandbox, nosniff and no-store
-  remain local policy.
+  list (raster images, mp4/webm, text/plain), otherwise `attachment`. CSP
+  sandbox, nosniff and no-store remain local policy.
+  - Upstream `serve.ts` uses `encodeURIComponent(attachment.name)`, which
+    leaves ASCII apostrophe, parentheses and `*` raw inside `filename*`. Those
+    bytes do not conform to RFC 5987/8187 `attr-char`: an actual Chromium 1260
+    download of `filename*=UTF-8''report%20(final)'s*data.txt` fell back to
+    the URL basename, while the RFC-safe encoded form recovered the name
+    (Chromium still sanitizes `*` to `_` on disk). Plasma deliberately
+    percent-encodes `'()*` so clients receive the intended filename; the test
+    asserts the exact header bytes and that percent-decoding yields the
+    original name.
+  - Stored legacy dotfile metadata remains readable for authorization checks,
+    but its download header still uses the safe fallback `filename*=UTF-8''download`
+    (a divergence outside upstream write parity because new dotfiles are refused).
+- Legacy staged/pending transfer rows from schema-10 retain their old IDs,
+  names and media types through retry/reconcile; new IDs use 22 chars.
 
 Existing `tests/s3/test_native.py` expectations were updated for stored type,
 safe inline disposition, normalized names and empty-file refusal.
@@ -52,6 +65,14 @@ safe inline disposition, normalized names and empty-file refusal.
   the workspace resolves its alternate ID/handle form without creating a
   cross-tenant directory. Existing local B5 fixtures' slash actor alias remains
   accepted alongside the pinned `+` profile prefix.
+- Backward compatibility for schema-10 persisted `search_mentions`: prior
+  code stored exact `@[actor-id]` verbatim, so mixed-case base64url IDs remain
+  searchable through `me`, exact handle alias queries and trailing-slash
+  descendants alongside the new folded forms. Raw variants are added only for
+  the caller or a workspace-visible resolved actor; hidden actors do not resolve
+  through handle aliases.
+  - Direct upload compatibility endpoints (`POST /attachments/uploads` and
+    finish) remain unimplemented.
 - Literal/filter/search pagination behavior (same-message filters, root label
   fallback, filter-bound older cursor, forward activity-after cursor) remains
   the B5 design and is exercised by the new black-box test.

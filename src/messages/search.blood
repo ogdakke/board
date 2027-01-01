@@ -42,6 +42,19 @@ priv fn add_mention_term(mut terms:Vec<str>,mut prefixes:Vec<str>,term:str,below
     add_text(mut terms,term)
     add_mention_prefix(mut prefixes,term,below)
 }
+// Schema-10 rows stored exact @[actor-id] verbatim; new rows fold IDs without
+// a colon (mentionTerm). Both forms match only for this visible actor.
+priv fn add_mention_actor_id(mut terms:Vec<str>,mut prefixes:Vec<str>,id:str,below:bool) fails {Error} {
+    let folded=folded_query(id)?
+    let colon=std.text.contains(id,":")
+    let canonical=if colon {id.clone()} else {folded.clone()}
+    add_mention_term(mut terms,mut prefixes,canonical.clone(),below)
+    if !colon && id!=folded {add_mention_term(mut terms,mut prefixes,id.clone(),below)}
+    if below && !std.text.contains(id,"+") {
+        add_text(mut prefixes,"${folded}+")
+        if !colon && id!=folded {add_text(mut prefixes,"${id}+")}
+    }
+}
 priv fn mention_identity(scope:plasma.db.sqlite.Scope,actor:plasma.db.sqlite.Actor,raw_value:str,below:bool)->plasma.db.sqlite.SearchIdentity needs {sql.Db} fails {Error,sql.Error} {
     let raw=checked_search(raw_value,257u64)?
     let stem=std.text.strip_suffix(raw,"/") ?? raw.clone()
@@ -52,9 +65,7 @@ priv fn mention_identity(scope:plasma.db.sqlite.Scope,actor:plasma.db.sqlite.Act
     let terms:Vec<str>=[]
     let prefixes:Vec<str>=[]
     if by_me {
-        let id=actor.actor_id.clone()
-        let id_term=if std.text.contains(id,":") {id.clone()} else {folded_query(id)?}
-        add_mention_term(mut terms,mut prefixes,id_term,false)
+        add_mention_actor_id(mut terms,mut prefixes,actor.actor_id.clone(),false)?
         add_mention_term(mut terms,mut prefixes,folded_query(actor.handle)?,false)
     } else {
         // New folded terms plus raw variants keep existing exact-atom rows searchable.
@@ -67,11 +78,7 @@ priv fn mention_identity(scope:plasma.db.sqlite.Scope,actor:plasma.db.sqlite.Act
         let by_id=plasma.db.sqlite.visible_actor(scope,true,stem)?
         let found:Option<plasma.db.sqlite.Actor>=if by_id is .Some(a) {.Some(a.clone())} else {plasma.db.sqlite.visible_actor(scope,false,lower)?}
         if found is .Some(a) {
-            let id=a.actor_id.clone()
-            let id_folded=folded_query(id)?
-            let id_term=if std.text.contains(id,":") {id.clone()} else {id_folded.clone()}
-            add_mention_term(mut terms,mut prefixes,id_term,below)
-            if below && !std.text.contains(id,"+") {add_text(mut prefixes,"${id_folded}+")}
+            add_mention_actor_id(mut terms,mut prefixes,a.actor_id.clone(),below)?
             add_mention_term(mut terms,mut prefixes,folded_query(a.handle)?,below)
         }
     }

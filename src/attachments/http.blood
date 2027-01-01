@@ -113,10 +113,14 @@ priv fn parse_range(raw:Option<str>)->plasma.attachments.RangeRequest {
     .From{start,end:.Some(last)}
 }
 priv fn filename(s:str)->str {
+    // Legacy stored dotfile rows remain readable, but never download as hidden files.
+    if std.text.trim(s).starts_with(".") {return "download"}
     let bytes:[u8]=s;let hex:[u8]="0123456789ABCDEF"
     let out=std.bytes.Bytes.with_capacity(bytes.len*3u64)
     for b in bytes {
-        if (b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)||b==45u8||b==46u8||b==95u8||b==126u8||b==33u8||b==39u8||b==40u8||b==41u8||b==42u8 {out.push_bytes([b])}
+        // RFC 5987/8187 attr-char safe set; apostrophe, parentheses and star are
+    // percent-encoded so ext-value parsers and clients never split or misread.
+    if (b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)||b==45u8||b==46u8||b==95u8||b==126u8||b==33u8 {out.push_bytes([b])}
         else {out.push_bytes([37u8,hex[(b/16u8).to_u64()],hex[(b%16u8).to_u64()]])}
     }
     (try out.into_str()).ok() ?? "download"
