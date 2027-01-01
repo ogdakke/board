@@ -77,6 +77,12 @@ def suite(owner, base, port, connection):
     error(chans + "/rename", 400, "invalid_request", "POST", {"from": "alpha", "to": "alpha"})
     owner.json_call(chans + "/rename", "POST", {"from": "beta", "to": "beta-renamed"})
     error(chans + "/rename", 409, "channel_exists", "POST", {"from": "gamma", "to": "beta-renamed"})
+    error(chans + "/rename", 404, "channel_not_found", "POST", {"from": "missing-channel", "to": "somewhere"})
+    error(chans + "/rename", 400, "invalid_request", "POST", {"from": "beta-renamed", "to": "Not A Channel"})
+    auto = owner.json_call(posts, "POST", {"channel": "auto-made", "text": "makes the channel", "id": "auto-made-root"})["message"]
+    status, raw, _ = owner.call(chans, "POST", {"path": "auto-made"})
+    assert status == 200 and json.loads(raw)["created"] is False and auto["channel"] == "auto-made"
+    error(chans, 400, "invalid_request", "POST", {"path": "Not A Channel"})
 
     # Posts, replies, noSync, mentions response, idempotency including label order.
     first_events = events()
@@ -131,17 +137,53 @@ def suite(owner, base, port, connection):
     assert [m["id"] for m in forward["messages"]] == bulk[1:4]
     raw_forward = owner.json_call(posts + "?channel=gamma&limit=2&after=" + quote(bulk[1]))
     assert [m["id"] for m in raw_forward["messages"]] == bulk[2:4]
+    back = owner.json_call(posts + "?channel=gamma&limit=8&before=" + quote(default_page["older"]))
+    assert [m["id"] for m in back["messages"]] == bulk[0:5] and back["older"] is None
+    error(posts + "?channel=gamma&after=" + quote(bulk[0]) + "&before=" + quote(default_page["older"]), 400, "invalid_request")
 
     # Thread replies: empty thread has non-null cursor, default returns >100, last/null summaries.
     t = owner.json_call(posts, "POST", {"channel": "gamma", "text": "thread with replies", "id": "thread-root"})["message"]
     thread0 = owner.json_call(posts + "/" + t["id"])
     assert thread0["replies"] == [] and isinstance(thread0["cursor"], str) and thread0["cursor"]
+    reps = []
     for i in range(103):
-        owner.json_call(posts, "POST", {"re": t["id"], "text": f"r{i}", "id": f"tr-{i}"})
+        reps.append(owner.json_call(posts, "POST", {"re": t["id"], "text": f"r{i}", "id": f"tr-{i}"})["message"])
     whole = owner.json_call(posts + "/" + t["id"])
     assert len(whole["replies"]) == 103 and whole["cursor"]
     after0 = owner.json_call(posts + "/" + t["id"] + "?after=" + quote(thread0["cursor"]) + "&limit=2")
     assert [r["text"] for r in after0["replies"]] == ["r0", "r1"] and after0["cursor"]
+    after_mid = owner.json_call(posts + "/" + t["id"] + "?after=" + quote(reps[50]["id"]) + "&limit=2")
+    assert [r["id"] for r in after_mid["replies"]] == [reps[51]["id"], reps[52]["id"]]
+    newest = owner.json_call(posts + "/" + t["id"] + "?limit=2")
+    assert newest["message"]["id"] == t["id"] and [r["id"] for r in newest["replies"]] == [reps[101]["id"], reps[102]["id"]]
+    assert newest["older"]
+    older_replies = owner.json_call(posts + "/" + t["id"] + "?before=" + quote(newest["older"]) + "&limit=2")
+    assert [r["id"] for r in older_replies["replies"]] == [reps[99]["id"], reps[100]["id"]]
+    error(posts + "/" + t["id"] + "?after=" + quote(reps[0]["id"]) + "&before=" + quote(newest["older"]), 400, "invalid_request")
+
+    # Reply after-fence counts tombstones: a deleted newest reply is still the anchor;
+    # replying after an older message once a newer (even deleted) one exists conflicts.
+    ar = owner.json_call(posts, "POST", {"channel": "alpha", "text": "anchor root", "id": "anchor-root"})["message"]
+    a1 = owner.json_call(posts, "POST", {"re": ar["id"], "text": "a1", "id": "anchor-a1"})["message"]
+    a2 = owner.json_call(posts, "POST", {"re": ar["id"], "text": "a2", "after": a1["id"], "id": "anchor-a2"})["message"]
+    owner.json_call(posts + "/" + a2["id"] + "/delete", "POST", {"revision": a2["revision"]})
+    error(posts, 409, "newer_message", "POST", {"re": ar["id"], "text": "behind deleted", "after": a1["id"]})
+    a3 = owner.json_call(posts, "POST", {"re": ar["id"], "text": "a3", "after": a2["id"], "id": "anchor-a3"})["message"]
+    assert a3["re"] == ar["id"]
+    error(posts, 409, "newer_message", "POST", {"re": ar["id"], "text": "late", "after": a2["id"]})
+
+    # Thread paging back by older/before, each thread once, and refusing both directions.
+    owner.json_call(chans, "POST", {"path": "paged"})
+    paged = []
+    for i in range(3):
+        paged.append(owner.json_call(posts, "POST", {"channel": "paged", "text": f"paged {i}", "id": f"paged-{i}"})["message"]["id"])
+    pfirst = owner.json_call(base + "/threads?channel=paged&limit=2")
+    assert len(pfirst["threads"]) == 2 and isinstance(pfirst["older"], str)
+    psecond = owner.json_call(base + "/threads?channel=paged&before=" + quote(pfirst["older"]) + "&limit=50")
+    assert len(psecond["threads"]) == 1 and psecond["older"] is None
+    pseen = [x["message"]["id"] for x in pfirst["threads"] + psecond["threads"]]
+    assert sorted(pseen) == sorted(paged)
+    error(base + "/threads?channel=paged&before=" + quote(pfirst["older"]) + "&after=x", 400, "invalid_request")
 
     # Threads summary: last is null for zero replies, latest for replies, deleted reply ignored/count drops.
     created = owner.json_call(posts, "POST", {"channel": "alpha", "text": "lonely root", "id": "lonely"})
@@ -178,6 +220,7 @@ def suite(owner, base, port, connection):
     assert events() == ev_before_repeat
     error(posts + "/" + reply["id"] + "/delete", 409, "revision_conflict", "POST", {"revision": revision})
     error(posts + "/" + reply["id"] + "/edit", 400, "message_deleted", "POST", {"text": "late", "revision": tomb["revision"]})
+    error(posts + "/" + reply["id"] + "/edit", 409, "revision_conflict", "POST", {"text": "late stale", "revision": revision})
     error(posts + "/" + reply["id"] + "/reactions", 400, "message_deleted", "POST", {"emoji": "eyes"})
     error(posts + "/" + reply["id"] + "/labels", 400, "message_deleted", "POST", {"set": {"x": "y"}})
 
