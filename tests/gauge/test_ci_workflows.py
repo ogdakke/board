@@ -21,8 +21,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("name: Plasma checks", ci)
         self.assertIn("workflow_dispatch:", ci)
         self.assertIn("branches: [main, swarm/integration]", ci)
-        self.assertIn("cancel-in-progress: true", ci)
+        self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", ci)
         self.assertIn("plasma-fast-", ci)
+        self.assertIn("native-unit-tests:", ci)
+        self.assertIn("fast-risk-postgres:", ci)
+        self.assertTrue((ROOT / ".github/ci/suites.json").is_file())
         self.assertIn("native-root-build:", ci)
         self.assertIn("fresh-browser-build:", ci)
         self.assertIn("fresh-oci-build:", ci)
@@ -72,6 +75,7 @@ class WorkflowTests(unittest.TestCase):
     def test_dependency_caches_are_content_or_dependency_addressed(self):
         ci = self.text("ci.yml")
         self.assertIn("native_input_hash", ci)
+        self.assertIn("plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}", ci)
         self.assertIn("plasma-pip-v1-${{ runner.os }}-${{ hashFiles(", ci)
         self.assertIn("plasma-playwright-v1-${{ runner.os }}-1.66.1-chromium-161.0.8219.4-rev1260", ci)
         self.assertIn("cache-dependency-path: web/package-lock.json", ci)
@@ -93,6 +97,15 @@ class WorkflowTests(unittest.TestCase):
             text = summary.read_text()
             self.assertIn("native-root-build", text)
             self.assertIn("rollback with Sol", text)
+            # Non-main branch failures must not create public issues.
+            env_no_issue = dict(env, ALLOW_ISSUES="false")
+            res_no_issue = subprocess.run(
+                [sys.executable, str(ROOT / ".github/scripts/ci_failure_signal.py"),
+                 "--needs-json", '{"native-root-build":{"result":"failure"}}',
+                 "--workflow", "Plasma checks", "--run-id", "1", "--sha", "a" * 40, "--event", "workflow_dispatch"],
+                env=env_no_issue, text=True, capture_output=True, check=True,
+            )
+            self.assertIn("triage issues disabled", res_no_issue.stdout)
 
 
 if __name__ == "__main__":

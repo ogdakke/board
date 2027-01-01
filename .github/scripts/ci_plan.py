@@ -33,76 +33,75 @@ API_VERSION = "2022-11-28"
 ROOT_DOCS = frozenset({"README.md", "parity.md", "swarm.md", "verification.md", "AGENTS.md", "CONTRIBUTING.md"})
 DOCS_MD = re.compile(r"^docs/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md$")
 
-RISK_PATTERNS = {
-    "auth": [
-        r"^src/auth/",
-        r"^src/api/admin/",
-        r"^src/api/plasma/plasma\.blood$",
-        r"^src/db/(?:sqlite|postgres)/board_grant_schema\.blood$",
-        r"^src/contracts/auth/",
-        r"^tests/coordinator/mcp_oauth_root\.py$",
-        r"^tests/a[0-9]/",
-    ],
-    "migration": [
-        r"^src/db/",
-        r"^src/contracts/db/",
-        r"^src/contracts/runtime/",
-        r"^src/runtime/config\.blood$",
-        r"^tests/coordinator/migrate_cli\.py$",
-        r"^tests/d[0-9]/",
-    ],
-    "protocol": [
-        r"^src/events/",
-        r"^src/contracts/events/",
-        r"^src/mcp/",
-        r"^src/contracts/mcp/",
-        r"^src/api/plasma/routes",
-        r"^src/api/plasma/plasma\.blood$",
-        r"^src/runtime/http/",
-        r"^tests/coordinator/live_web\.py$",
-    ],
-    "web": [
-        r"^web/",
-        r"^design/",
-        r"^tests/ui/",
-        r"^tests/coordinator/live_web\.py$",
-    ],
-    "cli": [
-        r"^src/cli/",
-        r"^src/mcp/tools/",
-        r"^tests/coordinator/(?:native_cli|config_cli|migrate_cli|u4_cli)\.py$",
-        r"^tests/gauge/cli_",
-    ],
-    "data_safety": [
-        r"^src/attachments/",
-        r"^src/storage/",
-        r"^src/schemas/",
-        r"^src/contracts/blob/",
-        r"^deploy/oci/",
-        r"^tests/c5/",
-        r"^tests/s3/",
-        r"^tests/d1/",
-    ],
+RISK_FLAGS = {
+    "auth": "riskAuth",
+    "migration": "riskMigration",
+    "protocol": "riskProtocol",
+    "web": "riskWeb",
+    "cli": "riskCli",
+    "data_safety": "riskData",
 }
-HIGH_RISK = ("auth", "migration", "protocol", "data_safety")
+DEFAULT_TABLE = ROOT / ".github/ci/suites.json"
+
+
+def load_suites(root: pathlib.Path = ROOT) -> dict:
+    path = root / ".github/ci/suites.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def select_suites(paths: list[str], table: dict) -> tuple[list[str], list[str]]:
+    selected: set[str] = set()
+    unmapped: list[str] = []
+    for path in paths:
+        if is_provably_docs_only(path):
+            continue
+        matched = False
+        for suite in table["suites"]:
+            if any(re.search(pattern, path) for pattern in suite.get("paths", [])):
+                selected.add(suite["id"])
+                matched = True
+        if not matched:
+            unmapped.append(path)
+    if unmapped:
+        selected = {suite["id"] for suite in table["suites"]}
+    return sorted(selected), sorted(set(unmapped))
+
+
+def classify_paths(paths: list[str], table: dict | None = None) -> dict:
+    table = table or load_suites()
+    selected, unmapped = select_suites(paths, table)
+    flags = {
+        flag
+        for suite in table["suites"]
+        if suite["id"] in selected
+        for flag in suite.get("flags", [])
+    }
+    if unmapped:
+        flags |= set(RISK_FLAGS)
+    high_risk = bool(unmapped) or any(
+        bool(suite.get("highRisk"))
+        for suite in table["suites"]
+        if suite["id"] in selected
+    )
+    has_pg = any(
+        bool(suite.get("postgres"))
+        for suite in table["suites"]
+        if suite["id"] in selected
+    )
+    return {
+        "selectedSuites": selected,
+        "unmapped": unmapped,
+        "unmappedFallback": bool(unmapped),
+        "flags": sorted(flags),
+        "highRisk": high_risk,
+        "hasPostgresSuites": has_pg,
+    }
 
 
 def is_provably_docs_only(path: str) -> bool:
     if path in ROOT_DOCS:
         return True
     return DOCS_MD.fullmatch(path) is not None and not path.startswith("skills/")
-
-
-def classify_paths(paths: list[str]) -> dict:
-    risks = {name: [] for name in RISK_PATTERNS}
-    for path in paths:
-        if is_provably_docs_only(path):
-            continue
-        for name, patterns in RISK_PATTERNS.items():
-            if any(re.search(pattern, path) for pattern in patterns):
-                risks[name].append(path)
-    risks["high_risk"] = sorted({p for name in HIGH_RISK for p in risks[name]})
-    return risks
 
 
 def run_git(root: pathlib.Path, *args: str) -> str:
@@ -189,7 +188,9 @@ def find_trusted_baseline(repo: str, token: str, api_url: str, candidate: str,
     return None
 
 
-def build_plan(root: pathlib.Path, candidate: str, baseline: str | None, fallback_reason: str | None = None) -> dict:
+def build_plan(root: pathlib.Path, candidate: str, baseline: str | None,
+               fallback_reason: str | None = None, table: dict | None = None) -> dict:
+    table = table or load_suites()
     changed: list[str] = []
     if baseline:
         try:
@@ -199,14 +200,22 @@ def build_plan(root: pathlib.Path, candidate: str, baseline: str | None, fallbac
             baseline = None
     fallback = baseline is None
     if fallback:
-        risks = {name: ["<fallback: unknown cumulative impact>"] for name in RISK_PATTERNS}
-        risks["high_risk"] = ["<fallback: unknown cumulative impact>"]
+        classification = {
+            "selectedSuites": sorted(suite["id"] for suite in table["suites"]),
+            "unmapped": ["<fallback: unknown cumulative impact>"],
+            "unmappedFallback": True,
+            "flags": sorted(RISK_FLAGS),
+            "highRisk": True,
+            "hasPostgresSuites": True,
+        }
     else:
-        risks = classify_paths(changed)
+        classification = classify_paths(changed, table)
     docs_only = bool(baseline and changed and all(is_provably_docs_only(p) for p in changed))
-    run_build = not docs_only
-    if fallback:
-        run_build = True
+    # Docs-only push/PR commits are skipped by the explicit workflow paths-ignore.
+    # Any run that reaches this planner always builds and uploads the exact image.
+    run_build = True
+    flags = set(classification["flags"])
+    selected = classification["selectedSuites"]
     plan = {
         "schemaVersion": 1,
         "candidate": candidate,
@@ -217,18 +226,23 @@ def build_plan(root: pathlib.Path, candidate: str, baseline: str | None, fallbac
         "runBuild": run_build,
         "changedCount": len(changed),
         "changedFiles": changed[:200],
-        "risks": risks,
-        "riskAuth": bool(risks["auth"]),
-        "riskMigration": bool(risks["migration"]),
-        "riskProtocol": bool(risks["protocol"]),
-        "riskWeb": bool(risks["web"]),
-        "riskCli": bool(risks["cli"]),
-        "riskData": bool(risks["data_safety"]),
-        "highRisk": bool(risks["high_risk"]),
-        "fullOuterRecommended": bool(fallback or risks["high_risk"]),
+        "selectedSuites": selected,
+        "unmapped": classification["unmapped"],
+        "unmappedFallback": classification["unmappedFallback"],
+        "flags": sorted(flags),
+        "riskAuth": "auth" in flags,
+        "riskMigration": "migration" in flags,
+        "riskProtocol": "protocol" in flags,
+        "riskWeb": "web" in flags,
+        "riskCli": "cli" in flags,
+        "riskData": "data_safety" in flags,
+        "riskAny": bool(selected),
+        "highRisk": bool(classification["highRisk"] or fallback),
+        "fullOuterRecommended": bool(fallback or classification["highRisk"]),
+        "hasPostgresSuites": bool(classification["hasPostgresSuites"] or fallback),
         "nativeInputHash": digest_inputs(root, native_input_path),
         "webInputHash": digest_inputs(root, web_input_path),
-        "rules": "explicit-docs-md-allowlist-v1; cumulative-from-trusted-successful-main-ancestor; conservative-fallback",
+        "rules": "explicit-docs-md-allowlist-v1; cumulative-from-trusted-successful-main-ancestor; suites-table-v1; unmapped-source-all-risks; conservative-fallback",
     }
     return plan
 
@@ -245,9 +259,13 @@ def plan_outputs(plan: dict) -> list[str]:
         f"risk_web={truth('riskWeb')}",
         f"risk_cli={truth('riskCli')}",
         f"risk_data={truth('riskData')}",
-        f"risk_any={'true' if any(plan[k] for k in ('riskAuth','riskMigration','riskProtocol','riskWeb','riskCli','riskData')) else 'false'}",
+        f"risk_any={truth('riskAny')}",
         f"high_risk={truth('highRisk')}",
         f"full_outer_recommended={truth('fullOuterRecommended')}",
+        f"has_postgres_suites={truth('hasPostgresSuites')}",
+        f"selected_suites={','.join(plan['selectedSuites'])}",
+        f"unmapped_count={len(plan['unmapped'])}",
+        f"unmapped_fallback={truth('unmappedFallback')}",
         f"baseline={plan['baseline'] or ''}",
         f"changed_count={plan['changedCount']}",
         f"native_input_hash={plan['nativeInputHash']}",

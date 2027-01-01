@@ -32,7 +32,7 @@ permissions:
   contents: read
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('plasma-fast-pr-{0}', github.event.pull_request.number) || format('plasma-fast-{0}-{1}', github.event_name, github.ref_name) }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -57,6 +57,11 @@ jobs:
       changed_count: ${{ steps.plan.outputs.changed_count }}
       native_input_hash: ${{ steps.plan.outputs.native_input_hash }}
       web_input_hash: ${{ steps.plan.outputs.web_input_hash }}
+      selected_suites: ${{ steps.plan.outputs.selected_suites }}
+      unmapped_count: ${{ steps.plan.outputs.unmapped_count }}
+      unmapped_fallback: ${{ steps.plan.outputs.unmapped_fallback }}
+      has_postgres_suites: ${{ steps.plan.outputs.has_postgres_suites }}
+      plan_artifact_id: ${{ steps.upload-plan.outputs.artifact-id }}
       target_schema: ${{ steps.schema.outputs.schema_target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,6 +94,8 @@ jobs:
               f"- docs-only: `{plan['docsOnly']}`; run build: `{plan['runBuild']}`; changed files: `{plan['changedCount']}`",
               f"- risks: auth={plan['riskAuth']} migration={plan['riskMigration']} protocol={plan['riskProtocol']} web={plan['riskWeb']} cli={plan['riskCli']} data={plan['riskData']}",
               f"- high-risk: `{plan['highRisk']}`; full outer recommended: `{plan['fullOuterRecommended']}`",
+              f"- selected suites: `{', '.join(plan['selectedSuites'])}`",
+              f"- unmapped source fallback: `{plan['unmappedFallback']}`; unmapped files: `{', '.join(plan['unmapped'][:20])}`",
               f"- native input hash: `{plan['nativeInputHash']}`",
               f"- web input hash: `{plan['webInputHash']}`",
               f"- target schema version: `{os.environ.get('TARGET_SCHEMA', 'unknown')}`",
@@ -100,6 +107,7 @@ jobs:
           print("\n".join(lines))
           PY
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-plan
         with:
           name: plasma-ci-plan-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/ci-plan.json
@@ -138,7 +146,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/blood
-          key: plasma-blood-pkgs-v1-${{ runner.os }}-${{ needs.plan.outputs.native_input_hash }}
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
       - name: Verify maintained libpq (reuse existing runner installation when valid)
         run: |
           if ! pkg-config --exists libcurl; then
@@ -182,7 +190,48 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/blood
-          key: plasma-blood-pkgs-v1-${{ runner.os }}-${{ needs.plan.outputs.native_input_hash }}
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
+  native-unit-tests:
+    needs: plan
+    if: needs.plan.outputs.run_build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Restore dependency-addressed Blood package cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
+      - name: Verify maintained libpq
+        run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "LD_LIBRARY_PATH=$PWD/vendor/libpq/lib" >> "$GITHUB_ENV"
+      - name: Native Blood unit tests
+        run: |
+          blood pkg fetch
+          blood --frozen test --engine native
   fresh-browser-build:
     needs: plan
     if: needs.plan.outputs.run_build == 'true' && github.ref == 'refs/heads/main'
@@ -332,6 +381,7 @@ jobs:
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
       - name: Fast CLI and migration readiness
         run: |
+          mkdir -p -m 700 "$RUNNER_TEMP/service-smoke"
           python3 tests/coordinator/native_cli.py --binary "$RUNNER_TEMP/root-artifact/plasma" --scratch "$RUNNER_TEMP/service-smoke"
           python3 tests/coordinator/config_cli.py "$RUNNER_TEMP/root-artifact/plasma"
           python3 tests/coordinator/migrate_cli.py "$RUNNER_TEMP/root-artifact/plasma"
@@ -347,7 +397,7 @@ jobs:
           umask 077
           python3 -m venv "$RUNNER_TEMP/service-auth"
           "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
-          mkdir -m 700 "$RUNNER_TEMP/service-smoke"
+          mkdir -p -m 700 "$RUNNER_TEMP/service-smoke"
           python3 tests/perf/test_harness.py
           python3 tests/perf/bench.py board --binary "$RUNNER_TEMP/root-artifact/plasma" --revision "$(git rev-parse HEAD)" --fixture-repo "$PWD" --fixture-venv "$RUNNER_TEMP/service-auth" --scratch-dir "$RUNNER_TEMP/service-smoke" --out "$RUNNER_TEMP/service-smoke.json" --build-command 'blood --frozen build' --trials 1 --requests 5 --channels 2 --threads 2 --replies 1 --concurrency 1 4 --idle-seconds 1 --recovery-seconds 0.2 --timeout 20 --startup-timeout 60
           python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["result"]=="complete" and p["workload_errors_total"]==0 and p["trials"][0]["persisted_thread_verified"]; print("Fast native optimized signed-fixture listener persistence and HTTP readiness PASS")' "$RUNNER_TEMP/service-smoke.json"
@@ -362,16 +412,46 @@ jobs:
     needs: [plan, native-root-build, fresh-browser-build]
     if: always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' && needs.plan.outputs.run_build == 'true' && needs.plan.outputs.risk_any == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read
     env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Restore dependency-addressed Blood package cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
+      - name: Verify maintained libpq
+        run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_artifact_id }}
+          path: ${{ runner.temp }}/ci-plan
+          digest-mismatch: error
+          merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.native-root-build.outputs.artifact-id }}
@@ -394,44 +474,28 @@ jobs:
         with:
           path: ~/.cache/pip
           key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
-      - name: Prepare disposable auth/S3 fixture Python
+      - name: Prepare disposable behavior-suite Python
         run: |
           umask 077
           python3 -m venv "$RUNNER_TEMP/service-auth"
-          "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt
+          "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
           mkdir -m 700 "$RUNNER_TEMP/service-smoke"
-          if [ "${{ needs.plan.outputs.risk_migration }}" = true ] || [ "${{ needs.plan.outputs.risk_data }}" = true ]; then
-            python3 -m venv "$RUNNER_TEMP/s3-test"
-            "$RUNNER_TEMP/s3-test/bin/pip" install -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
-          fi
-      - name: Targeted auth and protocol behavior tests
-        if: needs.plan.outputs.risk_auth == 'true' || needs.plan.outputs.risk_protocol == 'true'
-        run: |
-          binary="$RUNNER_TEMP/root-artifact/plasma"
-          "$RUNNER_TEMP/service-auth/bin/python" tests/coordinator/mcp_oauth_root.py --revision "$GITHUB_SHA" --sha256 "$(sha256sum "$binary" | cut -d' ' -f1)" --build-kind optimized --backend sqlite --repo "$PWD" --binary "$binary" --venv "$RUNNER_TEMP/service-auth" --out "$RUNNER_TEMP/root-mcp-diagnostic.json" --scratch "$RUNNER_TEMP/service-smoke"
-          python3 -m unittest discover -s tests/c2 -p "test_*.py" -v
-          python3 -m unittest discover -s tests/c8 -p 'test_*.py' -v
-      - name: Targeted migration and data-safety local provider behavior
-        if: needs.plan.outputs.risk_migration == 'true' || needs.plan.outputs.risk_data == 'true'
-        run: |
-          binary="$RUNNER_TEMP/root-artifact/plasma"
-          "$RUNNER_TEMP/s3-test/bin/python" tests/coordinator/providers.py --binary "$binary" --revision "$GITHUB_SHA" --google-venv "$RUNNER_TEMP/service-auth" --s3-venv "$RUNNER_TEMP/s3-test" --pg-native /bin/false --weed /bin/false --scratch "$RUNNER_TEMP/service-smoke" --only sqlite-local
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.ref == 'refs/heads/main' && (needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true')
+        if: github.ref == 'refs/heads/main' && contains(needs.plan.outputs.selected_suites, 'live-web')
         with:
           artifact-ids: ${{ needs.fresh-browser-build.outputs.artifact-id }}
           path: ${{ runner.temp }}/browser-download
           digest-mismatch: error
           merge-multiple: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
+        if: contains(needs.plan.outputs.selected_suites, 'live-web')
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: web/package-lock.json
           package-manager-cache: false
       - name: Verify downloaded browser fragment provenance
-        if: github.ref == 'refs/heads/main' && (needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true')
+        if: github.ref == 'refs/heads/main' && contains(needs.plan.outputs.selected_suites, 'live-web')
         run: |
           python3 - "$RUNNER_TEMP/browser-download/browser-products.json" "$RUNNER_TEMP/browser-download/web.tar" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" <<'PY'
           import hashlib, json, sys
@@ -446,7 +510,7 @@ jobs:
           print("browser fragment exact same-run provenance and archive SHA verified")
           PY
       - name: Extract verified main browser artifact for risk UI test
-        if: github.ref == 'refs/heads/main' && (needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true')
+        if: github.ref == 'refs/heads/main' && contains(needs.plan.outputs.selected_suites, 'live-web')
         run: |
           mkdir -p web/dist
           tar -xf "$RUNNER_TEMP/browser-download/web.tar" -C web/dist
@@ -454,24 +518,103 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npx playwright install --with-deps chromium
       - name: Build branch web app for risk UI test
-        if: github.ref != 'refs/heads/main' && (needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true')
+        if: github.ref != 'refs/heads/main' && contains(needs.plan.outputs.selected_suites, 'live-web')
         run: |
           cd web
           npm ci --ignore-scripts --no-audit --no-fund
           npm run check
           npm run build
           npx playwright install --with-deps chromium
-      - name: Targeted web/data-safety actual browser behavior
-        if: needs.plan.outputs.risk_web == 'true' || needs.plan.outputs.risk_data == 'true'
+      - name: Run path-selected behavior suites on SQLite
+        env:
+          BINARY_SHA: ${{ needs.native-root-build.outputs.binary-sha256 }}
         run: |
-          python3 tests/coordinator/live_web.py "$RUNNER_TEMP/root-artifact/plasma" "$RUNNER_TEMP/service-auth" "$GITHUB_SHA" "$RUNNER_TEMP/service-smoke"
-      - name: Targeted CLI behavior
-        if: needs.plan.outputs.risk_cli == 'true'
+          python3 .github/scripts/ci_run_suites.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --backend sqlite --root "$PWD" --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --pg-native /bin/false --weed /bin/false --libpq-include "$D2_LIBPQ_INCLUDE" --libpq-so "$D2_LIBPQ_SO" --binary-sha256 "$BINARY_SHA"
+  fast-risk-postgres:
+    needs: [plan, native-root-build]
+    if: always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' && needs.plan.outputs.run_build == 'true' && needs.plan.outputs.has_postgres_suites == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_JOBS: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Restore dependency-addressed Blood package cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/blood
+          key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
+      - name: Verify maintained libpq
         run: |
-          binary="$RUNNER_TEMP/root-artifact/plasma"
-          "$RUNNER_TEMP/service-auth/bin/python" tests/coordinator/u4_cli.py --revision "$GITHUB_SHA" --sha256 "$(sha256sum "$binary" | cut -d' ' -f1)" --build-kind optimized --backend sqlite --repo "$PWD" --binary "$binary" --venv "$RUNNER_TEMP/service-auth" --out "$RUNNER_TEMP/u4-cli.json" --scratch "$RUNNER_TEMP/service-smoke"
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "D2_LIBPQ_INCLUDE=$(pg_config --includedir)" >> "$GITHUB_ENV"
+          echo "D2_LIBPQ_SO=$PWD/vendor/libpq/lib/libpq.so" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_artifact_id }}
+          path: ${{ runner.temp }}/ci-plan
+          digest-mismatch: error
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.native-root-build.outputs.artifact-id }}
+          path: ${{ runner.temp }}/root-download
+          digest-mismatch: error
+          merge-multiple: true
+      - name: Verify exact candidate and immutable build bytes
+        env:
+          BUNDLE_SHA: ${{ needs.native-root-build.outputs.bundle-sha256 }}
+        run: |
+          python3 tests/coordinator/root_artifact.py restore --checkout "$GITHUB_WORKSPACE" --candidate "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --bundle "$RUNNER_TEMP/root-download/root-bundle.tar" --sha256 "$BUNDLE_SHA" --out "$RUNNER_TEMP/root-artifact"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/root-artifact"
+          LINKED=$(ldd "$RUNNER_TEMP/root-artifact/plasma")
+          printf '%s\n' "$LINKED" | grep -F "$RUNNER_TEMP/root-artifact/libpq.so.5"
+          if printf '%s\n' "$LINKED" | grep -q 'not found'; then exit 1; fi
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/root-artifact" >> "$GITHUB_ENV"
+      - name: Prepare disposable PostgreSQL fixture and behavior-suite Python
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/pg-fixture"
+          curl -fL --retry 2 'https://registry.npmjs.org/@embedded-postgres/linux-x64/-/linux-x64-18.7.0-beta.19.tgz' -o "$RUNNER_TEMP/pg-fixture/pg.tgz"
+          test "$(openssl dgst -sha512 -binary "$RUNNER_TEMP/pg-fixture/pg.tgz" | base64 -w0)" = 'AtioykrKVZ5N+LNJWnxt1GW3p7yol7/s5nfcvnIpYR6jlCk+c3hHyHgc2c4tK5yeXC/+0uS1Wt53giu22C2yOA=='
+          tar -xzf "$RUNNER_TEMP/pg-fixture/pg.tgz" -C "$RUNNER_TEMP/pg-fixture"
+          python3 tests/d2/hydrate.py "$RUNNER_TEMP/pg-fixture/package"
+          echo "D2_PG_NATIVE=$RUNNER_TEMP/pg-fixture/package/native" >> "$GITHUB_ENV"
+          python3 -m venv "$RUNNER_TEMP/service-auth"
+          "$RUNNER_TEMP/service-auth/bin/pip" install -r src/auth/google/requirements.txt -r tests/c5/requirements-s3.txt 'psycopg[binary]==3.2.13'
+          mkdir -m 700 "$RUNNER_TEMP/service-smoke"
+      - name: Restore dependency-addressed Python wheel cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0, node24
+        continue-on-error: true
+        with:
+          path: ~/.cache/pip
+          key: plasma-pip-v1-${{ runner.os }}-${{ hashFiles('src/auth/google/requirements.txt', 'src/auth/mcp/requirements.txt', 'tests/c5/requirements-s3.txt') }}
+      - name: Run path-selected behavior suites on PostgreSQL
+        env:
+          BINARY_SHA: ${{ needs.native-root-build.outputs.binary-sha256 }}
+        run: |
+          python3 .github/scripts/ci_run_suites.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --backend postgres --root "$PWD" --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" --pg-native "$D2_PG_NATIVE" --weed /bin/false --libpq-include "$D2_LIBPQ_INCLUDE" --libpq-so "$D2_LIBPQ_SO" --binary-sha256 "$BINARY_SHA"
   fast-result:
-    needs: [plan, native-root-build, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk]
+    needs: [plan, native-root-build, native-unit-tests, fresh-browser-build, fresh-oci-build, fast-smoke, fast-risk, fast-risk-postgres]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -479,6 +622,9 @@ jobs:
       contents: read
       issues: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Verify fast result and publish cache/job metrics
         id: metrics
         env:
@@ -491,6 +637,10 @@ jobs:
           PLAN_FULL_OUTER: ${{ needs.plan.outputs.full_outer_recommended }}
           PLAN_NATIVE_HASH: ${{ needs.plan.outputs.native_input_hash }}
           PLAN_WEB_HASH: ${{ needs.plan.outputs.web_input_hash }}
+          PLAN_SELECTED_SUITES: ${{ needs.plan.outputs.selected_suites }}
+          PLAN_UNMAPPED_FALLBACK: ${{ needs.plan.outputs.unmapped_fallback }}
+          PLAN_HAS_POSTGRES: ${{ needs.plan.outputs.has_postgres_suites }}
+          ALLOW_ISSUES: ${{ github.ref == 'refs/heads/main' }}
           PLAN_TARGET_SCHEMA: ${{ needs.plan.outputs.target_schema }}
           MAIN_REF: ${{ github.ref == 'refs/heads/main' }}
           BINARY_SHA: ${{ needs.native-root-build.outputs.binary-sha256 }}
@@ -508,7 +658,7 @@ jobs:
           run_build = os.environ["PLAN_RUN_BUILD"]
           docs_only = os.environ["PLAN_DOCS_ONLY"]
           main_ref = os.environ.get("MAIN_REF") == "true"
-          required = ["native-root-build", "fresh-browser-build", "fresh-oci-build", "fast-smoke"] if main_ref else ["native-root-build", "fast-smoke"]
+          required = ["native-root-build", "native-unit-tests", "fresh-browser-build", "fresh-oci-build", "fast-smoke"] if main_ref else ["native-root-build", "native-unit-tests", "fast-smoke"]
           plan_result = needs.get("plan", {}).get("result")
           errors = []
           if plan_result != "success":
@@ -523,9 +673,10 @@ jobs:
                       result = needs.get(name, {}).get("result")
                       if result != "skipped":
                           errors.append(f"non-main expected {name}=skipped, got {result}")
-              risk = needs.get("fast-risk", {}).get("result")
-              if risk not in ("success", "skipped"):
-                  errors.append(f"fast-risk={risk}")
+              for name in ("fast-risk", "fast-risk-postgres"):
+                  risk = needs.get(name, {}).get("result")
+                  if risk not in ("success", "skipped"):
+                      errors.append(f"{name}={risk}")
           else:
               errors.append("plan did not authorize build")
           metrics = {
@@ -540,6 +691,9 @@ jobs:
               "docsOnly": docs_only == "true",
               "mainRef": main_ref,
               "targetSchemaVersion": int(os.environ.get("PLAN_TARGET_SCHEMA") or 0),
+              "selectedSuites": [s for s in os.environ.get("PLAN_SELECTED_SUITES", "").split(",") if s],
+              "unmappedFallback": os.environ.get("PLAN_UNMAPPED_FALLBACK") == "true",
+              "hasPostgresSuites": os.environ.get("PLAN_HAS_POSTGRES") == "true",
               "binarySha256": os.environ.get("BINARY_SHA") or None,
               "rootArtifactId": os.environ.get("ROOT_ARTIFACT_ID") or None,
               "rootArtifactDigest": os.environ.get("ROOT_ARTIFACT_DIGEST") or None,
@@ -570,6 +724,7 @@ jobs:
                   "## Fast CI result",
                   f"- result: `{metrics['result']}`; runBuild=`{metrics['runBuild']}` docsOnly=`{metrics['docsOnly']}` mainRef=`{metrics['mainRef']}`",
                   f"- target schema version: `{metrics['targetSchemaVersion']}` (production baseline 10; approval gate ran in plan)",
+                  f"- selected behavior suites: `{', '.join(metrics['selectedSuites'])}` (unmappedFallback=`{metrics['unmappedFallback']}`, postgresSuites=`{metrics['hasPostgresSuites']}`)",
                   f"- exact native artifact: `{metrics['rootArtifactId']}` digest=`{metrics['rootArtifactDigest']}` bundleSha256=`{metrics['rootBundleSha256']}` binarySha256=`{metrics['binarySha256']}`",
                   f"- cache hit: bloodPackages=`{metrics['cache']['bloodPackages']}` playwright=`{metrics['cache']['playwright']}` pip=`{metrics['cache']['pip']}`",
                   f"- job results: `{json.dumps(metrics['jobResults'], sort_keys=True)}`",
@@ -594,6 +749,7 @@ jobs:
         if: steps.metrics.outputs.failed == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          ALLOW_ISSUES: ${{ github.ref == 'refs/heads/main' }}
           NEEDS_JSON: ${{ toJSON(needs) }}
           WORKFLOW_NAME: ${{ github.workflow }}
         run: python3 .github/scripts/ci_failure_signal.py

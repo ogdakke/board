@@ -75,6 +75,10 @@ def main(argv=None) -> int:
             fh.write(f"## CI failure triage\n\n{body}\n")
     print(f"ci_failure_signal: failed jobs={failed} run={run_url}")
     token = os.environ.get("GITHUB_TOKEN", "")
+    allow_issues = os.environ.get("ALLOW_ISSUES", "true").strip().lower() == "true"
+    if not allow_issues:
+        print("ci_failure_signal: triage issues disabled for non-main branch; summary only")
+        return 0
     if args.dry_run or not token or not repo:
         print("ci_failure_signal: dry-run or missing token; issue not published")
         return 0

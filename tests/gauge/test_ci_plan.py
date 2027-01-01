@@ -64,8 +64,8 @@ class CiPlanTests(unittest.TestCase):
         changed = ci_plan.changed_files(self.root, self.base)
         self.assertIn("src/auth/accounts/a.blood", changed)
         self.assertIn("docs/guide.md", changed)
-        risks = ci_plan.classify_paths(changed)
-        self.assertTrue(risks["auth"])
+        classified = ci_plan.classify_paths(changed)
+        self.assertIn("auth", classified["flags"])
         plan = ci_plan.build_plan(self.root, ci_plan.run_git(self.root, "rev-parse", "HEAD"), self.base)
         self.assertFalse(plan["docsOnly"])
         self.assertTrue(plan["runBuild"])
@@ -111,22 +111,62 @@ class CiPlanTests(unittest.TestCase):
         self.assertNotEqual(h_web, ci_plan.digest_inputs(self.root, ci_plan.web_input_path))
 
     def test_risk_categories_map_to_targeted_tests(self):
-        commit(self.root, {
-            "src/db/sqlite/tasks.blood": "db\n",
-            "src/events/stream/stream.blood": "events\n",
-            "web/src/lib/live.ts": "web\n",
-            "src/cli/main.blood": "cli\n",
-            "src/attachments/http.blood": "attach\n",
-            "docs/guide.md": "doc\n",
-        }, "all risk paths")
+        table = ci_plan.load_suites(ROOT)
+        cases = {
+            "src/auth/accounts/accounts.blood": "auth-keyring",
+            "src/db/sqlite/tasks.blood": "migration-db",
+            "src/events/stream/stream.blood": "events-beacon",
+            "src/tasks/tasks.blood": "core-domain",
+            "src/messages/messages.blood": "core-domain",
+            "src/workspaces/workspaces.blood": "core-domain",
+            "src/typing/presence.blood": "live-web",
+            "src/interactions/labels.blood": "live-web",
+            "src/runtime/server.blood": "core-domain",
+            "src/attachments/attachments.blood": "catalog-uploads",
+            "web/src/lib/live.ts": "live-web",
+            "src/cli/main.blood": "cli-u4",
+            "src/mcp/tools/tools.blood": "cli-u4",
+        }
+        for path, expected in cases.items():
+            selected, unmapped = ci_plan.select_suites([path], table)
+            self.assertEqual(unmapped, [], path)
+            self.assertIn(expected, selected, path)
+        # PostgreSQL applies to auth, migration/db, tasks, messages and events.
+        for path in ("src/auth/accounts/accounts.blood", "src/db/sqlite/tasks.blood",
+                     "src/tasks/tasks.blood", "src/messages/messages.blood", "src/events/stream/stream.blood"):
+            selected, _ = ci_plan.select_suites([path], table)
+            postgres = [s for s in table["suites"] if s["id"] in selected and s.get("postgres")]
+            self.assertTrue(postgres, path)
+
+    def test_every_tracked_src_file_is_mapped(self):
+        table = ci_plan.load_suites(ROOT)
+        raw = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "src"])
+        paths = [line for line in raw.decode().splitlines() if line]
+        self.assertTrue(paths)
+        selected, unmapped = ci_plan.select_suites(paths, table)
+        self.assertEqual(unmapped, [], f"unmapped tracked src files: {unmapped[:20]}")
+        dirs = sorted({p.split("/")[1] for p in paths if p.count("/") >= 2})
+        self.assertTrue(dirs)
+        for directory in dirs:
+            selected, unmapped = ci_plan.select_suites([f"src/{directory}/probe.blood"], table)
+            self.assertEqual(unmapped, [], directory)
+            self.assertTrue(selected, directory)
+
+    def test_unmapped_non_docs_path_turns_on_all_risks_and_all_suites(self):
+        commit(self.root, {"mystery/unknown.txt": "not mapped\n"}, "unmapped")
         changed = ci_plan.changed_files(self.root, self.base)
-        risks = ci_plan.classify_paths(changed)
-        self.assertTrue(risks["migration"] and risks["data_safety"])
-        self.assertTrue(risks["protocol"])
-        self.assertTrue(risks["web"])
-        self.assertTrue(risks["cli"])
-        self.assertFalse(risks["auth"])
-        self.assertIn("src/db/sqlite/tasks.blood", risks["high_risk"])
+        table = ci_plan.load_suites(ROOT)
+        result = ci_plan.classify_paths(changed, table)
+        self.assertTrue(result["unmappedFallback"])
+        self.assertEqual(result["unmapped"], ["mystery/unknown.txt"])
+        self.assertEqual(result["selectedSuites"], sorted(s["id"] for s in table["suites"]))
+        self.assertTrue(result["highRisk"])
+        for flag in ("auth", "migration", "protocol", "web", "cli", "data_safety"):
+            self.assertIn(flag, result["flags"])
+        plan = ci_plan.build_plan(self.root, ci_plan.run_git(self.root, "rev-parse", "HEAD"), self.base, table=table)
+        for key in ("riskAuth", "riskMigration", "riskProtocol", "riskWeb", "riskCli", "riskData", "riskAny", "highRisk"):
+            self.assertTrue(plan[key], key)
+        self.assertEqual(plan["selectedSuites"], sorted(s["id"] for s in table["suites"]))
 
     def test_trusted_baseline_must_be_successful_main_ancestor(self):
         commit(self.root, {"src/main.blood": "fn main(){1}\n"}, "candidate")
