@@ -200,7 +200,8 @@ priv struct PendingProfileRow {pub principal_id:str}
 // hidden arrival that could become readable later.
 pub fn pending_profile_principal(scope:Scope,actor_id:str) -> Option<str> needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
-    one<PendingProfileRow>(scope,sql"SELECT principal_id FROM workspace_profiles WHERE workspace_id=$ws AND actor_id=$actor_id")?
+    let row=one<PendingProfileRow>(scope,sql"SELECT principal_id FROM workspace_profiles WHERE workspace_id=$ws AND actor_id=$actor_id")?
+    match row {.Some(x)=>.Some(x.principal_id),.None=>.None}
 }
 
 // An agent/service actor remains a workspace app while its actor is active,
@@ -210,7 +211,7 @@ pub fn pending_profile_principal(scope:Scope,actor_id:str) -> Option<str> needs 
 // disabled clients are excluded.
 pub fn pending_app_bound(scope:Scope,actor_id:str) -> bool needs {sql.Db} fails {sql.Error} {
     let ws=scope.workspace_id
-    let bound=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegations d WHERE d.workspace_id=$ws AND d.actor_id=$actor_id AND (d.service_actor_id IS NOT NULL OR EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.user_id=m.user_id WHERE m.workspace_id=$ws AND m.user_id=d.owner_user_id AND m.active=${db_bool(true)} AND u.active=${db_bool(true)}))")?
+    let bound=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM delegations d WHERE d.workspace_id=$ws AND d.actor_id=$actor_id AND ((d.service_actor_id IS NOT NULL AND EXISTS (SELECT 1 FROM service_identities si WHERE si.workspace_id=$ws AND si.actor_id=d.actor_id AND si.active=${db_bool(true)})) OR (d.owner_user_id IS NOT NULL AND EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.user_id=m.user_id JOIN actors h ON h.user_id=d.owner_user_id AND h.kind='human' AND h.active=${db_bool(true)} WHERE m.workspace_id=$ws AND m.user_id=d.owner_user_id AND m.active=${db_bool(true)} AND u.active=${db_bool(true)})))")?
     if bound==0i64 {return false}
     let clients=scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM mcp_oauth_clients WHERE actor_id=$actor_id")?
     if clients==0i64 {return true}

@@ -19,6 +19,8 @@ priv struct Input {
     audience:Option<str>,
     limit:Option<i64>,
     item:Option<str>,
+    profile:Option<str>,
+    prepare:Option<bool>,
 }
 @derive(std.Json)
 priv struct Output {status:u16,headers:str,body:str,statements:u64,elapsed_us:u64}
@@ -37,6 +39,7 @@ priv layer Probe(c:plasma.api.plasma.Config):http.App needs {std.sys.Process,sql
 priv fn schema() needs {sql.Db} fails {sql.Error} {
     let _=sql.tx_write(|mut tx:sql.Tx| -> u8 {
         for batch in [plasma.db.sqlite.initial_schema(),plasma.db.sqlite.grant_can_migration(),plasma.db.sqlite.board_grants_migration(),plasma.db.sqlite.schema_registry_migration(),plasma.db.sqlite.accounts_events_migration(),plasma.db.sqlite.grant_lifetime_migration(),plasma.db.searchnorm.migration(false)] { for s in batch {let _=tx.exec(sql"${sql.frag(s)}")?} }
+        let _=tx.exec(sql"CREATE TABLE mcp_oauth_clients(client_id TEXT PRIMARY KEY NOT NULL, actor_id TEXT NOT NULL REFERENCES actors(actor_id), display_name TEXT NOT NULL, redirect_uris_json TEXT NOT NULL, scopes_json TEXT NOT NULL, active BOOLEAN NOT NULL)")?
         0
     })?
 }
@@ -51,9 +54,14 @@ priv fn dispatch_inner(input:Input,args:Vec<str>,conf:plasma.api.admin.Config)->
         "inbox_page"=>{
             try {
                 let rid=plasma.auth.trust.new_token()?
-                let v=plasma.auth.agents.authenticate_local(input.workspace??"",input.token??"",input.audience??"urn:plasma:cli",.Cli,rid)?
-                let page=plasma.messages.inbox_delegated(v,rid,plasma.messages.InboxQuery{state:"all",label:.None},.None,input.limit??50i64)?
-                let body=if page.next is .Some(_) {"{\"older\":true,\"items\":${std.json.encode(page.items)}}"} else {"{\"older\":false,\"items\":${std.json.encode(page.items)}}"}
+                let base=plasma.auth.agents.authenticate_local(input.workspace??"",input.token??"",input.audience??"urn:plasma:cli",.Cli,rid)?
+                let selected=if input.profile is .Some(name) {
+                    plasma.auth.agents.with_profile(base.clone(),name,.None) ?? fail plasma.auth.agents.Error.InvalidInput
+                } else {base}
+                if input.prepare??false {plasma.messages.inbox_prepare(.Delegated(selected.clone()),rid.clone(),input.workspace??"")?}
+                let page=plasma.messages.inbox_delegated(selected,rid,plasma.messages.InboxQuery{state:"all",label:.None},.None,input.limit??50i64)?
+                let more=if page.next is .Some(_) {true} else {false}
+                let body="{\"older\":${more},\"unread\":${page.unread},\"items\":${std.json.encode(page.items)}}"
                 Output{status:200u16,headers:"",body,statements:0u64,elapsed_us:0u64}
             } catch {
                 plasma.auth.agents.Error.RevokedCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.NotFound | plasma.auth.policy.AuthError.RevokedCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.AuthRequired => page_error(401u16,"unauthorized"),

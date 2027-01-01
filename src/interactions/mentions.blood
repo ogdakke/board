@@ -160,7 +160,7 @@ priv fn pending_principal_rule(scope:plasma.db.sqlite.Scope,principal:str,a:plas
         return m.active
     }
     if a.kind=="agent" || a.kind=="service" {
-        return plasma.db.sqlite.pending_app_bound(scope,principal)
+        return plasma.db.sqlite.pending_app_bound(scope,principal)?
     }
     false
 }
@@ -179,9 +179,9 @@ priv fn pending_recipient(scope:plasma.db.sqlite.Scope,actor:str) -> bool needs 
         if principal==actor || plasma.auth.accounts.profile_path(principal.clone()) is .Some(_) ||
            plasma.auth.profile.actor_id(principal.clone(),canonical)!=actor {return false}
         let .Some(p)=plasma.db.sqlite.auth_actor(scope,principal.clone())? else {return false}
-        return pending_principal_rule(scope,principal,p)
+        return pending_principal_rule(scope,principal,p)?
     }
-    pending_principal_rule(scope,actor,a)
+    pending_principal_rule(scope,actor,a)?
 }
 
 // Park a hidden arrival in a synthetic old-binary-invisible row (reasons

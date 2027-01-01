@@ -66,6 +66,17 @@ class Intake(unittest.TestCase):
         with sqlite3.connect(self.db) as db:
             for statement, params in statements:
                 db.execute(statement, params)
+    def add_app_profile(self,principal,name="Watcher"):
+        path=name.lower();actor=principal+"+"+path
+        self.bulk_execute([
+            ("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",(actor,"agent",None,"pf_"+actor[-12:],name,None,True)),
+            ("INSERT INTO workspace_profiles(workspace_id,actor_id,principal_id) VALUES(?,?,?)",(self.ws,actor,principal)),
+        ])
+        return actor
+    def pending_count(self,actor):
+        return self.sql("SELECT count(*) FROM inbox WHERE workspace_id=? AND actor_id=? AND reasons_json='[]' AND snoozed_until_ms<0 AND item_id LIKE ?",(self.ws,actor,"@pending:%"))[0][0]
+    def follow_thread(self,actor,root):
+        self.bulk_execute([("INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES(?,?,?,?,?,?,?)",(self.ws,actor,"thread",root,int(time.time()*1000),False,"asked"))])
     def make_reader(self,kind,owner_user=None,scopes=None):
         if scopes is None:
             scopes=["board:read","inbox:read","inbox:write","actor:read","message:write","interaction:write","task:read","task:work","task:manage","attachment:write","events:read"]
@@ -862,7 +873,7 @@ class Intake(unittest.TestCase):
         # Snooze hides out of list and count; arrival wakes; far future accepted; past refused.
         until = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1100)).strftime("%Y-%m-%dT%H:%M:%SZ")
         sn = self.req(inbox + "/snooze", {"id": root, "until": until})["item"]
-        self.assertEqual(sn["snoozed"], until)
+        self.assertEqual(sn["snoozed"], until[:-1]+".000Z")
         self.assertEqual(self.req(inbox)["items"], [])
         self.assertEqual(self.req(inbox)["unread"], 0)
         self.error(inbox + "/snooze", 400, "invalid_request", {"id": root, "until": "2020-01-01T00:00:00Z"})
@@ -1129,5 +1140,183 @@ class Intake(unittest.TestCase):
         self.req(tasks + "/" + done + "/complete", {"epoch": close["claim"]["epoch"], "token": close["claim"]["token"]})
         made_ready = self.req(tasks, {"channel": "work", "text": "made ready", "needs": [done]})["task"]["id"]
         self.assertNotIn(made_ready, [i["thread"] for i in self.req(inbox)["items"]])
+
+
+    def test_intake2b_human_profile_parked_and_not_inactive(self):
+        # Human profiles are the person's own actor+path; a hidden arrival is
+        # parked for an active member's profile (the 315f27c regression
+        # rejected human principals), but not when the user, membership or
+        # human actor is inactive.
+        posts=self.route("/messages");inbox=self.route("/me/inbox")
+        owner=self.owner
+        self.channel("secret")
+        ch=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"secret"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,ch))
+        member=self.member();mid=member[2]
+        uid=self.sql("SELECT users.user_id FROM users JOIN actors ON actors.user_id=users.user_id WHERE actors.actor_id=?",(mid,))[0][0]
+        self.bulk_execute([
+            ("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,ch,owner[2])),
+            ("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,ch,mid)),
+        ])
+        hdr="x-board-profile: Watcher\r\n";prof=mid+"+watcher"
+        self.switch(owner)
+        root=self.req(posts,{"channel":"secret","text":"profile root"})["message"]["id"]
+        self.switch(member)
+        self.req(inbox+"/follow",{"thread":root},extra=hdr)
+        self.assertEqual(len(self.sql("SELECT 1 FROM workspace_profiles WHERE workspace_id=? AND actor_id=?",(self.ws,prof))),1)
+        self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?",(self.ws,ch,mid))
+        self.switch(owner)
+        hidden_reply=self.req(posts,{"re":root,"text":"hidden profile reply"})["message"]["id"]
+        hidden_mention=self.req(posts,{"channel":"secret","text":f"@[{prof}] hidden profile mention"})
+        self.assertGreaterEqual(self.pending_count(prof),1)
+        self.sql("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,ch,mid))
+        self.switch(member)
+        page=self.req(inbox,extra=hdr)
+        roots=[i["thread"] for i in page["items"]]
+        self.assertIn(root,roots)
+        self.assertIn(hidden_mention["message"]["id"],roots)
+        # Same profile, but inactive user/membership/human actor must not park.
+        for cond in ("user","membership","human"):
+            cpath=f"sec-{cond}"
+            self.switch(owner);self.channel(cpath)
+            cid=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,cpath))[0][0]
+            self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,cid))
+            self.bulk_execute([
+                ("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,cid,owner[2])),
+                ("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,cid,mid)),
+            ])
+            self.switch(owner)
+            r=self.req(posts,{"channel":cpath,"text":f"root {cond}"})["message"]["id"]
+            self.switch(member)
+            self.req(inbox+"/follow",{"thread":r},extra=hdr)
+            self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?",(self.ws,cid,mid))
+            if cond=="user": self.sql("UPDATE users SET active=? WHERE user_id=?",(False,uid))
+            elif cond=="membership": self.sql("UPDATE memberships SET active=? WHERE workspace_id=? AND user_id=?",(False,self.ws,uid))
+            else: self.sql("UPDATE actors SET active=? WHERE actor_id=?",(False,mid))
+            self.switch(owner)
+            mroot=self.req(posts,{"channel":cpath,"text":f"@[{prof}] hidden {cond}"})["message"]["id"]
+            self.req(posts,{"re":r,"text":f"hidden reply {cond}"})
+            self.assertEqual(self.pending_count(prof),0,(cond,self.pending_count(prof)))
+            if cond=="user": self.sql("UPDATE users SET active=? WHERE user_id=?",(True,uid))
+            elif cond=="membership": self.sql("UPDATE memberships SET active=? WHERE workspace_id=? AND user_id=?",(True,self.ws,uid))
+            else: self.sql("UPDATE actors SET active=? WHERE actor_id=?",(True,mid))
+            self.sql("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,cid,mid))
+            self.switch(member)
+            after=self.req(inbox,extra=hdr)
+            seen={i["thread"] for i in after["items"]}
+            self.assertNotIn(r,seen,cond);self.assertNotIn(mroot,seen,cond)
+
+    def test_intake2b_app_actor_and_profile_parked_on_revoked_or_expired_delegation(self):
+        # Board 4909290067f3c647939959e795be4f6fce93d401
+        # test/inbox.test.ts:204-225 and :265-291: the reader's future grant
+        # is checked when they ask; while no grant is active the principal
+        # still exists, so hidden thread/mention arrivals are kept and found
+        # again after a grant is restored. All delegation rows of an app are
+        # revoked or expired here, and parking still occurs because the
+        # active actor/client/owner workspace binding remains.
+        posts=self.route("/messages");inbox=self.route("/me/inbox")
+        owner=self.owner
+        self.channel("secret")
+        for mode in ("revoked","expired"):
+            reader=self.make_reader("agent");prof=self.add_app_profile(reader["actor"])
+            self.switch(owner)
+            root_a=self.req(posts,{"channel":"secret","text":f"{mode} app root"})["message"]["id"]
+            root_p=self.req(posts,{"channel":"secret","text":f"{mode} profile root"})["message"]["id"]
+            self.follow_thread(reader["actor"],root_a);self.follow_thread(prof,root_p)
+            if mode=="revoked":
+                self.sql("UPDATE delegations SET revoked_ms=? WHERE workspace_id=? AND grant_id=?",(int(time.time()*1000),self.ws,reader["grant"]))
+            else:
+                self.sql("UPDATE delegations SET expires_ms=? WHERE workspace_id=? AND grant_id=?",(1,self.ws,reader["grant"]))
+            self.switch(owner)
+            self.req(posts,{"re":root_a,"text":"hidden app reply"})
+            mention_a=self.req(posts,{"channel":"secret","text":f"@[{reader['actor']}] hidden app mention"})["message"]["id"]
+            self.req(posts,{"re":root_p,"text":"hidden profile reply"})
+            mention_p=self.req(posts,{"channel":"secret","text":f"@[{prof}] hidden profile mention"})["message"]["id"]
+            self.assertGreaterEqual(self.pending_count(reader["actor"]),2,(mode,self.pending_count(reader["actor"])))
+            self.assertGreaterEqual(self.pending_count(prof),2,(mode,self.pending_count(prof)))
+            if mode=="revoked":
+                self.sql("UPDATE delegations SET revoked_ms=NULL WHERE workspace_id=? AND grant_id=?",(self.ws,reader["grant"]))
+            else:
+                self.sql("UPDATE delegations SET expires_ms=? WHERE workspace_id=? AND grant_id=?",(int(time.time()*1000)+3600000,self.ws,reader["grant"]))
+            raw=self.call("inbox_page",workspace=self.ws,token=reader["token"],audience=reader["audience"],limit=50,prepare=True)
+            self.assertEqual(raw["status"],200,raw)
+            roots={i["root"] for i in json.loads(raw["body"])["items"]}
+            self.assertIn(root_a,roots);self.assertIn(mention_a,roots)
+            rawp=self.call("inbox_page",workspace=self.ws,token=reader["token"],audience=reader["audience"],limit=50,profile="Watcher",prepare=True)
+            self.assertEqual(rawp["status"],200,rawp)
+            roots_p={i["root"] for i in json.loads(rawp["body"])["items"]}
+            self.assertIn(root_p,roots_p);self.assertIn(mention_p,roots_p)
+            self.assertNotIn(root_a,roots_p);self.assertNotIn(mention_p,roots)
+
+    def test_intake2b_app_actor_and_profile_not_parked_when_inactive(self):
+        posts=self.route("/messages")
+        owner=self.owner
+        self.channel("inactive")
+        owner_uid=self.sql("SELECT user_id FROM users LIMIT 1")[0][0]
+        human_owner=self.sql("SELECT actor_id FROM actors WHERE user_id=? AND kind='human'",(owner_uid,))[0][0]
+        for cond in ("actor","client","owner"):
+            reader=self.make_reader("agent",owner_user=owner_uid);prof=self.add_app_profile(reader["actor"])
+            self.switch(owner)
+            root_a=self.req(posts,{"channel":"inactive","text":f"{cond} app root"})["message"]["id"]
+            root_p=self.req(posts,{"channel":"inactive","text":f"{cond} profile root"})["message"]["id"]
+            self.follow_thread(reader["actor"],root_a);self.follow_thread(prof,root_p)
+            poster=owner
+            if cond=="actor":
+                self.sql("UPDATE actors SET active=? WHERE actor_id=?",(False,reader["actor"]))
+            elif cond=="client":
+                self.bulk_execute([("INSERT INTO mcp_oauth_clients(client_id,actor_id,display_name,redirect_uris_json,scopes_json,active) VALUES(?,?,?,?,?,?)",("client_"+secrets.token_hex(8),reader["actor"],"Disabled","[]","[]",False))])
+            else:
+                poster=self.member()
+                self.sql("UPDATE actors SET active=? WHERE actor_id=?",(False,human_owner))
+            self.switch(poster)
+            self.req(posts,{"re":root_a,"text":f"hidden {cond} app reply"})
+            self.req(posts,{"channel":"inactive","text":f"@[{reader['actor']}] hidden {cond} app mention"})
+            self.req(posts,{"re":root_p,"text":f"hidden {cond} profile reply"})
+            self.req(posts,{"channel":"inactive","text":f"@[{prof}] hidden {cond} profile mention"})
+            self.assertEqual(self.pending_count(reader["actor"]),0,(cond,"actor",self.pending_count(reader["actor"])))
+            self.assertEqual(self.pending_count(prof),0,(cond,"profile",self.pending_count(prof)))
+            if cond=="actor": self.sql("UPDATE actors SET active=? WHERE actor_id=?",(True,reader["actor"]))
+            elif cond=="client": self.sql("DELETE FROM mcp_oauth_clients WHERE actor_id=?",(reader["actor"],))
+            else: self.sql("UPDATE actors SET active=? WHERE actor_id=?",(True,human_owner))
+
+    def test_intake2b_hidden_visibility_rechecked_on_read(self):
+        # While a restricted channel is unreadable, hidden arrivals are not
+        # shown and a read passes them over (no leak, no later resurrection);
+        # after access returns, only newly written news arrives.
+        posts=self.route("/messages")
+        owner=self.owner
+        self.channel("secret")
+        ch=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"secret"))[0][0]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,ch))
+        self.sql("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,ch,owner[2]))
+        reader=self.make_reader("agent")
+        self.switch(owner)
+        root=self.req(posts,{"channel":"secret","text":"restricted root"})["message"]["id"]
+        self.follow_thread(reader["actor"],root)
+        hidden_reply=self.req(posts,{"re":root,"text":"restricted hidden reply"})
+        hidden_mention=self.req(posts,{"channel":"secret","text":f"@[{reader['actor']}] restricted hidden mention"})["message"]["id"]
+        self.assertEqual(set(hidden_reply),{"message"})
+        self.assertGreaterEqual(self.pending_count(reader["actor"]),2)
+        raw=self.call("inbox_page",workspace=self.ws,token=reader["token"],audience=reader["audience"],limit=50,prepare=True)
+        self.assertEqual(raw["status"],200,raw)
+        body=json.loads(raw["body"])
+        self.assertEqual(body["items"],[]);self.assertEqual(body["unread"],0)
+        self.assertEqual(self.pending_count(reader["actor"]),0)
+        self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='inbox.item' AND subject_id=?",(hidden_mention,))[0][0],0)
+        # Add the ACL; old hidden arrivals remain passed over.
+        human=self.sql("SELECT actor_id FROM actors WHERE user_id=(SELECT user_id FROM users LIMIT 1) AND kind='human'")[0][0]
+        self.sql("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,ch,human))
+        raw2=self.call("inbox_page",workspace=self.ws,token=reader["token"],audience=reader["audience"],limit=50,prepare=True)
+        self.assertEqual(raw2["status"],200,raw2)
+        body2=json.loads(raw2["body"])
+        self.assertEqual(body2["items"],[]);self.assertEqual(body2["unread"],0)
+        # A new reply after access returns arrives normally.
+        self.switch(owner);new_reply=self.req(posts,{"re":root,"text":"after access"})
+        raw3=self.call("inbox_page",workspace=self.ws,token=reader["token"],audience=reader["audience"],limit=50,prepare=True)
+        self.assertEqual(raw3["status"],200,raw3)
+        body3=json.loads(raw3["body"])
+        self.assertEqual({i["root"] for i in body3["items"]},{root})
+        self.assertNotIn(hidden_mention,{i["root"] for i in body3["items"]})
+        self.assertGreaterEqual(body3["unread"],1)
 
 if __name__=="__main__":unittest.main(verbosity=2)
