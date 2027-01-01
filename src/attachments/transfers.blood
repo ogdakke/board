@@ -54,12 +54,14 @@ pub fn mint(v:plasma.auth.agents.VerifiedAccess,rid:str,what:Mint,limit:u64,mast
     try {
         match what {
             .Upload(file)=>{
-                if !upload_name_ok(file.name) || !media_ok(file.media) {fail Error.InvalidAttachment}
+                if file.size==0u64 {fail Error.InvalidRequest}
+                let name=upload_name(file.name)?
+                let media=normalize_media(file.media)
                 if !plasma.storage.local.valid_sha256(file.sha256) {fail Error.InvalidRequest}
                 if file.size>limit || file.size>MAX_FILE {fail Error.TooLarge}
                 let now=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->i64 {let _=authorize_upload_channel(scope,who,rid,file.channel)?;plasma.db.sqlite.clock_ms(scope)})?
-                let id=plasma.auth.trust.new_token()?
-                let request=seal(master,origin,Ticket{upload:true,credential:credential(v)?,workspace:ws.clone(),id:id.clone(),channel:file.channel.clone(),name:file.name.clone(),media:file.media.clone(),size:file.size,sha256:file.sha256.clone(),expires_ms:now+TRANSFER_MS,profile_name:plasma.auth.agents.profile_name(v),profile_avatar:plasma.auth.agents.profile_avatar(v)})?
+                let id=new_attachment_id()?
+                let request=seal(master,origin,Ticket{upload:true,credential:credential(v)?,workspace:ws.clone(),id:id.clone(),channel:file.channel.clone(),name:name.clone(),media:media.clone(),size:file.size,sha256:file.sha256.clone(),expires_ms:now+TRANSFER_MS,profile_name:plasma.auth.agents.profile_name(v),profile_avatar:plasma.auth.agents.profile_avatar(v)})?
                 Transfer{id,attachment:.None,sha256:file.sha256.clone(),request}
             },
             .Download(id)=>{

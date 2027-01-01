@@ -21,17 +21,110 @@ priv fn remote_error(e:plasma.storage.s3.Error)->Error {
     match e {.Forbidden=>.Forbidden,.LimitExceeded=>.TooLarge,.UnknownCommit=>.UnknownCommit,.AlreadyExists=>.Corrupt,.InvalidContent | .InvalidKey | .Corrupt | .InvalidRange=>.Corrupt,.Cancelled=>.Cancelled,.NotFound=>.NotFound,_=>.Unavailable}
 }
 priv fn same(a:Info,b:Info)->bool {a.key==b.key && a.size==b.size && a.sha256==b.sha256}
+// Pinned Board contract/files.ts: ECMAScript whitespace, fileName, fileNameProblem,
+// and mediaType. Names are stored normalized; legacy metadata still reads.
+priv fn js_space(cp:u32)->bool {
+    cp==9u32||(cp>=10u32&&cp<=13u32)||cp==32u32||cp==160u32||cp==5760u32||(cp>=8192u32&&cp<=8202u32)||cp==8232u32||cp==8233u32||cp==8239u32||cp==8287u32||cp==12288u32||cp==65279u32
+}
+priv fn invisible(cp:u32)->bool {
+    cp==173u32||(cp>=1536u32&&cp<=1541u32)||cp==1564u32||cp==1757u32||cp==1807u32||(cp>=2192u32&&cp<=2193u32)||cp==2274u32||cp==6158u32||
+    (cp>=8203u32&&cp<=8207u32)||(cp>=8232u32&&cp<=8238u32)||(cp>=8288u32&&cp<=8292u32)||(cp>=8294u32&&cp<=8303u32)||cp==65279u32||(cp>=65529u32&&cp<=65531u32)||
+    cp==69837u32||cp==69838u32||(cp>=78848u32&&cp<=78863u32)||(cp>=113792u32&&cp<=113795u32)||(cp>=119155u32&&cp<=119162u32)||cp==917505u32||(cp>=917536u32&&cp<=917631u32)
+}
+priv fn has_invisible(s:str)->bool {
+    let b:[u8]=s;let cp=0u32;let left=0u8
+    for c in b {
+        if c<128u8 {cp=c.to_u32();left=0u8}
+        else if c>=240u8 {cp=(c&7u8).to_u32();left=3u8}
+        else if c>=224u8 {cp=(c&15u8).to_u32();left=2u8}
+        else if c>=192u8 {cp=(c&31u8).to_u32();left=1u8}
+        else {cp=(cp<<6u32)|(c&63u8).to_u32();left-=1u8}
+        if left==0u8 && invisible(cp) {return true}
+    }
+    false
+}
+priv fn filename_cps(bytes:[u8])->Vec<u32> {
+    let cps:Vec<u32>=[]
+    let cp=0u32;let left=0u8
+    for c in bytes {
+        if c<128u8 {cp=c.to_u32();left=0u8}
+        else if c>=240u8 {cp=(c&7u8).to_u32();left=3u8}
+        else if c>=224u8 {cp=(c&15u8).to_u32();left=2u8}
+        else if c>=192u8 {cp=(c&31u8).to_u32();left=1u8}
+        else {cp=(cp<<6u32)|(c&63u8).to_u32();left-=1u8}
+        if left==0u8 {cps.push(cp)}
+    }
+    cps
+}
+priv fn append_cp(mut out:std.bytes.Bytes,cp:u32) {
+    if cp<128u32 {out.push_byte(cp.to_u8())}
+    else if cp<2048u32 {out.push_byte((192u32|(cp>>6u32)).to_u8());out.push_byte((128u32|(cp&63u32)).to_u8())}
+    else if cp<65536u32 {out.push_byte((224u32|(cp>>12u32)).to_u8());out.push_byte((128u32|((cp>>6u32)&63u32)).to_u8());out.push_byte((128u32|(cp&63u32)).to_u8())}
+    else {out.push_byte((240u32|(cp>>18u32)).to_u8());out.push_byte((128u32|((cp>>12u32)&63u32)).to_u8());out.push_byte((128u32|((cp>>6u32)&63u32)).to_u8());out.push_byte((128u32|(cp&63u32)).to_u8())}
+}
+priv fn normalize_name(raw:str)->str {
+    let b:[u8]=raw
+    let start=0u64
+    let i=0u64
+    while i<b.len {
+        if b[i]==47u8||b[i]==92u8 {start=i+1u64}
+        i+=1u64
+    }
+    let kept=std.bytes.Bytes.with_capacity(b.len-start)
+    for j in start..b.len {let c=b[j];if c>=32u8&&c!=127u8 {kept.push_byte(c)}}
+    let cps=filename_cps(kept.view_of())
+    let first=0u64;while first<cps.len() && js_space(cps.get(first) ?? 0u32) {first+=1u64}
+    let last=cps.len();while last>first && js_space(cps.get(last-1u64) ?? 0u32) {last-=1u64}
+    let out=std.bytes.Bytes.with_capacity((last-first)*4u64)
+    let units=0u64
+    let at=first
+    while at<last {
+        let cp=cps.get(at) ?? 0u32
+        let width=if cp>=65536u32 {2u64} else {1u64}
+        if units+width>255u64 {break}
+        append_cp(mut out,cp)
+        units+=width
+        at+=1u64
+    }
+    if units==0u64 {return "file"}
+    (try out.into_str()).ok() ?? "file"
+}
 priv fn name_ok(s:str)->bool {
+    let b:[u8]=s
+    if b.len==0u64 || b.len>1020u64 || s=="." || s==".." {return false}
+    let units=0u64
+    for c in b {
+        if c<32u8 || c==127u8 || c==47u8 || c==92u8 {return false}
+        if c<128u8 || c>=192u8 {units+=if c>=240u8 {2u64} else {1u64}}
+    }
+    units<=255u64
+}
+// New uploads take Board's normalized basename and reject dotfiles/invisible marks.
+pub fn upload_name(raw:str)->str fails {Error} {
+    let name=normalize_name(raw)
+    if std.text.starts_with(name,".") || has_invisible(name) {fail Error.InvalidAttachment}
+    name
+}
+priv fn media_ok(s:str)->bool {
+    let b:[u8]=s
+    if b.len==0u64 || b.len>255u64 {return false}
+    let slash=0u64
+    for c in b {
+        if c==47u8 {slash+=1u64}
+        else if !((c>=48u8 && c<=57u8)||(c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||c==33u8||c==35u8||c==36u8||c==38u8||c==43u8||c==45u8||c==46u8||c==94u8||c==95u8) {return false}
+    }
+    slash==1u64 && b[0]!=47u8 && b[b.len-1u64]!=47u8
+}
+// Prior deployments signed tickets after validating with the desktop-era
+// name/media predicates below. Those tickets remain redeemable until expiry;
+// validate them at the ticket boundary, then store the normalized value.
+priv fn legacy_ticket_name_valid(s:str)->bool {
     let b:[u8]=s
     if b.len==0u64 || b.len>255u64 || s=="." || s==".." {return false}
     for c in b {if c<32u8 || c==127u8 || c==47u8 || c==92u8 {return false}}
-    true
+    !std.text.trim(s).starts_with(".")
 }
-// Stored legacy metadata remains readable; new uploads cannot request a dotfile.
-priv fn upload_name_ok(s:str)->bool {
-    name_ok(s) && !std.text.trim(s).starts_with(".")
-}
-priv fn media_ok(s:str)->bool {
+priv fn legacy_media_valid(s:str)->bool {
     let b:[u8]=s
     if b.len==0u64 || b.len>128u64 {return false}
     let slash=0u64
@@ -40,6 +133,61 @@ priv fn media_ok(s:str)->bool {
         else if !((c>=48u8 && c<=57u8)||(c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||c==33u8||c==35u8||c==36u8||c==38u8||c==43u8||c==45u8||c==46u8||c==94u8||c==95u8) {return false}
     }
     slash==1u64 && b[0]!=47u8 && b[b.len-1u64]!=47u8
+}
+priv fn ticket_name(raw:str)->str fails {Error} {
+    let current:Result<str,Error>=try { upload_name(raw)? }
+    match current {
+        .Ok(n)=>{
+            if n==raw {return n.clone()}
+            if legacy_ticket_name_valid(raw) {return n.clone()}
+            fail Error.InvalidAttachment
+        },
+        .Err(Error.InvalidAttachment)=>{
+            if legacy_ticket_name_valid(raw) {return raw.clone()}
+            fail Error.InvalidAttachment
+        },
+        .Err(e)=>fail e,
+    }
+}
+priv fn ticket_media(raw:str)->str fails {Error} {
+    let normalized=normalize_media(raw)
+    if normalized==raw {return normalized}
+    if legacy_media_valid(raw) {return normalized}
+    fail Error.InvalidAttachment
+}
+// Pinned Board mediaType: strip parameters, trim, lowercase, or octet-stream.
+pub fn normalize_media(raw:str)->str {
+    let b:[u8]=raw
+    let end=0u64
+    while end<b.len && b[end]!=59u8 {end+=1u64}
+    let cps=filename_cps(b[0u64..end])
+    let first=0u64;while first<cps.len() && js_space(cps.get(first) ?? 0u32) {first+=1u64}
+    let last=cps.len();while last>first && js_space(cps.get(last-1u64) ?? 0u32) {last-=1u64}
+    if last<=first {return "application/octet-stream"}
+    let out=std.bytes.Bytes.with_capacity(last-first)
+    let before=true
+    let first_char=true
+    let slash=0u64
+    let at=first
+    while at<last {
+        let raw_cp=cps.get(at) ?? 0u32
+        if raw_cp>=128u32 {return "application/octet-stream"}
+        let cp=if raw_cp>=65u32&&raw_cp<=90u32 {raw_cp+32u32} else {raw_cp}
+        if cp==47u32 {
+            if first_char||!before {return "application/octet-stream"}
+            slash+=1u64;if slash>1u64 {return "application/octet-stream"}
+            before=false;first_char=true;out.push_byte(47u8)
+            at+=1u64;continue
+        }
+        let alnum=(cp>=48u32&&cp<=57u32)||(cp>=97u32&&cp<=122u32)
+        let allowed=cp==33u32||cp==35u32||cp==36u32||cp==38u32||cp==43u32||cp==45u32||cp==46u32||cp==94u32||cp==95u32
+        if !alnum && (first_char||!allowed) {return "application/octet-stream"}
+        first_char=false
+        out.push_byte(cp.to_u8())
+        at+=1u64
+    }
+    if slash!=1u64 || first_char || out.len()>255u64 {return "application/octet-stream"}
+    (try out.into_str()).ok() ?? "application/octet-stream"
 }
 priv fn view_of(a:plasma.db.sqlite.Attachment)->AttachmentView fails {Error} {
     let size=a.size ?? fail Error.Corrupt
@@ -175,12 +323,29 @@ priv fn authorize_upload_channel(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,p
     if a.actor_id!=actor_id(p) {fail Error.Forbidden}
     c
 }
-pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
-    upload_as(p,rid,ws,plasma.auth.trust.new_token()?,path,name,media,data,access,limit,deadline,cancelled)?
+// 128 random bits, base64url, never starting with '-' (a command-line flag).
+pub fn new_attachment_id()->str needs {plasma.auth.trust.Native} fails {plasma.auth.trust.Error} {
+    loop {
+        let token=plasma.auth.trust.new_token()?
+        let b:[u8]=token
+        if b.len>=22u64 && b[0u64]!=45u8 {
+            let id=std.text.from_utf8_slice(b[0u64..22u64]) ?? fail plasma.auth.trust.Error.Unavailable
+            return id
+        }
+    }
 }
-// The caller picks the ID so one transfer can never create two files.
+pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    let name=upload_name(name)?
+    let media=normalize_media(media)
+    upload_as(p,rid,ws,new_attachment_id()?,path,name,media,data,access,limit,deadline,cancelled)?
+}
+// The caller picks the ID so one transfer can never create two files. Sealed
+// tickets from the prior mint may carry old-valid unnormalized fields; they
+// are validated at this boundary and stored normalized.
 priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
-    if !upload_name_ok(name) || !media_ok(media) {fail Error.InvalidAttachment}
+    if data.len==0u64 {fail Error.InvalidRequest}
+    let name=ticket_name(name)?
+    let media=ticket_media(media)?
     if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
     if limit==0u64 || data.len>limit || data.len>MAX_FILE {fail Error.TooLarge}
     let _=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?
