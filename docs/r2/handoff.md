@@ -10,11 +10,21 @@ unimplemented providers. C7 contract revision 5af89a382555cf639478e65be491e3962c
 - Translate R1 immutable validated server configuration into `Limits` (IPv4
   host-order bits; milliseconds; explicit port). `Limits.native()` rejects
   invalid inputs and returns pinned HTTP `ServerConfig`; no reuseport.
-  Select a connection limit satisfying the 512 MiB aggregate decoded-body
-  allowance (`max_connections * max_request_bytes`), at most 256 connections,
-  at most `max_connections` concurrent application operations. Defaults 16
-  connections and 8 operations. Decrease to 8/8 for 64 MiB request cap.
-  This is a decoded-wire reservation ceiling, not an exact RSS guarantee;
+  Keep a browser-usable connection floor (agreed 16 request connections,
+  maximum 256; with the SSE branch's 16 stream connections and 8 headroom
+  slots the native listener total is 40, fitting the 768 MiB container;
+  at most `max_connections` concurrent application operations; default 8
+  operations). The 512 MiB aggregate decoded-body budget is enforced before
+  body read by `Control.try_reserve_body` on matched route body plans: reserve
+  `min(Content-Length, route limit)` when a non-chunked request declares a
+  valid length, otherwise the route cap. Holds release in `on_close`, or
+  expire at that request's deadline when a peer closes mid-body (the native
+  exchange omits close callbacks there); idle keep-alive, long-poll and SSE
+  connections do not consume body budget. Excess connections wait in the
+  kernel accept queue (`queue_at_cap: true`) instead of being reset; health
+  probes queue behind held slots and answer once a slot frees. Over-budget
+  body requests get clean 503 with `Retry-After: 1`. This is a decoded-wire
+  reservation ceiling, not an exact RSS guarantee;
   chunk framing, headers, response/worker pools and native buffers also use
   memory. Configure container memory independently. The native parser bounds
   request header bytes/lines, decoded body, chunked framing, arrival and
