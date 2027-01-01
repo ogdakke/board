@@ -1,6 +1,56 @@
 # Returning Board's `source:kind:id` principal from `/me`
 
-Status: proposal only. No code changes accompany this document.
+Status: proposal only. No code changes accompany this document. Sent to Sol before
+any implementation, as requested.
+
+## Source anchors (pinned Board 4909290, merged main 4a9ed59)
+
+Board:
+
+- `packages/board/src/server/a2.ts:562-578`: `/me` returns `principal:
+  principal.id` (`:568`) and `actor: actor.id` (`:567`).
+- `packages/board/src/client/client.ts:372-383`: `creatorOf` splits
+  `me.principal` as `source:kind:id[:environment]`; user -> `{kind:"user",
+  userId}` with embedded colons preserved (`:378`); project ->
+  `{kind:"project", project, environments:[environment]}` (`:379`), otherwise
+  `no_own_principal` (`:380-382`).
+- `packages/board/src/server/tokens.ts:194-200`: principal IDs are
+  `local:user:<sub>` (`:196`) and `vercel:project:<project_id>:<environment>`
+  (`:200`).
+- `packages/board/src/server/actors.ts:64-82`: profile actor ID is
+  `<principal.id>+<profile>` (`:66`); author is `{actor: id, principal:
+  principal.id, profile}` (`:80`).
+- `packages/board/src/cli/main.ts:750-756`: `selfFlags` splits the same
+  principal form into `--user`/`--project`/`--app` lockout recovery flags.
+- `packages/board/src/cli/main.ts:2842-2843`: profile actor IDs for task
+  assignment are `${principal}+${profile.toLowerCase()}`.
+
+Plasma (merged main 4a9ed59 + atlas-2):
+
+- `src/api/plasma/identity.blood:3-19`: `/me` returns `principal =
+  who.actor.actor_id` for both profiles (`:8`) and roots (`:12`); `actor` is
+  the profile or root actor ID.
+- `src/auth/profile/profile.blood:85-94` and
+  `src/auth/accounts/accounts.blood:81-82`: `principal_of` strips `+` and
+  returns the root opaque actor ID.
+- `src/api/plasma/plasma.blood:372`, `src/messages/messages.blood:441-442,464`:
+  message `by.principal` comes from `principal_of(actor_id)`; events use the
+  same derivation at `src/api/plasma/events.blood:70,100` and
+  `src/api/plasma/plasma.blood:822`.
+- `src/api/plasma/plasma.blood:199-220`: sealed cursor scope includes
+  `user_id`, `actor_id`, `credential_id`, workspace; `events.blood:53` checks
+  the same tuple; `src/events/delivery/delivery.blood:31-36,44-57` seals
+  `actor`, `credential`, and `grant`.
+- `src/api/plasma/governance.blood:3-20,54-58`: user grants store
+  `principal_key = userId`; `governance/read.blood:24-25` matches `user_id`;
+  project/app principal support is absent from the grant kinds.
+- `src/cli/board_commands.blood:375-403`: native private-channel creator parser
+  already accepts Board's `source:kind:id` shape and fails closed otherwise.
+- `src/cli/board_tasks.blood:38-40,360,495,615-619,675`: native task/profile
+  assignment builds `${me.principal}+profile`.
+- `src/cli/mcp.blood:117-150` and `src/mcp/tools/tools.blood:31,478,538`:
+  probe/profile identity uses `board_identity_get` with `principal` in its
+  output schema.
 
 ## Present shape
 
