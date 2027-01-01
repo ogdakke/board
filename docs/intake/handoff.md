@@ -105,9 +105,17 @@ per test and asserts no SQLite fallback.
   profile selector and `--as` are Atlas/Keyring work; Intake supplied Atlas the
   inbox/follows CLI flag/output/wait contract.
 - **Event delivery for profiles (Beacon).** Keyring's committed branch binds `delivery.visible`
-  inbox subjects and sealed cursors to `policy.acting(p)`. Native SSE stream route remains
-  Beacon/Window work; Intake confirmed the inbox/follows envelope/invalidation contract in the
-  dedicated SSE thread.
+  inbox subjects and sealed cursors to `policy.acting(p)`, and removes the old events-route
+  refusal of profile headers. Intake verifies profile `/me/inbox/events` JSON long-poll and
+  actor-bound inbox cursors on the combined snapshot; the browser
+  `/workspaces/{ws}/events/stream` route remains Beacon/Window work and intentionally refuses
+  `x-board-profile`.
+- **Inbox SSE.** `/me/inbox/events` implements the JSON page and long-poll contract with
+  profile-selected readers and actor-bound cursors. Pinned Board also answers
+  `Accept: text/event-stream` with `event: inbox`, `id:` cursors, `: connected`/`: ping`, and
+  `Last-Event-ID` resume (`docs/04-reference/03-http.md` Changes; `serve.ts` `sse()`); that
+  streaming branch is not implemented in this checkpoint and needs the shared streaming
+  runtime/Beacon coordination rather than an ad hoc long-held HTTP handler.
 - **Read-time delivery ledger.** Upstream scans the board log per reader on inbox reads using
   a durable `taken` cursor: events written while a reader is denied are passed over for good
   once scanned, while events written during a temporary denial that is lifted before the next
