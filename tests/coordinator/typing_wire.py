@@ -71,7 +71,7 @@ def suite(owner,base,port,connection):
     assert deleted_refusal[0]==404 and deleted_refusal[1]["error"]["code"]=="message_not_found", deleted_refusal
     # A valid session whose membership is inactive gets one identical answer
     # for live, deleted and nonexistent targets.
-    outsider,outsider_id=enroll("outsider","outsider@example.invalid","member")
+    outsider,outsider_id=enroll("link","new@example.invalid","member")
     with connection() as (db,mark):
         db.execute(f"UPDATE memberships SET active={mark} WHERE workspace_id={mark} AND user_id=(SELECT user_id FROM actors WHERE actor_id={mark})",(False,ws,outsider_id))
     nonmember=[refusal(outsider,mid) for mid in (root,rdel["id"],missing)]
