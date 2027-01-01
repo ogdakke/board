@@ -84,6 +84,45 @@ def suite(owner, base, port, connection):
     assert status == 200 and json.loads(raw)["created"] is False and auto["channel"] == "auto-made"
     error(chans, 400, "invalid_request", "POST", {"path": "Not A Channel"})
 
+    # Board channels.test.ts:47-62: a write-only caller gets the same 403 for
+    # a channel that exists and one that does not, and posting still starts one.
+    def narrowed_call(path, method="POST", body=None, can=None):
+        headers = owner.headers(method != "GET")
+        if can is not None:
+            headers["x-board-can"] = can
+        return bench.request(port, path, method, json.dumps(body).encode() if body is not None else None, headers, 30)[:2]
+    owner.json_call(chans, "POST", {"path": "feedback/acme"})
+    there = narrowed_call(chans, "POST", {"path": "feedback/acme"}, "feedback/=post")
+    absent = narrowed_call(chans, "POST", {"path": "feedback/nobody"}, "feedback/=post")
+    assert there[0] == 403 and absent[0] == 403, (there, absent)
+    assert there[1] == absent[1], (there[1], absent[1])
+    assert json.loads(there[1])["error"]["code"] == "forbidden"
+    assert owner.json_call(chans + "?prefix=feedback/")["channels"][0]["path"] == "feedback/acme"
+    made_reply = owner.json_call(posts, "POST", {"channel": "feedback/nobody", "text": "write-only post still starts one"})
+    assert made_reply["message"]["channel"] == "feedback/nobody"
+    assert [c["path"] for c in owner.json_call(chans + "?prefix=feedback/")["channels"]] == ["feedback/acme", "feedback/nobody"]
+    # Board channels.test.ts:134-149: rename checks manage at both paths before
+    # looking either up, including when the source does not exist.
+    owner.json_call(chans, "POST", {"path": "ada/notes"})
+    owner.json_call(chans, "POST", {"path": "ops"})
+    widget = "ada/=manage;ops/=read,post"
+    for body in (
+        {"from": "ada/notes", "to": "ops/notes"},
+        {"from": "ops", "to": "ada/ops"},
+        {"from": "ops/nothing", "to": "ada/nothing"},
+    ):
+        got = narrowed_call(chans + "/rename", "POST", body, widget)
+        assert got[0] == 403 and json.loads(got[1])["error"]["code"] == "forbidden", (body, got[1][:200])
+    assert narrowed_call(chans + "/rename", "POST", {"from": "ada/notes", "to": "ada/plans"}, widget)[0] == 200
+    assert sorted(c["path"] for c in owner.json_call(chans)["channels"]) == sorted(["alpha", "beta-renamed", "gamma", "fresh", "auto-made", "feedback/acme", "feedback/nobody", "ada/plans", "ops"])
+    # A channel hidden by visibility answers 403 on ensure, not a collision
+    # that reveals it exists.
+    owner.json_call(chans, "POST", {"path": "hidden-create"})
+    with connection() as (db, mark):
+        db.execute(f"UPDATE channels SET visibility={mark} WHERE workspace_id={mark} AND path={mark}", ("restricted", ws, "hidden-create"))
+    hidden_again = narrowed_call(chans, "POST", {"path": "hidden-create"})
+    assert hidden_again[0] == 403 and json.loads(hidden_again[1])["error"]["code"] == "forbidden", hidden_again
+
     # Posts, replies, noSync, mentions response, idempotency including label order.
     first_events = events()
     status, raw, _ = owner.call(posts, "POST", {"channel": "alpha", "text": "root", "id": "root-key", "labels": {"z": "last", "a": "first"}})

@@ -213,7 +213,7 @@ pub fn ensure_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:
         Error.ChannelExists=>plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> MadeChannel {
             let there=try {authorize_channel(scope,p,request_id,path,"channel.read")?} catch {
                 Error.ChannelNotFound=>fail Error.ChannelExists,
-                plasma.auth.policy.AuthError.NotFound=>fail Error.ChannelExists,
+                plasma.auth.policy.AuthError.NotFound=>fail Error.Forbidden,
                 _=>?,
             }
             MadeChannel{channel:there.channel,created:false}
@@ -230,7 +230,8 @@ pub fn create_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:
         let made=workspace_target(scope)?
         made.path=.Some(path.clone())
         let _=consume(ctx,"channel.create",made)?
-        if (plasma.auth.policy.board_can_at(ctx.board_access,ws,path)&plasma.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
+        let access=plasma.auth.policy.board_can_at(ctx.board_access,ws,path)
+        if (access & (plasma.auth.policy.CAN_READ | plasma.auth.policy.CAN_POST))!=(plasma.auth.policy.CAN_READ | plasma.auth.policy.CAN_POST) {fail Error.Forbidden}
         if plasma.db.sqlite.channel_path(scope,path)? is .Some(_) { fail Error.ChannelExists }
         plasma.db.sqlite.insert_channel(scope,id,path,"workspace")?
         let .Some(row)=plasma.db.sqlite.channel(scope,id)? else { fail Error.AuthUnavailable }
@@ -239,14 +240,15 @@ pub fn create_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:
 }
 
 pub fn rename_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,old_path:str,new_path:str) -> plasma.db.sqlite.Channel needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
-    if !valid_path(new_path) { fail Error.InvalidPath }
+    if !valid_syntax(old_path) || !valid_path(new_path) { fail Error.InvalidPath }
     plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> plasma.db.sqlite.Channel {
+        let ctx=browser_context(scope,p,request_id)?
+        if plasma.auth.policy.channel_path_manage(ctx,ws,old_path) is .Some(e) { fail e }
+        if plasma.auth.policy.channel_path_manage(ctx,ws,new_path) is .Some(e) { fail e }
         let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
         if old_path==new_path { return a.channel }
         if plasma.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }
-        let ctx=browser_context(scope,p,request_id)?
         let .Some(member)=ctx.membership else {fail Error.Forbidden}
-        if (plasma.auth.policy.board_can_at(ctx.board_access,ws,new_path)&plasma.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
         try {plasma.auth.governance.carry_rename(scope,p.user_id,p.actor_id,member.role,old_path,new_path)?} catch {
             plasma.auth.governance.RenameFailure.Reach=>fail Error.Forbidden,
             plasma.auth.governance.RenameFailure.Nested|plasma.auth.governance.RenameFailure.Destination|plasma.auth.governance.RenameFailure.Occupied|plasma.auth.governance.RenameFailure.Full=>fail plasma.db.sqlite.Error.Conflict,
