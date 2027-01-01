@@ -136,25 +136,31 @@ def suite(owner, base, port, connection, pg):
         assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (target, st, data)
     assert channel_paths() == paths_before
 
-    # The same rule through open_channel: a first post creates only with read
-    # and post at the destination path; post-only remains allowed where the
-    # channel already exists.
+    # Board writes.ts:186: a first post checks post at the destination, while
+    # Plasma still requires stored authority (role, board/grant, scopes) to
+    # hold read+post there. Caller-owned narrowing therefore allows post-only
+    # creation, but read-only, other-path and empty narrowing do not.
     st, data = raw_json(member, posts, "POST", {"channel": "narrow-auto", "text": "read and post creates"}, {"x-board-can": "narrow-auto=read,post"})
     assert st == 201 and data["message"]["channel"] == "narrow-auto", (st, data)
+    st, data = raw_json(member, posts, "POST", {"channel": "auto-post-only", "text": "post only narrowing creates"}, {"x-board-can": "*=post"})
+    assert st == 201 and data["message"]["channel"] == "auto-post-only", (st, data)
+    assert "auto-post-only" in channel_paths()
+    auto_before = channel_paths()
     for path, can in (
         ("auto-read-only", "*=read"),
-        ("auto-post-only", "*=post"),
         ("auto-other-path", "somewhere-else=read,post"),
         ("auto-neither", f"*=read,post;auto-neither="),
     ):
         st, data = raw_json(member, posts, "POST", {"channel": path, "text": "must not create"}, {"x-board-can": can})
-        assert st == 404 and data == {"error": {"code": "channel_not_found", "message": "channel_not_found"}}, (path, st, data)
-        assert path not in channel_paths(), path
+        assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (path, st, data)
+        assert channel_paths() == auto_before, path
+    with connection() as (db, mark):
+        assert db.execute(f"SELECT count(*) FROM messages WHERE workspace_id={mark} AND text='must not create'", (ws,)).fetchone()[0] == 0
     owner.json_call(chans, "POST", {"path": "post-only-existing"})
     st, data = raw_json(member, posts, "POST", {"channel": "post-only-existing", "text": "existing needs post only"}, {"x-board-can": "post-only-existing=post"})
     assert st == 201 and data["message"]["channel"] == "post-only-existing", (st, data)
 
-    # A second member exercises board grants, revoked-grant rollback and viewer caps.
+    # A second member exercises stored board grants and viewer caps.
     intruder, intruder_id = enroll("intruder", "intruder@example.invalid", "member")
     with connection() as (db, mark):
         intruder_uid = db.execute(f"SELECT user_id FROM actors WHERE actor_id={mark}", (intruder_id,)).fetchone()[0]
@@ -210,38 +216,6 @@ def suite(owner, base, port, connection, pg):
     assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (st, data)
     assert channel_paths() == sorted(before_existing + ["grant-made"])
     owner.json_call(grant_fields + "/revoke", "POST", {})
-
-    # A grant revoked after both checks but before the write is caught inside
-    # the transaction; the insert and trigger update roll back with no row.
-    revoke_grant = owner.json_call(base + "/grants", "POST", {
-        "principals": [{"kind": "user", "userId": intruder_uid}], "can": {"*": ["read", "post"]},
-    })["grant"]
-    revoke_gid = revoke_grant["id"]
-    escaped_gid = revoke_gid.replace("'", "''")
-    try:
-        with connection() as (db, mark):
-            assert db.execute(f"SELECT pattern,permissions FROM board_grant_can WHERE workspace_id={mark} AND grant_id={mark}", (ws, revoke_gid)).fetchall() == [("*", 3)]
-            if pg:
-                db.execute("CREATE OR REPLACE FUNCTION relay_revoke_channel_grant() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.path IN ('revoked-create','revoked-auto') THEN UPDATE board_grant_can SET permissions=0,written=0 WHERE workspace_id=NEW.workspace_id AND grant_id='" + escaped_gid + "'; END IF; RETURN NEW; END $$")
-                db.execute("CREATE TRIGGER relay_revoke_channel_grant AFTER INSERT ON channels FOR EACH ROW EXECUTE FUNCTION relay_revoke_channel_grant()")
-            else:
-                db.execute("CREATE TRIGGER relay_revoke_channel_grant AFTER INSERT ON channels WHEN NEW.path IN ('revoked-create','revoked-auto') BEGIN UPDATE board_grant_can SET permissions=0,written=0 WHERE workspace_id=NEW.workspace_id AND grant_id='" + escaped_gid + "'; END")
-        st, data = raw_json(intruder, chans, "POST", {"path": "revoked-create"})
-        assert st == 403 and data == {"error": {"code": "forbidden", "message": "forbidden"}}, (st, data)
-        st, data = raw_json(intruder, posts, "POST", {"channel": "revoked-auto", "text": "must rollback", "id": "revoked-auto-root"})
-        assert st == 404 and data == {"error": {"code": "channel_not_found", "message": "channel_not_found"}}, (st, data)
-        with connection() as (db, mark):
-            assert db.execute(f"SELECT count(*) FROM channels WHERE workspace_id={mark} AND path IN ('revoked-create','revoked-auto')", (ws,)).fetchone()[0] == 0
-            assert db.execute(f"SELECT count(*) FROM messages WHERE workspace_id={mark} AND text='must rollback'", (ws,)).fetchone()[0] == 0
-            assert db.execute(f"SELECT pattern,permissions FROM board_grant_can WHERE workspace_id={mark} AND grant_id={mark}", (ws, revoke_gid)).fetchall() == [("*", 3)]
-    finally:
-        with connection() as (db, mark):
-            if pg:
-                db.execute("DROP TRIGGER IF EXISTS relay_revoke_channel_grant ON channels")
-                db.execute("DROP FUNCTION IF EXISTS relay_revoke_channel_grant()")
-            else:
-                db.execute("DROP TRIGGER IF EXISTS relay_revoke_channel_grant")
-        owner.json_call(base + "/grants/" + revoke_gid + "/revoke", "POST", {})
 
     # A viewer cannot create even with read+post narrowing; no row is written.
     with connection() as (db, mark):

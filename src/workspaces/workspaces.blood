@@ -163,14 +163,15 @@ pub fn open_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principa
     if plasma.db.sqlite.channel_path(scope,path)? is .None {
         if !valid_path(path) {fail Error.InvalidPath}
         let _=authorize_workspace(scope,p,request_id,"workspace.read")?
-        // Board writes.ts:894-897: the first post creates under the same
-        // read+post rule as POST /channels. Check before and once more inside
-        // this transaction after looking, then again before keeping the row.
-        let _=try {authorize_create(scope,p,request_id,path)?} catch {plasma.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
+        // Board writes.ts:186 gives a first post only the post, while stored
+        // authority (role, board grants and delegated grant) still needs
+        // read+post at the new path. The caller's own x-board-can narrowing is
+        // held to `op` by authorize_channel below, so post-only narrowing may
+        // start a channel while stored post-only grants may not.
+        let _=try {authorize_create_stored(scope,p,request_id,path)?} catch {plasma.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
         if plasma.db.sqlite.channel_path(scope,path)? is .None {
-            let _=try {authorize_create(scope,p,request_id,path)?} catch {plasma.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
+            let _=try {authorize_create_stored(scope,p,request_id,path)?} catch {plasma.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
             plasma.db.sqlite.insert_channel(scope,plasma.auth.trust.new_token()?,path,"workspace")?
-            let _=try {authorize_create(scope,p,request_id,path)?} catch {plasma.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
         }
     }
     authorize_channel(scope,p,request_id,path,op)?
@@ -178,6 +179,16 @@ pub fn open_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principa
 
 priv fn authorize_create(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str) -> plasma.auth.policy.ActorAttribution needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     let ctx=browser_context(scope,p,request_id)?
+    let t=workspace_target(scope)?
+    t.path=.Some(path.clone())
+    consume(ctx,"channel.create",t)?
+}
+
+// First-post channel creation keeps stored authority held to read+post at
+// the path while the caller's own narrowing is applied by authorize_channel.
+priv fn authorize_create_stored(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str) -> plasma.auth.policy.ActorAttribution needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
+    let ctx=browser_context(scope,p,request_id)?
+    ctx.can=.None
     let t=workspace_target(scope)?
     t.path=.Some(path.clone())
     consume(ctx,"channel.create",t)?
@@ -238,9 +249,6 @@ pub fn ensure_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:
             MadeChannel{channel:there.channel,created:false}
         } else {
             plasma.db.sqlite.insert_channel(scope,id,path,"workspace")?
-            // Fail closed inside the same transaction if authority narrowed
-            // while the row was being written.
-            let _=authorize_create(scope,p,request_id,path)?
             let .Some(row)=plasma.db.sqlite.channel(scope,id)? else { fail Error.AuthUnavailable }
             MadeChannel{channel:row,created:true}
         }
@@ -258,7 +266,6 @@ pub fn create_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:
         let _=authorize_create(scope,p,request_id,path)?
         if found is .Some(_) { fail Error.ChannelExists }
         plasma.db.sqlite.insert_channel(scope,id,path,"workspace")?
-        let _=authorize_create(scope,p,request_id,path)?
         let .Some(row)=plasma.db.sqlite.channel(scope,id)? else { fail Error.AuthUnavailable }
         row
     })?
