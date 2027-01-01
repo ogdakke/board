@@ -72,21 +72,14 @@ pub struct BeginLogin {
 }
 
 // An agent or a tool working with a person's credential, by the name it gives
-// itself. `actor_id` is the person's, then `+`, then the name in lower case.
+// itself. `actor_id` is the root actor, then `+`, then the canonical profile
+// path in lower case. A profile is attribution only, never a credential.
 pub struct Profile {pub actor_id:str,pub handle:str,pub path:str,pub name:str,pub avatar:Option<str>}
 // Who the principal writes as.
 pub fn acting(p:Principal) -> str {if p.profile is .Some(a) {a.actor_id.clone()} else {p.actor_id.clone()}}
-// The person behind an actor ID. No ID this board makes has a `+`.
-pub fn principal_id(actor:str) -> str {
-    let at=(try std.text.find(actor,"+")).ok() ?? return actor.clone()
-    let bs:[u8]=actor
-    (try std.text.from_utf8_slice(bs[..at])).ok() ?? actor.clone()
-}
-pub fn profile_path(actor:str) -> Option<str> {
-    let at=(try std.text.find(actor,"+")).ok() ?? return .None
-    let bs:[u8]=actor
-    (try std.text.from_utf8_slice(bs[at+1u64..])).ok()
-}
+// Root actor and profile path of an internally constructed actor ID.
+pub fn principal_id(actor:str) -> str {plasma.auth.profile.principal_of(actor)}
+pub fn profile_path(actor:str) -> Option<str> {plasma.auth.profile.path_of(actor)}
 // A name in a filter, and whether its trailing / asks for those under it too.
 pub fn under(value:str) -> (str,bool) {
     let bs:[u8]=value
@@ -264,36 +257,86 @@ priv fn current(g:plasma.db.sqlite.GlobalScope,principal:Principal) -> Principal
     p
 }
 
-priv const ACTOR_ID_BYTES:u64=256u64
+// Validate a profile name against the root actor's ID budget and construct
+// its canonical actor/handle/view. Request text never supplies an actor ID.
+pub fn selected_profile(principal_id:str,root_handle:str,name:str,avatar:Option<str>) -> Profile fails {Error} {
+    let path=plasma.auth.profile.canonical(name) ?? fail Error.InvalidInput
+    if !plasma.auth.profile.fits(principal_id,path) {fail Error.InvalidInput}
+    let shown=plasma.auth.profile.shown(name) ?? fail Error.InvalidInput
+    if avatar is .Some(url) {if !plasma.auth.profile.valid_avatar(url) {fail Error.InvalidInput}}
+    Profile{actor_id:plasma.auth.profile.actor_id(principal_id,path.clone()),handle:plasma.auth.profile.handle(root_handle,path.clone()),path,name:shown,avatar:avatar.clone()}
+}
+// Nearest existing ancestor profile (never the root principal, never the
+// full path itself) that has an avatar, in this workspace's relation.
+priv fn avatar_above(g:plasma.db.sqlite.GlobalScope,ws:str,principal_id:str,path:str)->Option<str> needs {sql.Db} fails {sql.Error} {
+    let parts=std.text.split(path,"/")
+    let nearest:Option<str>=.None
+    let prefix=""
+    let seen=0u64
+    for part in parts {
+        seen+=1u64
+        if seen==parts.len() {break}
+        prefix=if prefix=="" {part.clone()} else {"${prefix}/${part}"}
+        let id=plasma.auth.profile.actor_id(principal_id,prefix.clone())
+        if !plasma.db.sqlite.profile_met(g,ws,id.clone())? {continue}
+        if plasma.db.sqlite.global_actor(g,id)? is .Some(a) {
+            if a.avatar is .Some(av) {nearest=.Some(av.clone())}
+        }
+    }
+    nearest
+}
+// Install the profile actor and every missing ancestor in the caller's
+// existing GlobalScope writer. Existing ancestor records are preserved; the
+// full profile's display/avatar follow the latest write. Returns the stored
+// selection (with inherited avatar when none was supplied).
+pub fn install_in_global(g:plasma.db.sqlite.GlobalScope,ws:str,principal_id:str,name:str,avatar:Option<str>) -> Profile needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    let .Some(me)=plasma.db.sqlite.global_actor(g,principal_id)? else {fail Error.InvalidCredential}
+    if !me.active || (me.kind!="human"&&me.kind!="agent"&&me.kind!="service") {fail Error.InvalidCredential}
+    let chosen=selected_profile(principal_id,me.handle.clone(),name,avatar)?
+    let nearest=avatar_above(g,ws,principal_id,chosen.path.clone())?
+    let actual_avatar=if chosen.avatar is .Some(_) {chosen.avatar.clone()} else {nearest}
+    let parts=std.text.split(chosen.path,"/")
+    let prefix=""
+    let seen=0u64
+    for part in parts {
+        seen+=1u64
+        prefix=if prefix=="" {part.clone()} else {"${prefix}/${part}"}
+        let id=plasma.auth.profile.actor_id(principal_id,prefix.clone())
+        let handle=plasma.auth.profile.handle(me.handle.clone(),prefix.clone())
+        if seen==parts.len() {
+            let row=plasma.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:handle.clone(),display_name:chosen.name.clone(),avatar:actual_avatar.clone(),active:true}
+            plasma.db.sqlite.put_profile(g,row.clone())?
+            plasma.db.sqlite.meet_profile(g,ws,row,principal_id)?
+        } else {
+            let row=plasma.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle,display_name:chosen.name.clone(),avatar:.None,active:true}
+            plasma.db.sqlite.meet_profile(g,ws,row,principal_id)?
+        }
+    }
+    chosen.avatar=actual_avatar
+    chosen
+}
 // The same credential, writing as a profile. `name` is spelled as it shows.
 // With `keep`, the profile's own row is there afterwards to write as.
 pub fn act_as(principal:Principal,ws:str,name:str,avatar:Option<str>,keep:bool) -> Principal needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
-    let path=std.text.lower(name)
-    let id="${principal.actor_id}+$path"
-    if id.len()>ACTOR_ID_BYTES {fail Error.InvalidInput}
-    let shown=if (try std.text.find(name,"/")).ok() is .Some(at) {let bs:[u8]=name;(try std.text.from_utf8_slice(bs[..at])).ok() ?? fail Error.InvalidInput} else {name.clone()}
-    let current_row=plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> (str,Option<plasma.db.sqlite.Actor>,bool) {
-        let .Some(me)=plasma.db.sqlite.global_actor(g,principal.actor_id)? else {fail Error.InvalidCredential}
-        ("${me.handle}/$path",plasma.db.sqlite.global_actor(g,id)?,plasma.db.sqlite.profile_met(g,ws,id)?)
-    })?
-    let (handle,old,met)=current_row
-    let same=if old is .Some(a) {a.handle==handle && a.display_name==shown && a.avatar==avatar && a.active} else {false}
-    if keep && (!same || !met) {
-        plasma.db.sqlite.global_write(|g:plasma.db.sqlite.GlobalScope| {
-            let _=current(g,principal)?
-            plasma.db.sqlite.put_profile(g,plasma.db.sqlite.Actor{actor_id:id.clone(),kind:"agent",user_id:.None,handle:handle.clone(),display_name:shown.clone(),avatar:avatar.clone(),active:true})?
-            // Each profile above it is someone from now on too.
-            let parts=std.text.split(path,"/")
-            let base=std.text.strip_suffix(handle,"/$path") ?? fail Error.InvalidInput
-            let so_far=""
-            for part in parts {
-                so_far=if so_far=="" {part.clone()} else {"$so_far/$part"}
-                plasma.db.sqlite.meet_profile(g,ws,plasma.db.sqlite.Actor{actor_id:"${principal.actor_id}+$so_far",kind:"agent",user_id:.None,handle:"$base/$so_far",display_name:shown.clone(),avatar:.None,active:true},principal.actor_id)?
-            }
-        })?
-    }
     let p=principal.clone()
-    p.profile=.Some(Profile{actor_id:id,handle,path,name:shown,avatar:avatar.clone()})
+    if keep {
+        p.profile=.Some(plasma.db.sqlite.global_write(|g:plasma.db.sqlite.GlobalScope| -> Profile {
+            let _=current(g,principal)?
+            install_in_global(g,ws,principal.actor_id.clone(),name.clone(),avatar.clone())?
+        })?)
+    } else {
+        p.profile=.Some(plasma.db.sqlite.global_read(|g:plasma.db.sqlite.GlobalScope| -> Profile {
+            let .Some(me)=plasma.db.sqlite.global_actor(g,principal.actor_id)? else {fail Error.InvalidCredential}
+            let chosen=selected_profile(principal.actor_id,me.handle.clone(),name,avatar.clone())?
+            let inherited=avatar_above(g,ws,principal.actor_id,chosen.path.clone())?
+            let existing=plasma.db.sqlite.global_actor(g,chosen.actor_id.clone())?
+            if chosen.avatar is .None {
+                if existing is .Some(a) && a.avatar is .Some(av) {chosen.avatar=.Some(av.clone())}
+                else {chosen.avatar=inherited}
+            }
+            chosen
+        })?)
+    }
     p
 }
 

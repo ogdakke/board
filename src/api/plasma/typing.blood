@@ -43,8 +43,9 @@ priv fn typing_inner(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta
     fails {Error,plasma.messages.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.db.sqlite.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let start=req.route_id==TYPING_START
-    let p=plasma.api.admin.authenticate(c.admin,req,start)?
-    let ws=path_arg(req,0u64,128u64)?;let rid=plasma.auth.trust.new_token()?
+    let ws=path_arg(req,0u64,128u64)?
+    let p=principal(c,req,ws,start)?
+    let rid=plasma.auth.trust.new_token()?
     let now=std.sys.Clock.now()
     if start {
         let _=query(req,[],[])?

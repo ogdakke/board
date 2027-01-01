@@ -139,15 +139,21 @@ priv fn pending(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.db
     auth_row(scope,p,rid,a,"attachment.upload")?
     a
 }
+priv fn write_caller<T>(p:Caller,ws:str,has_tokens:bool,body:|plasma.db.sqlite.Scope|->T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,E} {
+    match p {
+        .Human(h)=>plasma.db.sqlite.write_authorized_mentions(ws,plasma.auth.accounts.auth_locks(h),has_tokens,body)?,
+        .Agent(v)=>plasma.auth.agents.write_delegated(v,ws,has_tokens,body)?,
+    }
+}
 priv fn mark_unwritten(p:Caller,ws:str,id:str,i:Info) needs {sql.Db} {
-    let _=(try {plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->bool {plasma.db.sqlite.abandon_unwritten_upload(scope,id,actor_id(p),i.key)?})?}).ok()
+    let _=(try {write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->bool {plasma.db.sqlite.abandon_unwritten_upload(scope,id,actor_id(p),i.key)?})?}).ok()
 }
 priv fn mark_orphan(p:Caller,ws:str,id:str) needs {sql.Db} {
-    let _=(try {plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->bool {plasma.db.sqlite.orphan_upload(scope,id,actor_id(p),"pending")?})?}).ok()
+    let _=(try {write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->bool {plasma.db.sqlite.orphan_upload(scope,id,actor_id(p),"pending")?})?}).ok()
 }
 priv fn finalize(p:Caller,rid:str,ws:str,id:str,i:Info)->AttachmentView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     try {
-        plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->AttachmentView {
+        write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->AttachmentView {
             let a=pending(scope,p,rid,id)?
             if !same(i,expected(a)?) {fail Error.UnknownCommit}
             if !plasma.db.sqlite.finalize_upload(scope,id,actor_id(p),i.key,i.size.to_i64(),i.sha256)? {fail Error.UnknownCommit}
@@ -179,7 +185,7 @@ priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,dat
     if limit==0u64 || data.len>limit || data.len>MAX_FILE {fail Error.TooLarge}
     let _=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?
     let i=Info{key:key(access,deadline,cancelled)?,size:data.len,sha256:plasma.auth.trust.sha256(data)?}
-    plasma.db.sqlite.write_authorized(ws,locks(p),|scope:plasma.db.sqlite.Scope|->u8 {
+    write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->u8 {
         let ch=authorize_upload_channel(scope,p,rid,path)?
         let now=plasma.db.sqlite.clock_ms(scope)
         if now>9223372036853875807i64 {fail Error.Unavailable}

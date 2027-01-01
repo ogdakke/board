@@ -1,0 +1,143 @@
+namespace plasma.auth.profile
+
+// A profile is a named attribution path under a verified root actor. It is
+// never a credential, grant, role or independently authorized principal.
+// Grammar is pinned from Vercel Board contract/profiles.ts at 4909290.
+priv fn letter(c:u8)->bool {(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)}
+priv fn digit(c:u8)->bool {c>=48u8&&c<=57u8}
+pub fn valid_name(name:str)->bool {
+    let b:[u8]=name
+    if b.len==0u64||b.len>128u64 {return false}
+    let first=true
+    let start=true
+    let prev=0u8
+    for c in b {
+        if start {
+            if first {
+                if !letter(c) {return false}
+            } else if !letter(c)&&!digit(c) {return false}
+            start=false
+        } else if c==47u8 {
+            // The pinned grammar allows the first component to end in '-',
+            // while every later component must end alphanumeric.
+            if !first&&!letter(prev)&&!digit(prev) {return false}
+            first=false
+            start=true
+        } else if !letter(c)&&!digit(c)&&c!=45u8&&(first||c!=95u8) {
+            return false
+        }
+        prev=c
+    }
+    !start&&(first||letter(prev)||digit(prev))
+}
+pub fn canonical(name:str)->Option<str> {
+    if !valid_name(name) {return .None}
+    let out=std.bytes.Bytes.with_capacity(name.len)
+    let b:[u8]=name
+    for c in b {
+        if c>=65u8&&c<=90u8 {out.push_byte(c+32u8)} else {out.push_byte(c)}
+    }
+    (try out.into_str()).ok()
+}
+pub fn shown(name:str)->Option<str> {
+    if !valid_name(name) {return .None}
+    let b:[u8]=name
+    for i in 0u64..b.len {
+        if b[i]==47u8 {return (try std.text.from_utf8_slice(b[0u64..i])).ok()}
+    }
+    .Some(name.clone())
+}
+pub fn above(path:str)->Option<str> {
+    let b:[u8]=path
+    let i=b.len
+    while i>0u64 {
+        i-=1u64
+        if b[i]==47u8 {
+            let out=try {std.text.from_utf8_slice(b[0u64..i])?} catch {_=>return .None}
+            return .Some(out)
+        }
+    }
+    .None
+}
+pub fn utf16_units(s:str)->u64 {
+    let b:[u8]=s
+    let units=0u64
+    for c in b {
+        if c<128u8||c>=192u8 {units+=if c>=240u8 {2u64} else {1u64}}
+    }
+    units
+}
+pub fn fits(principal_id:str,path:str)->bool {
+    utf16_units(principal_id)+1u64+utf16_units(path)<=256u64
+}
+pub fn actor_id(principal_id:str,path:str)->str {"${principal_id}+${path}"}
+pub fn handle(principal_handle:str,path:str)->str {"${principal_handle}/${path}"}
+// Splits an internally constructed actor ID at the first '+'. This is safe
+// only for IDs made by this board from ASCII random principal IDs and valid
+// profile names; request input is never decoded through this helper.
+pub fn principal_of(actor:str)->str {
+    let at=(try std.text.find(actor,"+")).ok() ?? return actor.clone()
+    let b:[u8]=actor
+    (try std.text.from_utf8_slice(b[0u64..at])).ok() ?? actor.clone()
+}
+pub fn path_of(actor:str)->Option<str> {
+    let at=(try std.text.find(actor,"+")).ok() ?? return .None
+    let b:[u8]=actor
+    (try std.text.from_utf8_slice(b[at+1u64..])).ok()
+}
+// Whether caller actor may change what author actor wrote:
+// unprofiled root owns itself and every profile; a profile owns itself and
+// its whole-part descendants only. Platform-like profiles with ':' are not
+// path profiles and are not above/below any other profile.
+pub fn owns(caller_principal:str,caller_profile:Option<str>,author_actor:str)->bool {
+    let author_principal=principal_of(author_actor)
+    if author_principal!=caller_principal {return false}
+    let author_profile=path_of(author_actor)
+    let .Some(above)=caller_profile else {return true}
+    let .Some(below)=author_profile else {return false}
+    if std.text.contains(above,":")||std.text.contains(below,":") {return above==below}
+    below==above||std.text.starts_with(below,"${above}/")
+}
+pub fn is_or_under(above_actor:str,candidate_actor:str)->bool {
+    let p=principal_of(above_actor)
+    let cp=principal_of(candidate_actor)
+    if p!=cp {return false}
+    let ap=path_of(above_actor)
+    let bp=path_of(candidate_actor)
+    if ap is .Some(a)&&bp is .Some(b) {
+        if std.text.contains(a,":")||std.text.contains(b,":") {return a==b}
+        return b==a||std.text.starts_with(b,"${a}/")
+    }
+    ap is .None
+}
+// Avatar URL decoration only; never fetched by this layer. HTTPS anywhere,
+// HTTP only on localhost/127.0.0.1.
+pub fn valid_avatar(s:str)->bool {
+    if s.len<8u64||s.len>2048u64 {return false}
+    let b:[u8]=s
+    for c in b {if c<=32u8||c>126u8||c==34u8||c==60u8||c==62u8||c==92u8 {return false}}
+    let url=try {std.url.parse(s)?} catch {_=>return false}
+    if url.scheme=="https" {return url.host!=""&&url.userinfo==""}
+    if url.scheme=="http" {return (url.host=="localhost"||url.host=="127.0.0.1")&&url.userinfo==""}
+    false
+}
+test "profile grammar is pinned to upstream" {
+    for ok in ["claude","Claude/812","ink/w-7k3p2q/msg_0e6d3fc9_1","a-b/c_d","claude-/812","a"] {
+        assert valid_name(ok)
+    }
+    for bad in ["","1a","a_","a/","a//b","a/b_","a/b-","a_b","a b","../x","a/b:c","a/-b"] {
+        assert !valid_name(bad)
+    }
+}
+test "profile ancestry and ownership use whole parts" {
+    assert principal_of("root+claude/812")=="root"
+    assert path_of("root+claude/812")==.Some("claude/812")
+    assert owns("root",.Some("claude"),"root+claude/812")
+    assert !owns("root",.Some("claude"),"root+claude")
+    assert !owns("root",.Some("claude"),"root+claude2")
+    assert !owns("root",.Some("claude/81"),"root+claude/812")
+    assert owns("root",.None,"root+claude/812")
+    assert !owns("other",.None,"root+claude")
+    assert is_or_under("root+claude","root+claude/812")
+    assert !is_or_under("root+claude","root+claude2")
+}

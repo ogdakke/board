@@ -58,8 +58,7 @@ pub fn create_batch(who:plasma.events.delivery.Access,rid:str,ws:str,channel:str
     if key is .Some(k) {if !valid_key(k) {fail Error.InvalidRequest}}
     if who is .Delegated(v) {if plasma.auth.agents.verified_workspace(v)!=ws {fail Error.InvalidRequest}}
     let digest=batch_digest(channel,tasks)?
-    let locks=match who {.Browser(p)=>plasma.auth.accounts.auth_locks(p),.Delegated(v)=>plasma.auth.agents.auth_locks(v)}
-    plasma.db.sqlite.write_authorized_mentions(ws,locks,true,|scope:plasma.db.sqlite.Scope| -> BatchResult {
+    plasma.events.delivery.write(who.clone(),ws,true,|scope:plasma.db.sqlite.Scope| -> BatchResult {
         let ctx=match who {.Browser(p)=>plasma.workspaces.browser_context(scope,p,rid)?,.Delegated(v)=>plasma.auth.agents.revalidate(scope,v,rid)?}
         require_task_scope(ctx,"task:read",false)?
         let maker=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?

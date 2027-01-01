@@ -17,7 +17,7 @@ priv fn project(s:plasma.auth.mcp.TransportSession,methods:Vec<plasma.mcp.protoc
     }
     let binding:Vec<str>=[s.workspace_id.clone(),s.actor_id.clone()]
     let key=try {plasma.auth.trust.sha256(std.json.encode(binding))?} catch {_=>fail Error.Unavailable}
-    plasma.mcp.http.Verified{credential_ref:s.credential_ref.clone(),access:plasma.mcp.protocol.AccessView{principal_key:key,allowed_methods:names}}
+    plasma.mcp.http.Verified{credential_ref:s.credential_ref.clone(),access:plasma.mcp.protocol.AccessView{principal_key:key,allowed_methods:names},profile:.None}
 }
 pub fn authenticate_mcp(c:Config,bearer:str,audience:str,methods:Vec<plasma.mcp.protocol.Method>,deadline_ns:u64) -> plasma.mcp.http.Auth needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native} {
     if !safe_config(c)||audience!="${c.oauth.origin}/mcp" {return .Invalid}
@@ -54,10 +54,14 @@ pub fn invocation_proof(c:Config,p:plasma.mcp.http.Verified,method:plasma.mcp.pr
 // A sealed file transfer names the credential that minted it. Its live grant,
 // client, workspace and scope are read again here on every use.
 pub enum TransferProof {Valid{proof:plasma.auth.agents.VerifiedAccess},Invalid,Unavailable}
-pub fn transfer_proof(c:Config,credential:str,workspace:str,scope:str,rid:str)->TransferProof needs {sql.Db} {
+pub fn transfer_proof(c:Config,credential:str,workspace:str,scope:str,rid:str,profile_name:Option<str>)->TransferProof needs {sql.Db} {
     if !safe_config(c) {return .Unavailable}
     let s=try {plasma.auth.mcp.transport_reference(c.oauth,credential,rid)?} catch {plasma.auth.mcp.Error.InvalidInput=>return .Invalid,
         plasma.auth.mcp.Error.AuthUnavailable | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt=>return .Unavailable}
     if s.workspace_id!=workspace || !has_scope(s.scopes,scope) {return .Invalid}
-    .Valid{proof:s.proof}
+    let proof=match profile_name {
+        .Some(name)=>match plasma.auth.agents.with_profile_name(s.proof,name) {.Some(selected)=>selected,.None=>return .Invalid},
+        .None=>s.proof,
+    }
+    .Valid{proof}
 }

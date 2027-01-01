@@ -191,6 +191,13 @@ pub fn meet_profile(scope:GlobalScope,ws:str,a:Actor,principal_id:str) needs { s
 pub fn profile_met(scope:GlobalScope,ws:str,id:str) -> bool needs { sql.Db } fails { sql.Error } {
     scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM workspace_profiles WHERE workspace_id=$ws AND actor_id=$id")?==1i64
 }
+@derive(sql.Row)
+pub struct ProfileRow {pub actor_id:str,pub principal_id:str}
+// Explicit stored profile relation in one workspace. Never infer ancestry by
+// splitting an opaque ID at an authorization boundary.
+pub fn workspace_profile(scope:Scope,ws:str,actor_id:str) -> Option<ProfileRow> needs {sql.Db} fails {sql.Error} {
+    one<ProfileRow>(scope,sql"SELECT actor_id,principal_id FROM workspace_profiles WHERE workspace_id=$ws AND actor_id=$actor_id")?
+}
 
 // Insert only: uniqueness on verified canonical issuer+subject means no
 // email-based linking or silent reassignment. Explicit policy is A2's job.

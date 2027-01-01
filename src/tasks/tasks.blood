@@ -137,7 +137,7 @@ priv fn task_target(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
         let .Some(until)=t.claim_until_ms else {fail Error.Corrupt}
         .Some(plasma.auth.policy.Lease {actor_id:actor.clone(),epoch:t.epoch,until:until,proof_verified})
     } else {.None}
-    x.task=.Some(plasma.auth.policy.TaskAccess {owner_user_id:t.owner_user_id.clone(),assigned_actor_id:t.assigned_actor_id.clone(),state:t.state.clone(),lease})
+    x.task=.Some(plasma.auth.policy.TaskAccess {owner_user_id:t.owner_user_id.clone(),by_actor_id:.Some(t.by_actor_id.clone()),assigned_actor_id:t.assigned_actor_id.clone(),state:t.state.clone(),lease})
     x.owner_user_id=.Some(t.owner_user_id.clone())
     x
 }
@@ -407,7 +407,7 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
                 let m=message(scope,id)?
                 let t=target(scope,ctx,m)?
                 let _=plasma.workspaces.consume(ctx,"task.create",t)?
-                let op=if m.actor_id==p.actor_id {"message.edit_self"} else {"message.moderate"}
+                let op=if m.actor_id==plasma.auth.accounts.acting(p) {"message.edit_self"} else {"message.moderate"}
                 let _=plasma.workspaces.consume(ctx,op,t)?
                 if plasma.db.sqlite.task(scope,id)? is .Some(_) {fail Error.AlreadyTask}
                 if idem is .Some(k) {
@@ -449,7 +449,7 @@ priv fn prepare_claim(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCo
     let .Some(principal)=ctx.principal else {fail Error.Corrupt}
     let .Some(old)=plasma.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
     if t.state=="claimed" && (t.claim_until_ms ?? fail Error.Corrupt)>plasma.db.sqlite.clock_ms(scope) {
-        if t.claim_actor_id==.Some(principal.actor_id.clone()) && plasma.auth.trust.same_digest(old.claim_token_digest ?? "",digest) {
+        if t.claim_actor_id==.Some(plasma.auth.policy.acting(principal)) && plasma.auth.trust.same_digest(old.claim_token_digest ?? "",digest) {
             let _=plasma.workspaces.consume(ctx,"task.renew",task_target(scope,ctx,m,t,true)?)?
             return ClaimResult {task:view(scope,ctx,id)?,token:token.clone(),epoch:t.epoch}
         }
@@ -458,7 +458,7 @@ priv fn prepare_claim(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCo
     if t.state=="waiting" {fail Error.TaskWaiting}
     if t.state=="blocked" {fail Error.TaskBlocked}
     if !open(t.state) {fail Error.TaskFinished}
-    if t.assigned_actor_id is .Some(assign) {if assign!=principal.actor_id {fail Error.TaskAssigned}}
+    if t.assigned_actor_id is .Some(assign) {if assign!=plasma.auth.policy.acting(principal) {fail Error.TaskAssigned}}
     let _=plasma.workspaces.consume(ctx,"task.claim",task_target(scope,ctx,m,t,false)?)?
     let _=expire_if_needed(scope,id,a.actor_id)?
     let .Some(claimable)=plasma.db.sqlite.lease_proof(scope,id)? else {fail Error.Corrupt}
@@ -587,7 +587,7 @@ pub fn work(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,epoch:
 pub fn manage(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,action:Manage) -> TaskView needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     plasma.db.sqlite.write_authorized_mentions(ws,plasma.auth.accounts.auth_locks(p),true,|scope:plasma.db.sqlite.Scope| -> TaskView {
         let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
-        manage_current(scope,ctx,id,action,p.actor_id)?
+        manage_current(scope,ctx,id,action,plasma.auth.accounts.acting(p))?
     })?
 }
 priv fn manage_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,id:str,action:Manage,actor:str) -> TaskView needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
@@ -764,7 +764,7 @@ priv fn queue_claim(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
         let after=plasma.db.sqlite.TimelineKey{ms:-1,id:""}
         let found:Option<str>=.None
         loop {
-            let rows=plasma.db.sqlite.ready_queue(scope,viewer,p.actor_id,own,owners,channel,subtree,[],true,after,100i64)?
+            let rows=plasma.db.sqlite.ready_queue(scope,viewer,plasma.auth.policy.acting(p),own,owners,channel,subtree,[],true,after,100i64)?
             for row in rows {
                 let .Some(old)=plasma.db.sqlite.lease_proof(scope,row.root_message_id)? else {fail Error.Corrupt}
                 if plasma.auth.trust.same_digest(old.claim_token_digest??"",digest) {
@@ -777,7 +777,7 @@ priv fn queue_claim(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
         }
         if found is .Some(id) {return .Some(prepare_claim(scope,ctx,id,token,digest,lease_ms)?)}
     }
-    let choices=plasma.db.sqlite.ready_queue(scope,viewer,p.actor_id,own,owners,channel,subtree,labels,false,plasma.db.sqlite.TimelineKey{ms:-1,id:""},1i64)?
+    let choices=plasma.db.sqlite.ready_queue(scope,viewer,plasma.auth.policy.acting(p),own,owners,channel,subtree,labels,false,plasma.db.sqlite.TimelineKey{ms:-1,id:""},1i64)?
     if choices.len()>0u64 {return .Some(prepare_claim(scope,ctx,choices[0].root_message_id,token,digest,lease_ms)?)}
     .None
 }
@@ -859,7 +859,7 @@ pub fn claim_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,ws:str,id:str
     if lease_ms<30000 || lease_ms>3600000 {fail Error.InvalidRequest}
     let token=caller_token ?? plasma.auth.trust.new_token()?
     let digest=plasma.auth.trust.token_digest(token)?
-    plasma.db.sqlite.write_authorized_mentions(ws,plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> ClaimResult {
+    plasma.auth.agents.write_delegated(v,ws,true,|scope:plasma.db.sqlite.Scope| -> ClaimResult {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         prepare_claim(scope,ctx,id,token,digest,lease_ms)?
     })?
@@ -867,7 +867,7 @@ pub fn claim_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,ws:str,id:str
 pub fn work_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,ws:str,id:str,epoch:i64,token:str,action:Work) -> TaskView needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     if epoch<1 {fail Error.ClaimLost}
     let digest=try {plasma.auth.trust.token_digest(token)?} catch {_=>fail Error.ClaimLost}
-    let outcome=plasma.db.sqlite.write_authorized_mentions(ws,plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> WorkOutcome {
+    let outcome=plasma.auth.agents.write_delegated(v,ws,true,|scope:plasma.db.sqlite.Scope| -> WorkOutcome {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         perform_work(scope,ctx,id,epoch,digest,action)?
     })?
@@ -926,7 +926,7 @@ pub fn claim_ready_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,path:Op
     let token=caller_token ?? plasma.auth.trust.new_token()?
     let digest=plasma.auth.trust.token_digest(token)?
     let subtree=queue_subtree(path)?
-    plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|s:plasma.db.sqlite.Scope| -> Option<ClaimResult> {
+    plasma.auth.agents.write_delegated(v,plasma.auth.agents.verified_workspace(v),true,|s:plasma.db.sqlite.Scope| -> Option<ClaimResult> {
         let ctx=plasma.auth.agents.revalidate(s,v,rid)?
         let ch=plasma.auth.agents.query_task_channel(s,ctx,if subtree=="" {path} else {.None})?
         let .Some(g)=ctx.grant else {fail Error.Corrupt}
@@ -946,7 +946,7 @@ pub fn claim_ready_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,path:Op
 // Agent coordination is restricted to that actor's own tasks. It never
 // inherits the owner's administrative override or a browser session.
 pub fn manage_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,action:Manage) -> TaskView needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
-    plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> TaskView {
+    plasma.auth.agents.write_delegated(v,plasma.auth.agents.verified_workspace(v),true,|scope:plasma.db.sqlite.Scope| -> TaskView {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         let a=read_access(scope,ctx,message(scope,id)?,task(scope,id)?)?
         if task(scope,id)?.by_actor_id!=a.actor_id {fail plasma.auth.policy.AuthError.Forbidden}
@@ -963,7 +963,7 @@ pub fn create_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,channel:str,
     let fields:Vec<str>=["agent.task.create",channel.clone(),text.clone(),std.json.encode(deps),std.json.encode(assigned)]
     if attachments.len()>0u64 {fields.push(std.json.encode(attachments))}
     let idem=plasma.events.log.IdempotencyKey{key:key.clone(),digest:plasma.auth.trust.sha256(std.json.encode(fields))?}
-    plasma.db.sqlite.write_authorized_mentions(plasma.auth.agents.verified_workspace(v),plasma.auth.agents.auth_locks(v),true,|scope:plasma.db.sqlite.Scope| -> CreateResult {
+    plasma.auth.agents.write_delegated(v,plasma.auth.agents.verified_workspace(v),true,|scope:plasma.db.sqlite.Scope| -> CreateResult {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
         require_task_scope(ctx,"task:read",false)?
         let post=plasma.messages.post_current(scope,ctx,.Channel(channel.clone()),text,.Some(idem.clone()),plasma.messages.Extras{attachments:attachments.clone(),labels:[]})?
