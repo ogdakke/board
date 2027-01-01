@@ -427,6 +427,8 @@ priv fn execute(v:plasma.auth.agents.VerifiedAccess,rid:str,key:str,c:Catalog,s:
     let name=s.name
     let who=plasma.events.delivery.Access.Delegated(v.clone())
     let limit=number(args,"limit",20i64)
+    let inbox_tool=name=="board_inbox_list" || name=="board_inbox_read" || name=="board_inbox_mark" || name=="board_inbox_add" || name=="board_inbox_remove" || name=="board_inbox_snooze" || name=="board_inbox_unsnooze" || name=="board_follow" || name=="board_unfollow" || name=="board_follows_list"
+    if inbox_tool {plasma.messages.inbox_prepare(who.clone(),rid.clone(),c.workspace.clone())?}
     match name {
         "board_schemas_list"=>encode(plasma.schemas.list(.Delegated(v.clone()),rid,c.workspace)?)?,
         "board_schema_get"=>encode(plasma.schemas.get(.Delegated(v.clone()),rid,c.workspace,req(args,"id")?)?)?,

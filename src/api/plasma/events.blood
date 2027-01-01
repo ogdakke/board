@@ -83,10 +83,11 @@ priv fn event(mut w:std.json.Writer,c:Config,ws:str,e:plasma.messages.FeedEvent)
     if e.actor is .Some(a) {if e.kind!="task.ready" && e.kind!="task.expired" {w.field("actor",a)}}
     w.end_object()
 }
-priv fn poll_inbox(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,qs:Vec<(str,str)>,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+priv fn poll_inbox(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,qs:Vec<(str,str)>,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     let me=plasma.auth.accounts.acting(p)
     let wait=whole(qs,"wait",0i64,MAX_WAIT_S)? ?? 0i64
     let start:Option<plasma.messages.InboxPosition>=if from is .Some(at) {.Some(at.clone())} else {open_inbox(c,ws,me,q(qs,"after"))?}
+    plasma.messages.inbox_prepare(plasma.events.delivery.Access.Browser(p.clone()),rid.clone(),ws.clone())?
     let page=plasma.messages.inbox_events(p,rid,ws,start)?
     if page.events.len()==0u64 && wait>0i64 && !over {return .Hold{ws:ws.clone(),position:page.position,seconds:wait}}
     let w=std.json.Writer.new()
@@ -103,7 +104,7 @@ priv fn poll_inbox(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,qs:V
     w.end_array();w.field_str("cursor",seal_inbox(c,ws,me,page.position)?);w.end_object()
     .Answer(reply(200u16,w.finish()))
 }
-priv fn poll_inner(c:Config,req:http.Request,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+priv fn poll_inner(c:Config,req:http.Request,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let ws=path_arg(req,0u64,128u64)?
     let p=principal(c,req,ws,false)?
@@ -152,6 +153,10 @@ pub fn poll(c:Config,req:http.Request,from:Option<plasma.messages.InboxPosition>
         Error.InvalidProfile=>.Answer(err(400u16,"invalid_profile")),
         Error.InvalidScope=>.Answer(err(400u16,"invalid_scope")),
         plasma.db.sqlite.Error.CursorExpired=>.Answer(err(410u16,"cursor_expired")),
+        plasma.events.log.Error.InvalidInput=>.Answer(err(400u16,"invalid_request")),
+        plasma.events.log.Error.PermissionDenied=>.Answer(err(403u16,"forbidden")),
+        plasma.events.log.Error.DuplicateId=>.Answer(err(409u16,"duplicate_id")),
+        plasma.events.log.Error.Integrity=>.Answer(err(500u16,"internal")),
         Error.WrongOrigin | plasma.workspaces.Error.Forbidden | plasma.auth.accounts.Error.Forbidden | plasma.auth.policy.AuthError.Forbidden | plasma.auth.agents.Error.Forbidden=>.Answer(err(403u16,"forbidden")),
         plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.agents.Error.AuthRequired | plasma.auth.agents.Error.InvalidCredential | plasma.auth.agents.Error.ExpiredCredential | plasma.auth.agents.Error.RevokedCredential | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential=>.Answer(err(401u16,"unauthorized")),
         plasma.auth.accounts.Error.NotFound | plasma.auth.policy.AuthError.NotFound | plasma.workspaces.Error.WorkspaceNotFound | plasma.auth.agents.Error.NotFound | sql.Error.NotFound=>.Answer(err(404u16,"not_found")),

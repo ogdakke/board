@@ -253,7 +253,12 @@ priv fn task_fields(mut w:std.json.Writer,t:plasma.tasks.TaskView) fails {Error}
     if t.epoch<0i64 || t.epoch>9007199254740991i64 {fail Error.Internal}
     w.begin_object();w.field_str("state",t.state);w.field_i64("epoch",t.epoch)
     w.field_str("owner",t.owner);w.field_str("by",t.by);w.field("for",t.assigned)
-    w.field("needs",t.needs);w.field("reason",t.reason);w.field("result",t.result)
+    w.key("assignedBy")
+    if t.assigned_by is .Some(id) {w.begin_object();w.field_str("actor",id);w.field_str("principal",plasma.auth.accounts.principal_id(id.clone()));w.field("profile",plasma.auth.accounts.profile_path(id));w.end_object()} else {w.null()}
+    w.field("needs",t.needs)
+    w.key("needsBy")
+    if t.needs_by is .Some(id) {w.begin_object();w.field_str("actor",id);w.field_str("principal",plasma.auth.accounts.principal_id(id.clone()));w.field("profile",plasma.auth.accounts.profile_path(id));w.end_object()} else {w.null()}
+    w.field("reason",t.reason);w.field("result",t.result)
     w.key("blocked")
     if t.blocked is .Some(k) {w.begin_object();w.field_str("kind",k);w.end_object()} else {w.null()}
     w.key("claim")
@@ -367,7 +372,7 @@ priv fn message(mut w:std.json.Writer,m:plasma.messages.MessageView) fails {Erro
     w.field("attachments",m.attachments)
     w.key("links");w.begin_array();w.end_array()
     w.field("blocks",m.blocks)
-    w.field_bool("noSync",true)
+    w.field_bool("noSync",m.no_sync)
     w.field_null("origin")
     w.field_null("from")
     w.end_object()
@@ -430,13 +435,14 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(200u16,w.finish())
         },
         CREATE_MESSAGE=>{
-            let v=body(req,["channel","text","re","after","id","attachments","labels"],["noSync","blocks","schema"],131072u64)?
+            let v=body(req,["channel","text","re","after","id","attachments","labels","noSync"],["blocks","schema"],131072u64)?
             let target:plasma.messages.PostTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"after")?) {
                 (.Some(path),.None,.None)=>.Channel(path.clone()),
                 (.None,.Some(id),after)=>.Reply{parent_id:id.clone(),after},
                 _=>fail Error.InvalidRequest,
             }
-            let r=plasma.messages.create_with(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,plasma.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?})?
+            let no_sync=if (try v.get("noSync")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
+            let r=plasma.messages.create_with(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,plasma.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?,no_sync})?
             single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
         },
         GET_MESSAGE=>{

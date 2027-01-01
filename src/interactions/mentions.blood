@@ -147,6 +147,69 @@ pub fn inbox_reasons(old:Vec<str>,more:Vec<str>)->Vec<str> fails {MentionError} 
     out
 }
 
+// Whether an actor could become an inbox reader later even though this
+// channel is hidden now: an active human member of the workspace (or a
+// profile of one). Used only to park a hidden arrival until the reader's
+// next request; visibility is rechecked then.
+priv fn pending_recipient(scope:plasma.db.sqlite.Scope,actor:str) -> bool needs {sql.Db} fails {sql.Error} {
+    let .Some(a)=plasma.db.sqlite.auth_actor(scope,actor)? else {return false}
+    if !a.active {return false}
+    let who=if plasma.auth.accounts.profile_path(actor.clone()) is .Some(_) {plasma.auth.accounts.principal_id(actor)} else {actor}
+    let .Some(h)=plasma.db.sqlite.auth_actor(scope,who)? else {return false}
+    if !h.active || h.kind!="human" {return false}
+    let .Some(uid)=h.user_id else {return false}
+    if !plasma.db.sqlite.auth_user_active(scope,uid.clone())? {return false}
+    let .Some(m)=plasma.db.sqlite.membership(scope,uid)? else {return false}
+    m.active
+}
+
+// Park an arrival that cannot be read now. It carries version 0 and no
+// inbox.changed event; a reader request promotes it if access returned, or
+// drops it if the reader looked while still denied. Existing delivered rows
+// stay as they are (hidden by visibility until access returns).
+priv fn pending_notify(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,recipient:str,why:Vec<str>) -> bool needs {sql.Db} fails {MentionError,plasma.db.sqlite.Error,sql.Error} {
+    let root=(m.root_id??m.message_id).clone()
+    let now=plasma.db.sqlite.clock_ms(scope)
+    let at=if m.created_ms>now {m.created_ms} else {now}
+    if plasma.db.sqlite.inbox_item(scope,recipient,root)? is .Some(item) {
+        let raw=std.text.strip_prefix(item.reasons_json.clone(),"P:") ?? ""
+        if raw=="" {return true}
+        if item.root_id!=root || item.reply_id is .Some(_) || item.unread_count<0 || item.unread_count==9223372036854775807 {fail MentionError.Corrupt}
+        let previous=try {std.json.decode<Vec<str>>(raw)?} catch {_=>fail MentionError.Corrupt}
+        let reasons=inbox_reasons(previous,why)?
+        if item.unread_count==0 {item.unread_from=.Some(m.message_id.clone())}
+        else if item.unread_from is .None {fail MentionError.Corrupt}
+        item.unread_count+=1
+        item.reasons_json="P:${std.json.encode(reasons)}"
+        item.snoozed_until_ms=.None
+        if at>item.at_ms {item.at_ms=at}
+        if !plasma.db.sqlite.update_pending_inbox(scope,item)? {fail MentionError.Corrupt}
+        return true
+    }
+    plasma.db.sqlite.insert_inbox(scope,plasma.db.sqlite.InboxItem {
+        actor_id:recipient.clone(),item_id:root.clone(),root_id:root.clone(),reply_id:.None,
+        reasons_json:"P:${std.json.encode(inbox_reasons([],why)?)}",unread_from:.Some(m.message_id.clone()),unread_count:1,unread_task:.None,
+        snoozed_until_ms:.None,at_ms:at,version:1,
+    })?
+    true
+}
+
+// Exact mention IDs written in text that do not resolve to a readable actor
+// now, but name an active workspace member who could become readable later.
+priv fn pending_mentions(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,resolved:Vec<str>,actor:str) -> Vec<str> needs {sql.Db} fails {MentionError,plasma.db.sqlite.Error,sql.Error} {
+    let out:Vec<str>=[]
+    let tokens=try {mention_tokens(m.text.clone())?} catch {MentionError.TooManyMentions | MentionError.Corrupt=>return out}
+    for tok in tokens {
+        if !tok.exact {continue}
+        let id=tok.value.clone()
+        if id==actor || has_actor(resolved,id.clone()) || has_actor(out,id.clone()) {continue}
+        if !pending_recipient(scope,id.clone())? {continue}
+        if plasma.auth.agents.inbox_recipient(scope,m.channel_id,id.clone())? {continue}
+        out.push(id)
+    }
+    out
+}
+
 // One message reaches one reader's item for its thread: count it unread, add
 // why it arrived and end a snooze. One item per recipient and root. Removing
 // a mention from the text later does not take back what was delivered.
@@ -232,6 +295,10 @@ pub fn apply_resolved(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,re
         if plasma.db.sqlite.add_mention(scope,id,recipient)? && posted && recipient!=actor {mentioned.push(recipient.clone())}
     }
     if !posted {return changes}
+    // A hidden exact mention is parked for its reader's next request, never
+    // followed yet; if they look while still denied it is passed over.
+    let pending_named=pending_mentions(scope,m,resolved.recipients,actor)?
+    let pending_told:Vec<str>=[]
     // Work out followers first: a mention below starts a follow of its own.
     let path=(plasma.db.sqlite.channel(scope,m.channel_id)? ?? fail MentionError.Corrupt).path.clone()
     let following:Vec<str>=[]
@@ -241,20 +308,27 @@ pub fn apply_resolved(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,re
         for f in rows {
             after=f.actor_id.clone()
             if f.actor_id==actor {continue}
-            let named=has_actor(mentioned,f.actor_id)
-            // Someone who lost access keeps the follow but is told nothing.
-            if !named && !plasma.auth.agents.inbox_recipient(scope,m.channel_id,f.actor_id)? {continue}
+            let named=has_actor(mentioned,f.actor_id) || has_actor(pending_named,f.actor_id)
+            let readable=plasma.auth.agents.inbox_recipient(scope,m.channel_id,f.actor_id)?
             let why:Vec<str>=if named {["mention"]} else {[]}
             if f.by_thread>0 {why.push("thread")}
             if f.by_channel>0 {why.push("channel")}
-            if named {following.push(f.actor_id.clone())}
-            changes.push(notify(scope,m,f.actor_id,why)?)
+            if readable {
+                if named {following.push(f.actor_id.clone())}
+                changes.push(notify(scope,m,f.actor_id,why)?)
+            } else if why.len()>0u64 {
+                let _=pending_notify(scope,m,f.actor_id,why)?
+                if named {pending_told.push(f.actor_id.clone())}
+            }
         }
         if rows.len()<200u64 {break}
     }
     for recipient in mentioned {
         if !has_actor(following,recipient) {changes.push(notify(scope,m,recipient,["mention"])?)}
         let _=plasma.db.sqlite.set_follow(scope,recipient,"thread",m.thread_id,false,"mentioned")?
+    }
+    for recipient in pending_named {
+        if !has_actor(pending_told,recipient) {let _=pending_notify(scope,m,recipient,["mention"])?}
     }
     if author_posted(scope,m)? is .Some(own) {changes.push(own.clone())}
     changes

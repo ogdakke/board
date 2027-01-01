@@ -27,9 +27,6 @@ pub struct FollowView {pub kind:str,pub channel:str,pub thread:Option<str>,pub f
 pub struct FollowPage {pub follows:Vec<FollowView>,pub next:Option<ThreadCursor>}
 pub struct InboxEntry {pub item:Notification,pub first:MessageView,pub last:MessageView}
 pub struct InboxView {pub items:Vec<InboxEntry>,pub unread:i64,pub next:Option<ThreadCursor>,pub at:InboxPosition}
-// Two years. A longer snooze is a mistake, or a removal.
-priv const MAX_SNOOZE_MS:i64=63072000000i64
-
 priv struct Reader {ctx:plasma.auth.policy.AuthContext,actor:str,viewer:plasma.db.sqlite.Viewer}
 priv fn reader(s:plasma.db.sqlite.Scope,who:plasma.events.delivery.Access,rid:str) -> Reader needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     match who {
@@ -168,6 +165,65 @@ pub fn inbox_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,q:InboxQuery,
         InboxPage{items,next:.None}
     })?
 }
+// Parked hidden arrivals (version 0) are promoted before a reader's request
+// sees anything, or passed over permanently if the channel is still hidden.
+// Runs as a write so a promoted item gets its arrival event and mention follow.
+pub fn inbox_prepare(who:plasma.events.delivery.Access,rid:str,ws:str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    own_workspace(who,ws)?
+    let _=plasma.db.sqlite.write_authorized_mentions(ws,reader_locks(who),true,|s:plasma.db.sqlite.Scope| -> bool {
+        let r=reader(s,who,rid)?
+        own_inbox(s,r,"inbox.read_self")?
+        let rows=plasma.db.sqlite.inbox_pending(s,r.actor,500i64)?
+        let changed=false
+        for row in rows {
+            let .Some(root)=plasma.db.sqlite.message(s,row.root_id)? else {
+                let _=plasma.db.sqlite.delete_inbox(s,r.actor,row.item_id,row.version)?
+                continue
+            }
+            let readable=if root.deleted {false} else {plasma.auth.agents.inbox_recipient(s,root.channel_id,r.actor)?}
+            let raw=std.text.strip_prefix(row.reasons_json.clone(),"P:") ?? ""
+            if raw=="" {
+                let _=plasma.db.sqlite.delete_inbox(s,r.actor,row.item_id,row.version)?
+                continue
+            }
+            if readable {
+                let reasons=try {std.json.decode<Vec<str>>(raw)?} catch {_=>fail Error.Corrupt}
+                let next=row.clone()
+                next.reasons_json=std.json.encode(reasons)
+                if plasma.db.sqlite.update_inbox(s,next)? {
+                    let new_version=row.version+1i64
+                    let _=plasma.events.log.append_inbox_change(s,r.actor,row.item_id,new_version,"arrived",root.actor_id,plasma.auth.trust.new_token()?)?;
+                    let mentioned=false
+                    for why in reasons {if why=="mention" {mentioned=true}}
+                    if mentioned {
+                        let _=plasma.db.sqlite.set_follow(s,r.actor,"thread",root.thread_id,false,"mentioned")?
+                    }
+                    changed=true
+                }
+            } else {
+                let _=plasma.db.sqlite.delete_inbox(s,r.actor,row.item_id,row.version)?
+            }
+        }
+        changed
+    })?;
+}
+
+priv fn root_matches_labels(scope:plasma.db.sqlite.Scope,root:str,wants:Vec<plasma.db.sqlite.LabelMatch>) -> bool needs {sql.Db} fails {sql.Error,Error,plasma.db.sqlite.Error} {
+    if wants.len()==0u64 {return true}
+    let found=plasma.db.sqlite.labels(scope,root,500i64)?
+    for want in wants {
+        let ok=false
+        for l in found.view_of() {
+            if l.key!=want.key {continue}
+            if want.values.len()==0u64 {ok=true;break}
+            for v in want.values.view_of() {if v==l.value {ok=true;break}}
+            if ok {break}
+        }
+        if !ok {return false}
+    }
+    true
+}
+
 // The browser page also carries what it draws: the thread's first and last
 // message, or the one message that was added by itself.
 pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxView needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
@@ -185,13 +241,21 @@ pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuer
         let r=reader(s,.Browser(p.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,wants,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},if limit==500i64 {500i64} else {limit+1i64})?
+        // Upstream looks at up to 500 raw items and applies labels to that
+        // window; a page can therefore be short or empty yet still have older.
+        let raw_limit=if wants.len()==0u64 {if limit==500i64 {501i64} else {limit+1i64}} else {501i64}
+        let rows=plasma.db.sqlite.inbox_rows_window(s,r.viewer,r.actor,unread,read,snoozed,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},raw_limit)?
         let items:Vec<InboxEntry>=[]
         let next:Option<ThreadCursor>=.None
-        let more=false
+        let reached:Option<ThreadCursor>=.None
+        let looked=0u64
+        let stopped=false
         let remaining=reaction_budget()
         for row in rows {
-            if items.len()>=limit.to_u64() {more=true;break}
+            if items.len()>=limit.to_u64() || looked>=500u64 {stopped=true;break}
+            looked+=1u64
+            reached=.Some(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()})
+            if !root_matches_labels(s,row.root_id.clone(),wants.clone())? {continue}
             let item=notification(s,r,row,"inbox.read_self")?
             let first=visible_message(s,r,row.root_id)?
             let last=if row.reply_id is .Some(id) {visible_message(s,r,id)?} else {
@@ -206,7 +270,7 @@ pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuer
             items.push(InboxEntry{item,first:a,last:b})
             next=.Some(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()})
         }
-        if !more && items.len()<500u64 {next=.None}
+        if !stopped {next=.None} else {next=reached}
         InboxView{items,unread:plasma.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,next,at:InboxPosition{seq:plasma.db.sqlite.head(s)?.last_seq,ms:plasma.db.sqlite.clock_ms(s)}}
     })?
 }
@@ -271,7 +335,7 @@ pub fn inbox_snooze(who:plasma.events.delivery.Access,rid:str,ws:str,id:str,unti
         let r=own_writer(s,who,rid)?
         let row=named_item(s,r,id)?
         let now=plasma.db.sqlite.clock_ms(s)
-        if until is .Some(ms) {if ms<=now || ms>now+MAX_SNOOZE_MS {fail Error.InvalidRequest}}
+        if until is .Some(ms) {if ms<=now {fail Error.InvalidRequest}}
         if row.snoozed_until_ms==until {return notification(s,r,row,"inbox.read_self")?}
         let next=row.clone()
         next.snoozed_until_ms=until

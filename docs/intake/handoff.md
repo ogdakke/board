@@ -37,3 +37,65 @@ behavior, composited profile inbox/events closure probes, and the two-profile
 MCP black-box case remain on `t3/intake-inbox-follows-and-delivery-policy` and
 must land after Keyring's profile transaction/avatar work. No profile slice or
 mention-materialization change is included here.
+
+# Intake candidate 2 — Board inbox test parity (non-profile, non-migration)
+
+Branch `swarm/candidate-intake-2` starts from `swarm/candidate-intake-1`
+`dcc463f4d55ff10d0e32982b70f539d06483569c` (which already contains
+`origin/main` `89186c1d6655a4d02e5b4f042072429e8cd93f0d`), without new
+migrations or workflow/CI edits.
+
+Changes on top of candidate 1:
+
+- Board inbox pages now look at up to 500 raw items in `inbox_browser`, then
+  filter root labels on that window, and advance `older` to the last looked
+  row. A narrowed page can be short or empty and still return `older`; an
+  unfiltered limit-500 page returns 500 with `older` when more exist.
+  Pinned `packages/board/test/inbox.test.ts:1169`, `src/server/inbox.ts`.
+- Hidden arrivals are parked without a migration as inbox rows whose
+  `reasons_json` carries a `P:` prefix. They stay invisible to every inbox
+  read/unread/follow/event query. On the reader's next inbox request (browser
+  and MCP inbox/follow routes), `inbox_prepare` promotes a parked row when its
+  channel is readable again (stripping the prefix, bumping version, emitting
+  `inbox.changed` arrived and restoring a mention follow), or deletes it when
+  the reader is still denied, so old hidden posts are passed over for good.
+  Existing delivered rows keep normal version/reasons and stay hidden/restored
+  by current channel visibility without a rewrite. Pinned delivery cases
+  `inbox.test.ts:178,204,413,538` (restricted-channel equivalent of the
+  workflow-grant cases).
+- Snooze no longer rejects times more than two years ahead; past times remain
+  400 (`inbox.test.ts:1280`).
+- `POST /messages` accepts and persists `noSync` and the message wire reports
+  `m.no_sync` instead of hardcoded true (`inbox.test.ts:486` person note
+  delivery; profile half waits on Keyring). This is a small overlap with
+  Relay's wire work; keep whichever lands first.
+- Task wire fields include `assignedBy` and `needsBy` Author shapes
+  (`inbox.test.ts:622,762`; adapted member-recipient task test).
+- `tests/intake/test_native.py` adds Board inbox parity cases covering item
+  fields/reasons, follow provenance and path rename, unread/read/snooze,
+  coalesced events, add/remove, label filters, page 500 lookahead, and task
+  assigned/ready/snooze/left-thread cases, run on SQLite and PostgreSQL 18.7.
+  Per-test statuses and upstream line citations are in
+  `docs/intake/board-inbox-ledger.md`.
+
+Verification evidence for candidate 2 (working tree on `dcc463f`, before
+merging newer `origin/main`):
+
+- Locked heavy build (`swarm-heavy-3.lock`): `blood pkg fetch`,
+  `blood --frozen check --all-errors`, `python3 tests/coordinator/lint_gate.py`
+  (`1` explicitly tracked unfinished integration port, no other
+  warnings/errors), and `sh tests/intake/run.sh` build passed.
+- Artifact `/home/dw/plasma-build/out/intake-cand2/intake`, sha256
+  `aa224a1acf6e47370733abb897368ab10a598d8d366f5804a2125aba7e4a2f44`.
+- SQLite Intake `tests/intake/test_native.py`: 12/12 passed (48.1s).
+- SQLite H1 `tests/h1/test_native.py`: 7/7 passed (18.1s). Its raw
+  `inbox` row-count assertion now counts active rows (`reasons_json NOT LIKE
+  'P:%'`) so parked hidden arrivals, which stay invisible through every read
+  route and are promoted/deleted by `inbox_prepare`, are not counted as
+  visible items.
+- PostgreSQL 18.7 TLS/SCRAM Intake `tests/intake/pg_native.py`: all 12 of 12
+  passed (91.8s).
+- The profile/unseen-profile cases and delivery rules remain deferred until
+  Keyring's transactional profile-row install/avatar lands on main; held-wait,
+  workflow/deployment grant, and Board internal store/log hook cases remain
+  documented as not applicable in `docs/intake/board-inbox-ledger.md`.

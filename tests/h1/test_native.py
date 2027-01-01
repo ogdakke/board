@@ -339,7 +339,9 @@ class H1(unittest.TestCase):
         self.sql("UPDATE channels SET visibility='restricted' WHERE channel_id=?",(ch,));self.sql("INSERT INTO channel_access VALUES(?,?,?)",(self.ws,ch,owner_id))
         self.assertEqual((threads(),self.req(inbox)["unread"]),([],0));self.error(inbox,404,"message_not_found",{"id":root["id"]})
         as_(owner);self.req(posts,{"channel":"www/site","text":"private now"})
-        self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE actor_id=?",(me["actor"]["id"],))[0][0],2)
+        # Denied arrivals are parked as P:-prefixed inbox rows so a reader let
+        # back in before looking still receives them; count active items only.
+        self.assertEqual(self.sql("SELECT count(*) FROM inbox WHERE actor_id=? AND reasons_json NOT LIKE 'P:%'",(me["actor"]["id"],))[0][0],2)
         self.assertEqual(self.raw(inbox,auth=False)["status"],401);self.error(inbox+"/read",403,"forbidden",{"id":root["id"]},origin="https://attacker.invalid")
 
     def test_label_and_batch_routes(self):
