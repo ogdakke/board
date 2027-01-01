@@ -117,6 +117,19 @@ def suite(owner, base, port, connection):
     mraw2 = owner.json_call(posts, "POST", {"channel": "alpha", "text": "plain mention form", "id": "mention-none"})
     assert "mentions" not in mraw2
 
+    # A missing or hidden channel reads as an empty page with a tail cursor;
+    # events accept that same cursor (the conformance start), and posting
+    # creates the channel and resumes from it.
+    absent = owner.json_call(posts + "?channel=never-there")
+    assert absent["messages"] == [] and isinstance(absent["cursor"], str) and absent["cursor"]
+    absent_threads = owner.json_call(base + "/threads?channel=never-there")
+    assert absent_threads["threads"] == [] and absent_threads["older"] is None and isinstance(absent_threads["cursor"], str) and absent_threads["cursor"]
+    late = owner.json_call(posts, "POST", {"channel": "never-there", "text": "created after start", "id": "late-created"})["message"]
+    late_page = owner.json_call(posts + "?channel=never-there&after=" + quote(absent["cursor"]))
+    assert [m["id"] for m in late_page["messages"]] == [late["id"]]
+    started = owner.json_call(base + "/events?channel=never-there&after=" + quote(absent["cursor"]))
+    assert any(e["type"] == "message.posted" and e["message"]["id"] == late["id"] for e in started["events"])
+
     # Empty message page cursor is non-null and resumes at the first later post.
     empty = owner.json_call(posts + "?channel=beta-renamed")
     assert empty["messages"] == [] and isinstance(empty["cursor"], str) and empty["cursor"]

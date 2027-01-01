@@ -509,6 +509,35 @@ priv fn parse_timeline_key(raw:str)->Option<plasma.db.sqlite.TimelineKey> {
 }
 priv fn timeline_text(k:plasma.db.sqlite.TimelineKey)->str {"k:${k.ms}:${k.id}"}
 
+// A message timeline cursor as a workspace feed position. Missing channels
+// answer a tail cursor from before they had messages; events read it as the
+// feed position of that tail. Unknown or non-timeline keys are not positions.
+pub fn event_position_of_timeline(ws:str,key:str)->Option<i64> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    let .Some(k)=parse_timeline_key(key) else {return .None}
+    if k.id=="" {return .Some(0i64)}
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<i64> {
+        let seq=plasma.db.sqlite.posted_seq(scope,k.id.clone())? ?? return .None
+        .Some(seq)
+    })?
+}
+
+// A channel read's authorization when the workspace is readable and the
+// channel is there and visible. Missing and hidden channels are both None:
+// Board reads answer them with an empty page and a cursor from before they
+// existed, never a distinct error that discloses the channel.
+priv fn channel_read_auth(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str) -> Option<plasma.workspaces.AuthorizedChannel> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if !plasma.workspaces.valid_path(path) {fail plasma.workspaces.Error.InvalidPath}
+    let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
+    let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+    let .Some(row)=plasma.db.sqlite.channel_path(scope,path)? else {return .None}
+    let actor=try {plasma.workspaces.consume(ctx,"channel.read",plasma.workspaces.channel_target(scope,ctx,row.clone())?)?} catch {
+        plasma.auth.policy.AuthError.NotFound=>return .None,
+        plasma.workspaces.Error.ChannelNotFound=>return .None,
+        _=>?,
+    }
+    .Some(plasma.workspaces.AuthorizedChannel{channel:row,actor})
+}
+
 // Newest window (neither cursor), forward from `after`, or backward from
 // `before`. `after` and `before` are mutually exclusive. `older` says whether
 // anything precedes the oldest message returned.
@@ -516,7 +545,10 @@ pub fn list_channel_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     if after.is_some() && before.is_some() {fail Error.InvalidRequest}
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Page {
-        let auth=plasma.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
+        let .Some(auth)=channel_read_auth(scope,p,request_id,path)? else {
+            let tail=plasma.db.sqlite.latest_message_key(scope)?
+            return Page{messages:[],next_after:.Some(timeline_text(tail)),older:.None,event_head:plasma.db.sqlite.head(scope)?.last_seq}
+        }
         let rows=if after is .Some(raw) {
             let key=if parse_timeline_key(raw.clone()) is .Some(k) {k} else {
                 let .Some(m)=plasma.db.sqlite.message(scope,raw)? else {fail Error.InvalidAfter}
@@ -637,7 +669,9 @@ pub fn list_channel_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:s
 pub fn list_labeled_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:str,wants:Vec<plasma.db.sqlite.LabelMatch>,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> ThreadSummaryPage {
-        let auth=plasma.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
+        let .Some(auth)=channel_read_auth(scope,p,request_id,path)? else {
+            return ThreadSummaryPage{threads:[],next_before:.None,event_head:0i64}
+        }
         let key=match before {
             .Some(k)=>{
                 if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
