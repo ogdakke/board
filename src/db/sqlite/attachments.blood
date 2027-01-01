@@ -43,6 +43,36 @@ pub fn attached_to(scope:Scope,message_id:str,limit:i64) -> Vec<Attachment> need
     select<Attachment>(scope,sql"SELECT attachment_id,owner_actor_id,channel_id,message_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms FROM attachments WHERE workspace_id=$ws AND message_id=$message_id AND status='attached' ORDER BY attachment_id LIMIT $limit")?
 }
 
+// Same per-message order and 11-row sentinel for the corrupt-over-10 check,
+// total across chunks bounded by 11 per requested live message, each statement
+// paged at most 4096 rows (the PostgreSQL driver row frame cap).
+pub fn attached_to_messages(scope:Scope,message_ids:Vec<str>) -> Vec<Attachment> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<Attachment>=[]
+    let ws=scope.workspace_id
+    let cap=11u64*message_ids.len()
+    let start=0u64
+    while start<message_ids.len() && out.len()<cap {
+        let end=if start+1000u64<message_ids.len() {start+1000u64} else {message_ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(message_ids[i].clone())}
+        let after_message=""
+        let after_attachment=""
+        while out.len()<cap {
+            let remaining=cap-out.len()
+            let limit=if remaining>4096u64 {4096i64} else {remaining.to_i64()}
+            let rows=select<Attachment>(scope,sql"SELECT a.attachment_id,a.owner_actor_id,a.channel_id,a.message_id,a.object_key,a.name,a.media_type,a.expected_size,a.expected_checksum,a.size,a.checksum,a.status,a.expires_ms,a.created_ms FROM (SELECT attachment_id,owner_actor_id,channel_id,message_id,object_key,name,media_type,expected_size,expected_checksum,size,checksum,status,expires_ms,created_ms,ROW_NUMBER() OVER(PARTITION BY message_id ORDER BY attachment_id) AS rn FROM attachments WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)} AND status='attached') a WHERE a.rn<=11 AND (a.message_id>$after_message OR (a.message_id=$after_message AND a.attachment_id>$after_attachment)) ORDER BY a.message_id,a.attachment_id LIMIT $limit")?
+            let got=rows.len()
+            for row in rows.view_of() {out.push(row.clone())}
+            if got<limit.to_u64() {break}
+            let last=rows[got-1u64]
+            after_message=match last.message_id {.Some(mid)=>mid.clone(),.None=>""}
+            after_attachment=last.attachment_id.clone()
+        }
+        start=end
+    }
+    out
+}
+
 pub fn create_upload_intent(scope:Scope,intent:UploadIntent) needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
     let now=scope.now_ms
