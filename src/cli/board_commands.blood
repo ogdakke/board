@@ -182,8 +182,26 @@ priv fn bchannel_json(ch: std.json.Value, created: bool)->std.json.Value {
     o.finish()
 }
 fn bcmd_channels(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed,flags)?
     let sub=if words.len()>1u64 { words[1].clone() } else { "" }
+    if sub=="create" {
+        if words.len()<3u64 { fail bf_usage("Missing the channel to create, such as dev/alerts.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("channels create takes one channel: ${words[3]} is one too many.", "invalid_arguments") }
+    } else if sub=="rename" {
+        if words.len()<3u64 { fail bf_usage("Missing the channel to rename, such as dev/alerts.", "missing_arguments") }
+        if words.len()<4u64 { fail bf_usage("Missing ${words[2]}'s new path, such as dev/alarms.", "missing_arguments") }
+        if words.len()>4u64 { fail bf_usage("channels rename takes a channel and its new path: ${words[4]} is one too many.", "invalid_arguments") }
+    } else if sub!="" && sub!="list" && words.len()>2u64 {
+        fail bf_usage("Unknown command ${sub} for plasma channels.", "unknown_command")
+    }
+    if sub=="list" && words.len()>3u64 { fail bf_usage("channels list takes one prefix: ${words[3]} is one too many.", "invalid_arguments") }
+    match bflag(flags,"limit") {
+        .Some(s)=>{
+            let n=(try std.text.parse_u64(s)).ok() ?? fail bf_usage("--limit takes 1 to 500 channels, and ${s} isn't one.", "invalid_arguments")
+            if n<1u64 || n>500u64 { fail bf_usage("--limit takes 1 to 500 channels, and ${s} isn't one.", "invalid_arguments") }
+        },
+        .None=>{},
+    }
+    let ctx=bconnect(typed,flags)?
     if sub=="create" {
         let path=if words.len()>2u64 { words[2].clone() } else { fail bf_usage("Missing the channel to create, such as dev/alerts.", "missing_arguments") }
         if words.len()>3u64 { fail bf_usage("channels create takes one channel: ${words[3]} is one too many.", "invalid_arguments") }
@@ -446,8 +464,19 @@ priv fn bparse_schema_id(s: str)->Option<(str,i64)> {
     .Some((name,n))
 }
 fn bcmd_schemas(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed,flags)?
     let verb=if words.len()>1u64 { words[1].clone() } else { "list" }
+    if verb=="list" {
+        if words.len()>2u64 { fail bf_usage("schemas list takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
+    } else if verb=="inspect" || verb=="create" {
+        if words.len()<3u64 { fail bf_usage("Missing the schema to ${verb}: its name and version, like sandbox@1.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("schemas ${verb} takes one schema: ${words[3]} is one too many.", "invalid_arguments") }
+        if bparse_schema_id(words[2].clone()) is .None { fail bf_usage("${words[2]} doesn't name a schema. One is name@version, like sandbox@1.", "invalid_arguments") }
+        if verb=="create" {
+            if bflag(flags,"file").is_some() && bflag(flags,"data").is_some() { fail bf_usage("--file and --data both give the JSON Schema: pass one.", "invalid_arguments") }
+            if bflag(flags,"file").is_none() && bflag(flags,"data").is_none() { fail bf_usage("Missing its JSON Schema: --file <path>, - for stdin, or --data <json>.", "missing_arguments") }
+        }
+    } else { fail bf_usage("Unknown command ${verb} for plasma schemas.", "unknown_command") }
+    let ctx=bconnect(typed,flags)?
     if verb=="list" {
         if words.len()>2u64 { fail bf_usage("schemas list takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
         let body=bcall(ctx,"GET","/schemas","",.Null,true,"list schemas")?
@@ -521,6 +550,13 @@ priv fn bstdin()->str needs {std.sys.Stdio} fails {BFailure} {
 // ---------- actors ----------
 
 fn bcmd_actors(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    if words.len()>2u64 { fail bf_usage("actors takes one prefix: ${words[2]} is one too many.", "invalid_arguments") }
+    match bflag(flags,"limit") {
+        .Some(s)=>{
+            let n=(try std.text.parse_u64(s)).ok() ?? fail bf_usage("--limit takes 1 to 500 actors, and ${s} isn't one.", "invalid_arguments")
+            if n<1u64 || n>500u64 { fail bf_usage("--limit takes 1 to 500 actors, and ${s} isn't one.", "invalid_arguments") }
+        }, .None=>{},
+    }
     let ctx=bconnect(typed,flags)?
     if words.len()>2u64 { fail bf_usage("actors takes one prefix: ${words[2]} is one too many.", "invalid_arguments") }
     let prefix=if words.len()>1u64 { std.text.strip_prefix(words[1].clone(),"@")??words[1].clone() } else { "" }
@@ -850,10 +886,10 @@ priv fn bmessage_body(ctx: BCtx, target_is_reply: bool, reply_id: str)->std.json
 // ---------- post / reply ----------
 
 fn bcmd_post(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed,flags)?
     if words.len()<2u64 { fail bf_usage("Missing the channel or message to post to.", "missing_arguments") }
     let target=words[1].clone()
     if words.len()>3u64 { fail bf_usage("post takes one text, and ${words[3]} is one too many. Quote the whole message as one argument: it has no title.", "invalid_arguments") }
+    let ctx=bconnect(typed,flags)?
     let reply=bis_message_ref(target)
     if !reply && bflag_has(flags,"after") { fail bf_usage("Can't use --after on a new thread. It's for replies: the thread's newest message.", "invalid_arguments") }
     if bflag_all(flags,"attach").len()>0u64 { fail bf_class("usage","not_available","Attachments aren't wired in this CLI build yet.") }
@@ -875,9 +911,9 @@ fn bcmd_post(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     0u8
 }
 fn bcmd_reply(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed,flags)?
     let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
     if words.len()>3u64 { fail bf_usage("reply takes one text, and ${words[3]} is one too many. Quote the whole message as one argument: it has no title.", "invalid_arguments") }
+    let ctx=bconnect(typed,flags)?
     if bflag_all(flags,"attach").len()>0u64 { fail bf_class("usage","not_available","Attachments aren't wired in this CLI build yet.") }
     let arg: Option<str>=if words.len()>2u64 { .Some(words[2].clone()) } else { .None }
     let said=bcontent(ctx,arg,bflag_all(flags,"attach").len()>0u64,flags)?
@@ -895,9 +931,9 @@ fn bcmd_reply(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
 // ---------- edit / delete / react / label ----------
 
 fn bcmd_edit(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed,flags)?
     let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
     if words.len()>3u64 { fail bf_usage("edit takes one text, and ${words[3]} is one too many. Quote the whole message as one argument: it has no title.", "invalid_arguments") }
+    let ctx=bconnect(typed,flags)?
     let arg: Option<str>=if words.len()>2u64 { .Some(words[2].clone()) } else { .None }
     let said=bcontent(ctx,arg,false,flags)?
     let body=std.json.object(); body.push("text",text(said.clone()))
@@ -907,9 +943,9 @@ fn bcmd_edit(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     0u8
 }
 fn bcmd_delete(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed,flags)?
     let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
     if words.len()>2u64 { fail bf_usage("delete takes one message ID: ${words[2]} is one too many.", "invalid_arguments") }
+    let ctx=bconnect(typed,flags)?
     let body=std.json.object()
     match brevision(flags)? { .Some(r)=>{ body.push("revision",number(r)) }, .None=>{} }
     let _=bcall(ctx,"POST","/messages/${bpct(id)}/delete","",body.finish(),true,"delete #${id}")?
@@ -933,10 +969,10 @@ priv fn bnormalize_emoji(s: str)->Option<str> {
     .Some(mapped.clone())
 }
 fn bcmd_react(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed,flags)?
     let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
     if words.len()<3u64 { fail bf_usage("Missing the emoji to react with, like eyes or thumbs_up.", "missing_arguments") }
     if words.len()>3u64 { fail bf_usage("react takes one emoji: ${words[3]} is one too many.", "invalid_arguments") }
+    let ctx=bconnect(typed,flags)?
     let emoji=bnormalize_emoji(words[2].clone())??fail bf_usage("Unknown emoji ${words[2]}. Use a short name, like eyes or thumbs_up.", "invalid_arguments")
     let body=std.json.object(); body.push("emoji",text(emoji))
     if bflag_bool(flags,"remove") { body.push("remove",.Bool{value:true}) }
@@ -946,8 +982,8 @@ fn bcmd_react(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
     0u8
 }
 fn bcmd_label(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed,flags)?
     let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
+    let ctx=bconnect(typed,flags)?
     let set_pairs: Vec<str>=Vec.new()
     for i in 2u64..words.len() { set_pairs.push(words[i].clone()) }
     let set=blabels_map(set_pairs)?

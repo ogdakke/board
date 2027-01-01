@@ -322,9 +322,28 @@ priv fn bnote_arg(ctx: BCtx, raw: Option<str>, what: str)->str needs {std.sys.St
 
 fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     let _=meta
-    let ctx=bconnect(typed.clone(),flags)?
     let verb=if words.len()>1u64 { words[1].clone() } else { "" }
     let is_verb=verb=="create" || verb=="claim" || verb=="run" || verb=="renew" || verb=="release" || verb=="complete" || verb=="fail" || verb=="block" || verb=="unblock" || verb=="reopen" || verb=="assign" || verb=="needs" || verb=="cancel"
+    if !is_verb {
+        if words.len()>2u64 { fail bf_usage("Unknown command ${verb} for plasma tasks.", "unknown_command") }
+        let state=bflag(flags,"state")??"open"
+        if state!="open" && state!="all" && state!="waiting" && state!="ready" && state!="claimed" && state!="blocked" && state!="completed" && state!="failed" && state!="canceled" {
+            fail bf_usage("--state takes a task's state, open, or all, and ${state} isn't one.", "invalid_arguments")
+        }
+    } else if verb=="create" {
+        if words.len()<3u64 { fail bf_usage("Missing a channel to start a task in, or a thread's ID to make one of.", "missing_arguments") }
+        if words.len()>4u64 { fail bf_usage("tasks create takes a channel and quoted text: ${words[4]} is one too many.", "invalid_arguments") }
+    } else if verb=="claim" {
+        if words.len()>3u64 { fail bf_usage("tasks claim takes one task, or --ready and a channel: ${words[3]} is one too many.", "invalid_arguments") }
+        if !bflag_bool(flags,"ready") && words.len()<3u64 { fail bf_usage("Missing the task to claim: its ID, or --ready and a channel.", "missing_arguments") }
+    } else if verb=="run" {
+        let dash=-1i64
+        for i in 0u64..typed.len() { if typed[i]=="--" { dash=i.to_i64(); break } }
+        if dash<0i64 || (dash.to_u64()+1u64)>=typed.len() { fail bf_usage("Missing the command to run: put it after --.", "missing_arguments") }
+    } else {
+        if words.len()<3u64 { fail bf_usage("Missing the task ID.", "missing_arguments") }
+    }
+    let ctx=bconnect(typed.clone(),flags)?
     if !is_verb {
         if words.len()>2u64 { fail bf_usage("Unknown command ${verb} for plasma tasks.", "unknown_command") }
         let state=bflag(flags,"state")??"open"

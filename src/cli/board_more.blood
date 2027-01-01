@@ -613,8 +613,31 @@ priv fn bgrant_wire(grant: std.json.Value)->std.json.Value {
     out.finish()
 }
 fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    let ctx=bconnect(typed.clone(),flags)?
     let verb=if words.len()>1u64 { words[1].clone() } else { "list" }
+    if verb=="list" {
+        if words.len()>2u64 { fail bf_usage("grants list takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
+    } else if verb=="create" {
+        if words.len()>2u64 { fail bf_usage("grants create takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
+        if bflag(flags,"file").is_none() {
+            let list=bprincipals(flags,false)?
+            if list.len()==0u64 { fail bf_usage("A grant names whom it lets in: --user, --project, --github, --oidc, --app, --all-users, --all-projects, --all-apps, or --everyone.", "missing_arguments") }
+            let can_values=bflag_all(flags,"can")
+            if can_values.len()==0u64 { fail bf_usage("A grant says what it lets them do: --can pattern=permissions, like --can 'ci/=read,post'.", "missing_arguments") }
+            let _=bgrant_can(can_values)?
+        }
+    } else if verb=="update" {
+        if words.len()<3u64 { fail bf_usage("Missing the grant ID, like g3.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("grants update takes one grant: ${words[3]} is one too many.", "invalid_arguments") }
+        if (try std.text.find(words[2].clone(),"/")).ok().is_some() { fail bf_usage("${words[2]} isn't a grant ID like g3.", "invalid_arguments") }
+    } else if verb=="explain" {
+        if words.len()<3u64 { fail bf_usage("Missing the channel to explain, such as security/incidents.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("grants explain takes one channel: ${words[3]} is one too many.", "invalid_arguments") }
+    } else if verb=="revoke" {
+        if words.len()<3u64 { fail bf_usage("Missing the grant ID, like g3.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("grants revoke takes one grant: ${words[3]} is one too many.", "invalid_arguments") }
+        if (try std.text.find(words[2].clone(),"/")).ok().is_some() { fail bf_usage("${words[2]} isn't a grant ID like g3.", "invalid_arguments") }
+    }
+    let ctx=bconnect(typed.clone(),flags)?
     if verb=="list" {
         if words.len()>2u64 { fail bf_usage("grants list takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
         let resp=bcall(ctx,"GET","/grants","",std.json.Value.Null,true,"list grants")?
