@@ -1,0 +1,588 @@
+namespace plasma.sync
+
+// Pure port of pinned Board sync/github-events.ts githubEvents(delivery, channel).
+// Shapes follow contract/external.ts; values are built as JSON so optional,
+// nullable and malformed-payload behavior matches Board's JSON output.
+// No route, secret, schema, database or network code lives here.
+
+priv fn prop(v:Option<std.json.Value>,key:str)->Option<std.json.Value> {
+    match v {
+        .Some(x)=>if x.is_object() {cfield(x.clone(),key)} else {.None},
+        .None=>.None,
+    }
+}
+
+priv fn prop_str(v:Option<std.json.Value>,key:str,fallback:str)->std.json.Value {
+    or_value(prop(v,key),jstr(fallback))
+}
+
+priv fn opt_or(v:Option<std.json.Value>,fallback:std.json.Value)->std.json.Value {
+    or_value(v,fallback)
+}
+
+priv fn jnum(n:i64)->std.json.Value {std.json.Value.from_i64(n)}
+
+priv fn gh_external_author(user:Option<std.json.Value>)->std.json.Value {
+    let id_raw=or_value(prop(user.clone(),"id"),jstr("unknown"))
+    let id=jstr("github:user:${js_string_opt(.Some(id_raw))}")
+    let login=or_value(prop(user.clone(),"login"),jstr("unknown"))
+    let handle=login.clone()
+    let name=login
+    let avatar=or_value(prop(user.clone(),"avatar_url"),jnull())
+    let is_bot=strict_eq(prop(user,"type"),.Some(jstr("Bot")))
+    jobj([("avatar",avatar),("handle",handle),("id",id),("isBot",jbool(is_bot)),("name",name)])
+}
+
+priv fn slug_text(name:str)->str {
+    let bs:[u8]=name
+    let raw=std.bytes.Bytes.with_capacity(bs.len)
+    let last_dash=false
+    for b in bs {
+        let n=b.to_u32()
+        let lower=if n>=65u32 && n<=90u32 {n+32u32} else {n}
+        let ok=(lower>=97u32&&lower<=122u32)||(lower>=48u32&&lower<=57u32)||lower==95u32||lower==46u32||lower==45u32
+        if ok {
+            raw.push_bytes([lower.to_u8()])
+            last_dash=lower==45u32
+        } else if !last_dash && raw.len()>0u64 {
+            raw.push_bytes([45u8])
+            last_dash=true
+        }
+    }
+    let s=(try raw.into_str()).ok()??""
+    let bs2:[u8]=s
+    let start=0u64
+    while start<bs2.len && (bs2[start]==45u8||bs2[start]==95u8||bs2[start]==46u8) {start+=1u64}
+    let end=bs2.len
+    while end>start && bs2[end-1u64]==45u8 {end-=1u64}
+    (try std.text.from_utf8_slice(bs2[start..end])).ok()??""
+}
+
+priv fn tag_of(prefix:str,name:Option<std.json.Value>)->Option<(str,std.json.Value)> {
+    let raw=match name {
+        .Some(.Str{value:s})=>s,
+        .None=>return .None,
+        .Some(x)=>if x.is_null() {return .None} else {return .None},
+    }
+    if raw=="" {return .None}
+    let key=slug_text(raw.clone())
+    if key=="" {return .None}
+    let full="${prefix}.${key}"
+    let kb:[u8]=full
+    let cut=if kb.len>64u64 {64u64} else {kb.len}
+    let k=(try std.text.from_utf8_slice(kb[..cut])).ok()??full.clone()
+    let nb:[u8]=raw
+    let clean=std.bytes.Bytes.with_capacity(nb.len)
+    let count=0u64
+    for b in nb {
+        if count>=256u64 {break}
+        if b<32u8 || b==127u8 {continue}
+        clean.push_bytes([b])
+        count+=1u64
+    }
+    let v=(try clean.into_str()).ok()??raw.clone()
+    .Some((k,jstr(v)))
+}
+
+priv fn label_put(labels:Vec<(str,std.json.Value)>,key:str,value:std.json.Value)->Vec<(str,std.json.Value)> {
+    let out:Vec<(str,std.json.Value)>=[]
+    let replaced=false
+    for (k,v) in labels {
+        if k==key {
+            if !replaced {out.push((key.clone(),value.clone()));replaced=true}
+        } else {out.push((k.clone(),v.clone()))}
+    }
+    if !replaced {out.push((key.clone(),value.clone()))}
+    out
+}
+
+priv fn tags_of(item:Option<std.json.Value>)->Vec<(str,std.json.Value)> {
+    let labels:Vec<(str,std.json.Value)>=[]
+    for label in as_list(prop(item.clone(),"labels")) {
+        let name=prop(.Some(label.clone()),"name")
+        match tag_of("tag",name) {
+            .Some(kv)=>{labels=label_put(labels,kv.0,kv.1)},
+            .None=>{},
+        }
+    }
+    for user in as_list(prop(item.clone(),"assignees")) {
+        let login=prop(.Some(user.clone()),"login")
+        match tag_of("assignee",login) {
+            .Some(kv)=>{labels=label_put(labels,kv.0,kv.1)},
+            .None=>{},
+        }
+    }
+    labels
+}
+
+priv fn owned_by(item:Option<std.json.Value>)->Vec<str> {
+    let out:Vec<str>=[]
+    match prop(item.clone(),"labels") {
+        .Some(.List{items:_})=>out.push("tag.".clone()),
+        _=>{},
+    }
+    match prop(item,"assignees") {
+        .Some(.List{items:_})=>out.push("assignee.".clone()),
+        _=>{},
+    }
+    out
+}
+
+priv struct Lc {
+    kind_type:str,
+    title:str,
+    url:Option<std.json.Value>,
+    labels:Vec<(str,std.json.Value)>,
+    unset:Vec<str>,
+    owns:Option<Vec<str>>,
+    reply:std.json.Value,
+    create_root:bool,
+    retitled:bool,
+    include_retitled:bool,
+}
+
+priv fn new_lc(kind_type:str,title:str,url:Option<std.json.Value>)->Lc {
+    Lc{kind_type:kind_type.clone(),title:title.clone(),url:url.clone(),labels:[],unset:[],owns:.None,reply:jnull(),
+        create_root:false,retitled:false,include_retitled:false}
+}
+
+priv struct Found { number:Option<std.json.Value>, user:std.json.Value, lc:Lc }
+
+priv fn ci_prefix(repo:std.json.Value,number:Option<std.json.Value>)->str {
+    "ci.${js_string_opt(.Some(repo.clone()))}-${js_string_opt(number)}."
+}
+
+priv fn pull_label(repo:std.json.Value,number:Option<std.json.Value>)->std.json.Value {
+    jstr("${js_string_opt(.Some(repo.clone()))}#${js_string_opt(number)}")
+}
+
+priv fn github_lifecycle(name:str,body:std.json.Value)->Option<Found> {
+    let action_raw=prop(.Some(body.clone()),"action")
+    let action=if is_nullish(action_raw) {""} else {js_string_opt(action_raw)}
+    let sender_raw=prop(.Some(body.clone()),"sender")
+    let user=or_value(sender_raw.clone(),jobj([]))
+    let sender_login=or_value(prop(sender_raw,"login"),jstr("someone"))
+    let login_str=js_string_opt(.Some(sender_login))
+    let tag_action=action=="labeled"||action=="unlabeled"||action=="assigned"||action=="unassigned"
+    if name=="pull_request" {
+        let pr=or_value(prop(.Some(body.clone()),"pull_request"),jobj([]))
+        let number=prop(.Some(pr.clone()),"number")
+        let title_s="PR #${js_string_opt(number)}: ${js_string_opt(prop(.Some(pr.clone()),"title"))}"
+        let url=prop(.Some(pr.clone()),"html_url")
+        let head_node=prop(.Some(pr.clone()),"head")
+        let sha_opt:Option<std.json.Value>=match head_node {.Some(h)=>prop(.Some(h),"sha"),.None=>.None}
+        let has_head=js_truthy_opt(sha_opt.clone())
+        let head_labels:Vec<(str,std.json.Value)>=[]
+        if has_head {
+            if sha_opt is .Some(s) {head_labels.push(("head".clone(),s))}
+        }
+        let repo_full_pr=or_value(prop(prop(.Some(body.clone()),"repository"),"full_name"),jstr(""))
+        let pr_label=label_put(head_labels.clone(),"pr",pull_label(repo_full_pr,number.clone()))
+        let base=new_lc("",title_s,url)
+        base.unset=[]
+        if tag_action {
+            base.kind_type="pr.${action}"
+            base.create_root=false
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="opened" {
+            base.kind_type="pr.opened"
+            let draft_truth=js_truthy_opt(prop(.Some(pr.clone()),"draft"))
+            let labels=label_put(pr_label,"state",jstr(if draft_truth {"draft"} else {"open"}))
+            base.labels=labels
+            base.create_root=true
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="edited" {
+            let changes=prop(.Some(body.clone()),"changes")
+            if !js_truthy_opt(prop(changes,"title")) {return .None}
+            base.kind_type="pr.edited"
+            base.retitled=true
+            base.include_retitled=true
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="synchronize" {
+            if !has_head {return .None}
+            base.kind_type="pr.synchronized"
+            base.labels=head_labels
+            let repo=or_value(prop(.Some(body.clone()),"repository"),jobj([]))
+            let repo_id=or_value(prop(.Some(repo),"id"),jnull())
+            base.owns=.Some([ci_prefix(repo_id,number)])
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="ready_for_review" {
+            base.kind_type="pr.ready"
+            base.labels=label_put(pr_label,"state",jstr("open"))
+            base.create_root=true
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="converted_to_draft" {
+            base.kind_type="pr.draft"
+            base.labels=label_put([],"state",jstr("draft"))
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="reopened" {
+            base.kind_type="pr.reopened"
+            let draft_truth=js_truthy_opt(prop(.Some(pr.clone()),"draft"))
+            base.labels=label_put(pr_label,"state",jstr(if draft_truth {"draft"} else {"open"}))
+            base.reply=jstr("reopened by ${login_str}")
+            base.create_root=true
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="closed" {
+            base.kind_type="pr.closed"
+            let merged=js_truthy_opt(prop(.Some(pr.clone()),"merged"))
+            base.labels=label_put([],"state",jstr(if merged {"merged"} else {"closed"}))
+            base.reply=jstr("${if merged {"merged"} else {"closed"}} by ${login_str}")
+            base.create_root=false
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        return .None
+    }
+    if name=="pull_request_review" {
+        let pr=or_value(prop(.Some(body.clone()),"pull_request"),jobj([]))
+        let number=prop(.Some(pr.clone()),"number")
+        let title_s="PR #${js_string_opt(number)}: ${js_string_opt(prop(.Some(pr.clone()),"title"))}"
+        let base=new_lc("",title_s,prop(.Some(pr.clone()),"html_url"))
+        if action=="dismissed" {
+            base.kind_type="review.dismissed"
+            base.unset=["review".clone()]
+            base.reply=jnull()
+            base.create_root=false
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action!="submitted" {return .None}
+        let review=or_value(prop(.Some(body.clone()),"review"),jobj([]))
+        let state_raw=or_value(prop(.Some(review.clone()),"state"),jstr(""))
+        let state=std.text.lower(js_string_opt(.Some(state_raw)))
+        let verdict=if state=="approved" {"approved"} else if state=="changes_requested" {"changes requested"} else {""}
+        let mut_text=""
+        if verdict!="" {mut_text="approved by ${login_str}".clone(); if state=="changes_requested" {mut_text="changes requested by ${login_str}".clone()}}
+        let body_raw=prop(.Some(review),"body")
+        let has_body=js_truthy_opt(body_raw.clone())
+        if has_body {
+            if mut_text!="" {mut_text.push("\n\n")}
+            mut_text.push(js_string_opt(body_raw))
+        }
+        if mut_text=="" {return .None}
+        base.kind_type="review.submitted"
+        if verdict!="" {base.labels=label_put([],"review",jstr(state))}
+        base.reply=jstr(mut_text)
+        base.create_root=false
+        return .Some(Found{number:number,user:user,lc:base})
+    }
+    if name=="issues" {
+        let issue=or_value(prop(.Some(body.clone()),"issue"),jobj([]))
+        let number=prop(.Some(issue.clone()),"number")
+        let title_s="Issue #${js_string_opt(number)}: ${js_string_opt(prop(.Some(issue.clone()),"title"))}"
+        let base=new_lc("",title_s,prop(.Some(issue.clone()),"html_url"))
+        let repo_full=or_value(prop(prop(.Some(body.clone()),"repository"),"full_name"),jstr(""))
+        let issue_label=label_put([],"issue",pull_label(repo_full,number))
+        if tag_action {
+            base.kind_type="issue.${action}"
+            base.create_root=false
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="opened" {
+            base.kind_type="issue.opened"
+            base.labels=label_put(issue_label,"state",jstr("open"))
+            base.create_root=true
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="edited" {
+            let changes=prop(.Some(body.clone()),"changes")
+            if js_truthy_opt(prop(changes,"title")) {
+                base.kind_type="issue.edited"
+                base.retitled=true
+                base.include_retitled=true
+                return .Some(Found{number:number,user:user,lc:base})
+            }
+            return .None
+        }
+        if action=="closed" {
+            base.kind_type="issue.closed"
+            base.labels=label_put([],"state",jstr("closed"))
+            base.reply=jstr("closed by ${login_str}")
+            base.create_root=false
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+        if action=="reopened" {
+            base.kind_type="issue.reopened"
+            base.labels=label_put(issue_label,"state",jstr("open"))
+            base.reply=jstr("reopened by ${login_str}")
+            base.create_root=true
+            return .Some(Found{number:number,user:user,lc:base})
+        }
+    }
+    .None
+}
+
+priv fn lc_value(channel:str,thread:str,author:std.json.Value,lc:Lc)->std.json.Value {
+    let fields:Vec<(str,std.json.Value)>=[
+        ("kind".clone(),jstr("lifecycle")),
+        ("channel".clone(),jstr(channel)),
+        ("thread".clone(),jstr(thread)),
+        ("author".clone(),author.clone()),
+        ("type".clone(),jstr(lc.kind_type)),
+        ("title".clone(),jstr(lc.title)),
+        ("labels".clone(),jobj(lc.labels.clone())),
+        ("unset".clone(),jarr(jstr_list_values(lc.unset))),
+        ("reply".clone(),lc.reply.clone()),
+        ("createRoot".clone(),jbool(lc.create_root)),
+    ]
+    match lc.url.clone() {.Some(u)=>{fields.push(("url".clone(),u.clone()))},.None=>{}}
+    match lc.owns.clone() {
+        .Some(os)=>{fields.push(("owns".clone(),jarr(jstr_list_values(os))))},
+        .None=>{},
+    }
+    if lc.include_retitled && lc.retitled {fields.push(("retitled".clone(),jbool(true)))}
+    jobj(fields)
+}
+
+priv fn jstr_list_values(values:Vec<str>)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    for s in values {out.push(jstr(s))}
+    out
+}
+
+priv fn at(channel:str,repo_id:std.json.Value,number:Option<std.json.Value>)->(str,str) {
+    (channel.clone(), "${channel}:${js_string_opt(.Some(repo_id.clone()))}:${js_string_opt(number)}")
+}
+
+priv fn item_lifecycle(name:str,body:std.json.Value)->Option<Found> {
+    let .Some(found)=github_lifecycle(name,body.clone()) else {return .None}
+    let item_opt:Option<std.json.Value>=match prop(.Some(body.clone()),"pull_request") {
+        .Some(p)=>if p.is_null() {prop(.Some(body.clone()),"issue")} else {.Some(p)},
+        .None=>prop(.Some(body.clone()),"issue"),
+    }
+    let tags=tags_of(item_opt.clone())
+    let labels:Vec<(str,std.json.Value)>=tags
+    for (k,v) in found.lc.labels {labels=label_put(labels,k,v)}
+    found.lc.labels=labels
+    let owns=owned_by(item_opt)
+    match found.lc.owns {
+        .Some(existing)=>{for e in existing {owns.push(e.clone())};found.lc.owns=.Some(owns)},
+        .None=>found.lc.owns=.Some(owns),
+    }
+    .Some(found)
+}
+
+priv fn mlife(channel:str,thread:str,author:std.json.Value,lc:Lc)->std.json.Value {
+    lc_value(channel,thread,author,lc)
+}
+
+priv fn commented_on(subject:std.json.Value,pull:bool,repo:std.json.Value)->Lc {
+    let merged_raw=prop(.Some(subject.clone()),"merged")
+    let merged=if !is_nullish(merged_raw.clone()) {js_truthy_opt(merged_raw)} else {
+        let m1=prop(.Some(subject.clone()),"merged_at")
+        let chosen=if !is_nullish(m1.clone()) {m1} else {
+            let pr=or_value(prop(.Some(subject.clone()),"pull_request"),jnull())
+            prop(.Some(pr),"merged_at")
+        }
+        js_truthy_opt(chosen)
+    }
+    let state_cond=strict_eq(prop(.Some(subject.clone()),"state"),.Some(jstr("closed")))
+    let draft_truth=js_truthy_opt(prop(.Some(subject.clone()),"draft"))
+    let state=if state_cond {
+        if pull && merged {"merged"} else {"closed"}
+    } else if pull && draft_truth {"draft"} else {"open"}
+    let title0="${if pull {"PR"} else {"Issue"}} #${js_string_opt(prop(.Some(subject.clone()),"number"))}: ${js_string_opt(.Some(or_value(prop(.Some(subject.clone()),"title"),jstr(""))))}"
+    let title=std.text.trim(title0.clone()).clone()
+    let url_fallback="https://github.com/${js_string_opt(.Some(repo.clone()))}/${if pull {"pull"} else {"issues"}}/${js_string_opt(prop(.Some(subject.clone()),"number"))}"
+    let url=or_value(prop(.Some(subject.clone()),"html_url"),jstr(url_fallback))
+    let labels=tags_of(.Some(subject.clone()))
+    labels=label_put(labels,if pull {"pr"} else {"issue"},pull_label(repo,prop(.Some(subject.clone()),"number")))
+    labels=label_put(labels,"state",jstr(state))
+    let lc=new_lc(if pull {"pr.commented"} else {"issue.commented"},title,.Some(url))
+    lc.labels=labels
+    lc.owns=.Some(owned_by(.Some(subject.clone())))
+    lc.reply=jnull()
+    lc.create_root=true
+    lc
+}
+
+priv fn parse_number(v:Option<std.json.Value>)->Option<i64> {
+    match v {.Some(x)=>x.as_i64(),.None=>.None}
+}
+
+priv fn is_number(v:Option<std.json.Value>)->bool {
+    match v {.Some(.Number{value:_})=>true,_=>false}
+}
+
+priv fn workflow_run(body:std.json.Value)->Vec<Found> {
+    let out:Vec<Found>=[]
+    let action_raw=prop(.Some(body.clone()),"action")
+    let is_completed=match action_raw {.Some(.Str{value:s})=>s=="completed",_=>false}
+    if !is_completed {return out}
+    let run=or_value(prop(.Some(body.clone()),"workflow_run"),jobj([]))
+    let repo_node=or_value(prop(.Some(body.clone()),"repository"),jobj([]))
+    let repo_full=prop(.Some(repo_node.clone()),"full_name")
+    let repo_id=prop(.Some(repo_node.clone()),"id")
+    let name=prop(.Some(run.clone()),"name")
+    let path=prop(.Some(run.clone()),"path")
+    let head_sha=prop(.Some(run.clone()),"head_sha")
+    let conclusion=prop(.Some(run.clone()),"conclusion")
+    if !js_truthy_opt(name.clone()) || !js_truthy_opt(path.clone()) || !js_truthy_opt(head_sha.clone()) ||
+       !js_truthy_opt(conclusion.clone()) || !js_truthy_opt(repo_full.clone()) || !is_number(repo_id.clone()) {return out}
+    let path_s=js_string_opt(path)
+    let last=path_s.len
+    let pbs:[u8]=path_s
+    let i=0u64
+    let base_at=0u64
+    while i<pbs.len {if pbs[i]==47u8 {base_at=i+1u64};i+=1u64}
+    let base=(try std.text.from_utf8_slice(pbs[base_at..])).ok()??path_s.clone()
+    let file=if std.text.ends_with(base.clone(),".yaml") {
+        (try std.text.strip_suffix(base,".yaml")).ok()??base.clone()
+    } else if std.text.ends_with(base.clone(),".yml") {
+        (try std.text.strip_suffix(base,".yml")).ok()??base.clone()
+    } else {base}
+    let file_slug=slug_text(file)
+    if file_slug=="" {return out}
+    let conc_s=js_string_opt(conclusion.clone())
+    let failed=conc_s=="failure"||conc_s=="timed_out"||conc_s=="startup_failure"
+    if !failed && conc_s!="success" {return out}
+    let pull_requests=as_list(prop(.Some(run.clone()),"pull_requests"))
+    let ci_repo=or_value(repo_id.clone(),jnull())
+    let repo_s=js_string_opt(repo_full.clone())
+    let repo_name=if (try std.text.find(repo_s.clone(),"/")).ok() is .Some(at) {
+        let rb:[u8]=repo_s
+        (try std.text.from_utf8_slice(rb[at+1u64..])).ok()??repo_s.clone()
+    } else {repo_s.clone()}
+    let sha_s=js_string_opt(head_sha.clone())
+    let sha7=(try std.text.from_utf8_slice(bs_slice(sha_s.clone(),0u64,7u64))).ok()??sha_s.clone()
+    let html_url=prop(.Some(run.clone()),"html_url")
+    for pr in pull_requests {
+        let pr_sha=prop(prop(.Some(pr.clone()),"head"),"sha")
+        if !strict_eq(pr_sha,head_sha.clone()) {continue}
+        let pr_number=prop(.Some(pr.clone()),"number")
+        let key_full="${ci_prefix(ci_repo.clone(),pr_number)}${file_slug}"
+        let kb:[u8]=key_full
+        let kcut=if kb.len>64u64 {64u64} else {kb.len}
+        let key=(try std.text.from_utf8_slice(kb[..kcut])).ok()??key_full.clone()
+        let verdict=if conc_s=="failure" {"failed"} else {js_string_replace_first(conc_s.clone(),"_"," ")}
+        let lc=new_lc(if failed {"ci.failed"} else {"ci.passed"},"PR #${js_string_opt(pr_number.clone())}",.Some(jstr("https://github.com/${repo_s}/pull/${js_string_opt(pr_number)}")))
+        if failed {let conclusion_val=or_value(conclusion.clone(),jnull());lc.labels=label_put([],"${key}".clone(),conclusion_val)} else {lc.unset=["${key}".clone()]}
+        if failed {
+            let mut_reply="${js_string_opt(name)} ${verdict} on ${repo_name}#${js_string_opt(pr_number)} at ${sha7}"
+            if js_truthy_opt(html_url.clone()) {mut_reply.push(": ");mut_reply.push(js_string_opt(html_url))}
+            lc.reply=jstr(mut_reply)
+        }
+        lc.create_root=false
+        let actions=jobj([("id".clone(),jnum(41898282i64)),("login".clone(),jstr("github-actions[bot]")),("type".clone(),jstr("Bot"))])
+        out.push(Found{number:pr_number,user:actions,lc:lc})
+    }
+    out
+}
+
+priv fn bs_slice(s:str,start:u64,end:u64)->[u8] {
+    let bs:[u8]=s
+    let e=if end<bs.len {end} else {bs.len}
+    let st=if start<e {start} else {e}
+    bs[st..e]
+}
+
+priv fn js_string_replace_first(s:str,from:str,to:str)->str {
+    match (try std.text.find(s.clone(),from)).ok() {
+        .Some(at)=>{
+            let bs:[u8]=s
+            let fb:[u8]=from
+            let tb:[u8]=to
+            let out=std.bytes.Bytes.with_capacity(bs.len)
+            out.push_bytes(bs[0u64..at])
+            out.push_bytes(tb)
+            out.push_bytes(bs[at+fb.len..])
+            (try out.into_str()).ok()??s.clone()
+        },
+        .None=>s,
+    }
+}
+
+pub fn github_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.Value> {
+    let body=parse_payload(body_text)
+    let repo=prop(.Some(body.clone()),"repository")
+    let repo_id=prop(repo.clone(),"id")
+    let repo_full=prop(repo.clone(),"full_name")
+    if !is_number(repo_id.clone()) || !js_truthy_opt(repo_full.clone()) {return []}
+    if delivery_name=="pull_request" || delivery_name=="pull_request_review" || delivery_name=="issues" {
+        let item_node=if delivery_name=="issues" {prop(.Some(body.clone()),"issue")} else {prop(.Some(body.clone()),"pull_request")}
+        match item_node {
+            .Some(x)=>if !x.is_object() {return []},
+            .None=>return [],
+        }
+        let found=item_lifecycle(delivery_name,body.clone())
+        match found {
+            .Some(f)=>{
+                let (ch,th)=at(channel.clone(),or_value(repo_id.clone(),jnull()),f.number.clone())
+                let author=gh_external_author(.Some(f.user))
+                return [lc_value(ch,th,author,f.lc)]
+            },
+            .None=>return [],
+        }
+    }
+    if delivery_name=="workflow_run" {
+        let events:Vec<std.json.Value>=[]
+        for f in workflow_run(body.clone()) {
+            let (ch,th)=at(channel.clone(),or_value(repo_id.clone(),jnull()),f.number.clone())
+            events.push(lc_value(ch.clone(),th.clone(),gh_external_author(.Some(f.user.clone())),f.lc.clone()))
+        }
+        return events
+    }
+    if delivery_name=="issue_comment" || delivery_name=="pull_request_review_comment" {
+        let review=delivery_name=="pull_request_review_comment"
+        let comment=or_value(prop(.Some(body.clone()),"comment"),jobj([]))
+        let subject=or_value(prop(.Some(body.clone()),if review {"pull_request"} else {"issue"}),jnull())
+        let comment_id=prop(.Some(comment.clone()),"id")
+        let subj_num=prop(.Some(subject.clone()),"number")
+        if !is_number(comment_id.clone()) || !is_number(subj_num.clone()) {return []}
+        let (ch,th)=at(channel.clone(),or_value(repo_id.clone(),jnull()),subj_num.clone())
+        let message=jstr(js_string_opt(comment_id))
+        let body_field=prop(.Some(comment.clone()),"body")
+        let text=if body_field is .Some(.Str{value:s}) {std.text.trim(s.clone()).clone()} else {""}
+        let action_raw=prop(.Some(body),"action")
+        let action=if is_nullish(action_raw) {""} else {js_string_opt(action_raw)}
+        if action=="created" {
+            if text=="" {return []}
+            let events:Vec<std.json.Value>=[]
+            let pull=review || match prop(.Some(subject.clone()),"pull_request") {.Some(x)=>x.is_object(),.None=>false}
+            let about=commented_on(subject.clone(),pull,or_value(repo_full.clone(),jstr("")))
+            let subj_author=gh_external_author(prop(.Some(subject.clone()),"user"))
+            events.push(lc_value(ch.clone(),th.clone(),subj_author,about))
+            let context:std.json.Value=if review {
+                let path=prop(.Some(comment.clone()),"path")
+                if js_truthy_opt(path.clone()) {
+                    let line=prop(.Some(comment.clone()),"line")
+                    if js_truthy_opt(line.clone()) {jstr("${js_string_opt(path)}:${js_string_opt(line)}")} else {path ?? jnull()}
+                } else {jnull()}
+            } else {jnull()}
+            let msg=jobj([
+                ("kind".clone(),jstr("message")),("channel".clone(),jstr(ch)),
+                ("thread".clone(),jstr(th)),("subthread".clone(),jnull()),
+                ("message".clone(),message),("isRoot".clone(),jbool(false)),
+                ("text".clone(),jstr(text)),("context".clone(),context),
+                ("author".clone(),gh_external_author(prop(.Some(comment),"user"))),
+            ])
+            events.push(msg)
+            return events
+        }
+        if action=="edited" {
+            if text=="" {return []}
+            let ed=jobj([
+                ("kind".clone(),jstr("edited")),("channel".clone(),jstr(ch)),
+                ("thread".clone(),jstr(th)),("subthread".clone(),jnull()),
+                ("message".clone(),message),("text".clone(),jstr(text)),
+                ("author".clone(),gh_external_author(prop(.Some(comment),"user"))),
+            ])
+            return [ed]
+        }
+        if action=="deleted" {
+            let dl=jobj([
+                ("kind".clone(),jstr("deleted")),("channel".clone(),jstr(ch)),
+                ("thread".clone(),jstr(th)),("subthread".clone(),jnull()),
+                ("message".clone(),message),
+            ])
+            return [dl]
+        }
+        return []
+    }
+    []
+}

@@ -2,6 +2,8 @@
 // decision functions. The VM bindings are immutable synthetic records only;
 // no provider, network, database, event or restart code is executed.
 import { execFileSync } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
 import assert from 'node:assert/strict'
@@ -83,3 +85,196 @@ for (const [name,items] of Object.entries(cases)) {
     console.log(`test "pinned upstream ${name} decisions ${offset+1}-${offset+cs.length}" {\n    let cs:Vec<${t}>=[\n        ${cs.join(',\n        ')}\n    ]\n    for c in cs {assert (try {${invoke}?}).err()==c.expected}\n}`)
   }
 }
+
+// ---------------------------------------------------------------------------
+// Pure sync event differential oracle. Imports the pinned Board modules with
+// Node's TypeScript stripping and compares complete canonical JSON. Synthetic
+// payloads never touch a provider, network, database or real credential.
+const pinnedHead = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+assert.equal(pinnedHead, sha, 'oracle checkout is not the pinned Board commit')
+const githubEventsMod = await import(pathToFileURL(`${repo}/packages/board/src/sync/github-events.ts`).href)
+const canonical = (v) => {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
+  if (v !== null && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
+  return JSON.stringify(v)
+}
+const ghCanonical = (name, body, channel) => {
+  try {
+    const events = githubEventsMod.githubEvents({ name, body: typeof body === 'string' ? body : JSON.stringify(body) }, channel)
+    return canonical(JSON.parse(JSON.stringify(events)))
+  } catch (e) {
+    return { throws: `${e.name}: ${e.message}` }
+  }
+}
+const clone = (v) => JSON.parse(JSON.stringify(v))
+const ghAda = { login: 'ada', id: 42, type: 'User', avatar_url: 'https://avatars.example/ada' }
+const ghGrace = { login: 'grace', id: 43, type: 'User', avatar_url: 'https://avatars.example/grace' }
+const ghWeb = { id: 9001, name: 'web', full_name: 'acme/web', owner: { login: 'acme' } }
+const ghURL7 = 'https://github.com/acme/web/pull/7'
+const ghPR = (more = {}) => ({ number: 7, title: 'Cache the session', html_url: ghURL7, state: 'open', draft: false, merged: false, user: ghAda, head: { sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678' }, labels: [{ name: 'bug' }], assignees: [ghGrace], ...more })
+const ghPRasIssue = (more = {}) => ({ number: 7, title: 'Cache the session', html_url: ghURL7, state: 'open', draft: false, user: ghAda, labels: [{ name: 'bug' }], assignees: [ghGrace], pull_request: { merged_at: null }, ...more })
+const ghOpened = { action: 'opened', pull_request: ghPR(), repository: ghWeb, sender: ghAda }
+const ghCommented = (id, body, more = {}) => ({ action: 'created', comment: { id, body, user: ghGrace }, issue: ghPRasIssue(), repository: ghWeb, sender: ghGrace, ...more })
+const ghReviewBase = { action: 'submitted', review: { state: 'approved', body: 'Ship it.' }, pull_request: ghPR(), repository: ghWeb, sender: ghGrace }
+const ghWorkflowBase = { action: 'completed', repository: ghWeb, sender: ghAda, workflow_run: { name: 'check', path: '.github/workflows/check.yml', conclusion: 'failure', head_sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678', html_url: 'https://github.com/acme/web/actions/runs/1', pull_requests: [{ number: 7, head: { sha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678' } }] } }
+const ghSeeds = [
+  ['pr-opened', 'pull_request', ghOpened],
+  ['pr-edited-title', 'pull_request', { ...ghOpened, action: 'edited', changes: { title: { from: 'Old' } } }],
+  ['pr-edited-body', 'pull_request', { ...ghOpened, action: 'edited', changes: { body: { from: 'Old' } } }],
+  ['pr-closed', 'pull_request', { ...ghOpened, action: 'closed', pull_request: ghPR({ state: 'closed' }) }],
+  ['pr-closed-merged', 'pull_request', { ...ghOpened, action: 'closed', pull_request: ghPR({ state: 'closed', merged: true }) }],
+  ['pr-reopened-draft', 'pull_request', { ...ghOpened, action: 'reopened', pull_request: ghPR({ draft: true }) }],
+  ['pr-ready', 'pull_request', { ...ghOpened, action: 'ready_for_review', pull_request: ghPR({ draft: true }) }],
+  ['pr-converted-draft', 'pull_request', { ...ghOpened, action: 'converted_to_draft' }],
+  ['pr-synchronize', 'pull_request', { ...ghOpened, action: 'synchronize' }],
+  ['pr-labeled', 'pull_request', { ...ghOpened, action: 'labeled' }],
+  ['pr-assigned', 'pull_request', { ...ghOpened, action: 'assigned' }],
+  ['pr-unknown-action', 'pull_request', { ...ghOpened, action: 'mystery' }],
+  ['review-approved', 'pull_request_review', ghReviewBase],
+  ['review-changes-requested', 'pull_request_review', { ...ghReviewBase, review: { state: 'changes_requested' } }],
+  ['review-commented-empty', 'pull_request_review', { ...ghReviewBase, review: { state: 'commented', body: '' } }],
+  ['review-dismissed', 'pull_request_review', { ...ghReviewBase, action: 'dismissed', review: { state: 'dismissed' } }],
+  ['review-unknown-action', 'pull_request_review', { ...ghReviewBase, action: 'pending' }],
+  ['issue-opened', 'issues', { action: 'opened', repository: ghWeb, sender: ghGrace, issue: { number: 8, title: 'Login loops', html_url: 'https://github.com/acme/web/issues/8', state: 'open', user: ghGrace, labels: [], assignees: [] } }],
+  ['issue-edited-title', 'issues', { action: 'edited', changes: { title: { from: 'Old' } }, repository: ghWeb, sender: ghGrace, issue: { number: 8, title: 'Login loops', html_url: 'https://github.com/acme/web/issues/8', state: 'open', user: ghGrace, labels: [], assignees: [] } }],
+  ['issue-edited-body', 'issues', { action: 'edited', changes: { body: { from: 'Old' } }, repository: ghWeb, sender: ghGrace, issue: { number: 8, title: 'Login loops', html_url: 'https://github.com/acme/web/issues/8', state: 'open', user: ghGrace, labels: [], assignees: [] } }],
+  ['issue-closed', 'issues', { action: 'closed', repository: ghWeb, sender: ghGrace, issue: { number: 8, title: 'Login loops', html_url: 'https://github.com/acme/web/issues/8', state: 'closed', user: ghGrace, labels: [], assignees: [] } }],
+  ['issue-reopened', 'issues', { action: 'reopened', repository: ghWeb, sender: ghGrace, issue: { number: 8, title: 'Login loops', html_url: 'https://github.com/acme/web/issues/8', state: 'open', user: ghGrace, labels: [], assignees: [] } }],
+  ['comment-created-pr', 'issue_comment', ghCommented(501, 'Can we split this?')],
+  ['comment-created-draft', 'issue_comment', ghCommented(501, 'Can we split this?', { issue: ghPRasIssue({ draft: true }) })],
+  ['comment-created-merged', 'issue_comment', ghCommented(501, 'Late to this.', { issue: ghPRasIssue({ state: 'closed', pull_request: { merged_at: '2026-01-05T10:00:00Z' } }) })],
+  ['comment-created-issue', 'issue_comment', { action: 'created', comment: { id: 502, body: 'Issue comment', user: ghGrace }, issue: { number: 8, title: 'Login loops', html_url: 'https://github.com/acme/web/issues/8', state: 'open', user: ghGrace, labels: [], assignees: [] }, repository: ghWeb, sender: ghGrace }],
+  ['review-comment-line', 'pull_request_review_comment', { action: 'created', comment: { id: 601, body: 'This leaks the token.', user: ghGrace, path: 'src/auth.ts', line: 42 }, pull_request: ghPR(), repository: ghWeb, sender: ghGrace }],
+  ['review-comment-no-line', 'pull_request_review_comment', { action: 'created', comment: { id: 602, body: 'File note', user: ghGrace, path: 'src/auth.ts', line: null }, pull_request: ghPR(), repository: ghWeb, sender: ghGrace }],
+  ['comment-edited', 'issue_comment', { ...ghCommented(501, 'Can we split this in two?'), action: 'edited' }],
+  ['comment-edited-empty', 'issue_comment', { ...ghCommented(501, '   '), action: 'edited' }],
+  ['comment-deleted', 'issue_comment', { ...ghCommented(501, 'Can we split this?'), action: 'deleted' }],
+  ['github-webhook-created', 'issue_comment', { action: 'created', comment: { id: 77, body: 'Building', user: { id: 35613825, login: 'vercel[bot]', type: 'Bot' }, created_at: '2026-10-07T19:51:48Z', updated_at: '2026-10-07T19:51:48Z', html_url: 'https://github.com/vercel/board/pull/100#issuecomment-77' }, issue: { number: 100, title: 'slack: agents post under their own name', pull_request: { url: 'x' } }, repository: { id: 1, name: 'board', full_name: 'vercel/board', owner: { id: 2, login: 'vercel' } }, sender: { id: 35613825, login: 'vercel[bot]', type: 'Bot' } }],
+  ['github-webhook-edited', 'issue_comment', { action: 'edited', comment: { id: 77, body: 'Ready', user: { id: 35613825, login: 'vercel[bot]', type: 'Bot' }, created_at: '2026-10-07T19:51:48Z', updated_at: '2026-10-07T19:53:10Z', html_url: 'https://github.com/vercel/board/pull/100#issuecomment-77' }, changes: { body: { from: 'Building' } }, issue: { number: 100, title: 'slack: agents post under their own name', pull_request: { url: 'x' } }, repository: { id: 1, name: 'board', full_name: 'vercel/board', owner: { id: 2, login: 'vercel' } }, sender: { id: 35613825, login: 'vercel[bot]', type: 'Bot' } }],
+  ['github-webhook-deleted', 'issue_comment', { action: 'deleted', comment: { id: 77, body: 'Ready', user: { id: 35613825, login: 'vercel[bot]', type: 'Bot' } }, issue: { number: 100, title: 'slack: agents post under their own name', pull_request: { url: 'x' } }, repository: { id: 1, name: 'board', full_name: 'vercel/board', owner: { id: 2, login: 'vercel' } }, sender: { id: 35613825, login: 'vercel[bot]', type: 'Bot' } }],
+  ['github-webhook-review-edited', 'pull_request_review_comment', { action: 'edited', comment: { id: 88, body: 'nit: rename', user: { id: 42, login: 'grace', type: 'User' }, path: 'src/index.ts', line: 3 }, pull_request: { number: 100 }, repository: { id: 1, name: 'board', full_name: 'vercel/board', owner: { id: 2, login: 'vercel' } }, sender: { id: 42, login: 'grace', type: 'User' } }],
+  ['workflow-failure', 'workflow_run', ghWorkflowBase],
+  ['workflow-success', 'workflow_run', { ...ghWorkflowBase, workflow_run: { ...ghWorkflowBase.workflow_run, conclusion: 'success' } }],
+  ['workflow-cancelled', 'workflow_run', { ...ghWorkflowBase, workflow_run: { ...ghWorkflowBase.workflow_run, conclusion: 'cancelled' } }],
+  ['workflow-wrong-sha', 'workflow_run', { ...ghWorkflowBase, workflow_run: { ...ghWorkflowBase.workflow_run, head_sha: 'ffffffffffffffffffffffffffffffffffffffff' } }],
+  ['workflow-timed-out', 'workflow_run', { ...ghWorkflowBase, workflow_run: { ...ghWorkflowBase.workflow_run, conclusion: 'timed_out' } }],
+  ['push-ignored', 'push', { ref: 'refs/heads/main', repository: ghWeb, sender: ghAda }],
+  ['invalid-json', 'pull_request', 'not a webhook'],
+  ['array-body', 'pull_request', '[1,2]'],
+]
+const ghVariants = []
+const addGh = (label, event, body, channel = 'github:acme/web') => ghVariants.push([label, event, body, channel])
+const prBase = clone(ghOpened)
+for (const key of ['action', 'repository', 'pull_request', 'sender']) {
+  const p = clone(prBase); delete p[key]; addGh(`pr-missing-${key}`, 'pull_request', p)
+}
+for (const key of ['action', 'repository', 'pull_request', 'sender']) {
+  addGh(`pr-null-${key}`, 'pull_request', { ...clone(prBase), [key]: null })
+}
+const prNoRepoId = clone(prBase); delete prNoRepoId.repository.id; addGh('pr-missing-repo-id', 'pull_request', prNoRepoId)
+const prStrRepoId = clone(prBase); prStrRepoId.repository.id = '9001'; addGh('pr-string-repo-id', 'pull_request', prStrRepoId)
+const prNoRepoName = clone(prBase); delete prNoRepoName.repository.full_name; addGh('pr-missing-repo-name', 'pull_request', prNoRepoName)
+const prNoTitle = clone(prBase); delete prNoTitle.pull_request.title; addGh('pr-missing-title', 'pull_request', prNoTitle)
+const prNumTitle = clone(prBase); prNumTitle.pull_request.title = 123; addGh('pr-number-title', 'pull_request', prNumTitle)
+const prNullHead = clone(prBase); prNullHead.pull_request.head = null; addGh('pr-null-head', 'pull_request', prNullHead)
+const prNullLabels = clone(prBase); prNullLabels.pull_request.labels = null; addGh('pr-null-labels', 'pull_request', prNullLabels)
+const prNoLabels = clone(prBase); delete prNoLabels.pull_request.labels; delete prNoLabels.pull_request.assignees; addGh('pr-no-arrays', 'pull_request', prNoLabels)
+const prDraftStr = clone(prBase); prDraftStr.pull_request.draft = 'yes'; addGh('pr-draft-string', 'pull_request', prDraftStr)
+const prActionNum = clone(prBase); prActionNum.action = 42; addGh('pr-action-number', 'pull_request', prActionNum)
+const prEditedNullChanges = clone(prBase); prEditedNullChanges.action = 'edited'; prEditedNullChanges.changes = null; addGh('pr-edited-null-changes', 'pull_request', prEditedNullChanges)
+const prEditedFalseTitle = clone(prBase); prEditedFalseTitle.action = 'edited'; prEditedFalseTitle.changes = { title: '' }; addGh('pr-edited-empty-title-change', 'pull_request', prEditedFalseTitle)
+const prSyncNoHead = clone(prBase); prSyncNoHead.action = 'synchronize'; delete prSyncNoHead.pull_request.head; addGh('pr-sync-no-head', 'pull_request', prSyncNoHead)
+const prSyncShaNum = clone(prBase); prSyncShaNum.action = 'synchronize'; prSyncShaNum.pull_request.head.sha = 123; addGh('pr-sync-number-sha', 'pull_request', prSyncShaNum)
+for (const k of ['action', 'issues', 'repository', 'pull_request', 'review']) {
+  const p = clone(ghReviewBase); if (k === 'issues') continue; delete p[k]; addGh(`review-missing-${k}`, 'pull_request_review', p)
+}
+for (const k of ['action', 'repository', 'pull_request', 'review']) addGh(`review-null-${k}`, 'pull_request_review', { ...clone(ghReviewBase), [k]: null })
+addGh('review-state-number', 'pull_request_review', { ...clone(ghReviewBase), review: { state: 1, body: 42 } })
+addGh('review-body-null', 'pull_request_review', { ...clone(ghReviewBase), review: { state: 'approved', body: null } })
+const commentBase = clone(ghCommented(501, 'Can we split this?'))
+for (const key of ['action', 'comment', 'issue', 'repository', 'sender']) {
+  const p = clone(commentBase); delete p[key]; addGh(`comment-missing-${key}`, 'issue_comment', p)
+}
+for (const key of ['action', 'comment', 'issue', 'repository', 'sender']) addGh(`comment-null-${key}`, 'issue_comment', { ...clone(commentBase), [key]: null })
+for (const [label, mutate] of [
+  ['comment-string-id', (p) => { p.comment.id = '501' }],
+  ['comment-null-id', (p) => { p.comment.id = null }],
+  ['comment-number-body', (p) => { p.comment.body = 123 }],
+  ['comment-null-body', (p) => { p.comment.body = null }],
+  ['comment-string-number', (p) => { p.issue.number = '7' }],
+  ['comment-missing-user', (p) => { delete p.comment.user }],
+  ['comment-null-user', (p) => { p.comment.user = null }],
+  ['comment-login-number', (p) => { p.comment.user = { id: 9, login: 42 } }],
+  ['comment-unknown-action', (p) => { p.action = 'mystery' }],
+  ['comment-null-action', (p) => { p.action = null }],
+  ['comment-string-pullrequest-flag', (p) => { p.issue.pull_request = 'yes' }],
+  ['comment-missing-pullrequest-flag', (p) => { delete p.issue.pull_request }],
+  ['comment-closed-pr', (p) => { p.issue.state = 'closed'; p.issue.pull_request = {} }],
+  ['comment-closed-issue', (p) => { p.issue.state = 'closed'; delete p.issue.pull_request }],
+  ['comment-draft-pr', (p) => { p.issue.draft = true; p.issue.pull_request = {} }],
+  ['comment-title-number', (p) => { p.issue.title = 9 }],
+  ['comment-no-title', (p) => { delete p.issue.title }],
+  ['comment-no-html-url', (p) => { delete p.issue.html_url }],
+  ['comment-renamed-repo', (p) => { p.repository = { ...ghWeb, full_name: 'acme/site', name: 'site' } }],
+  ['comment-other-repo', (p) => { p.repository = { ...ghWeb, id: 9002 } }],
+]) { const p = clone(commentBase); mutate(p); addGh(label, 'issue_comment', p) }
+const wfBase = clone(ghWorkflowBase)
+for (const [label, mutate] of [
+  ['wf-missing-action', (p) => { delete p.action }],
+  ['wf-null-action', (p) => { p.action = null }],
+  ['wf-other-action', (p) => { p.action = 'requested' }],
+  ['wf-missing-run', (p) => { delete p.workflow_run }],
+  ['wf-null-run', (p) => { p.workflow_run = null }],
+  ['wf-missing-name', (p) => { delete p.workflow_run.name }],
+  ['wf-null-name', (p) => { p.workflow_run.name = null }],
+  ['wf-missing-path', (p) => { delete p.workflow_run.path }],
+  ['wf-yaml-path', (p) => { p.workflow_run.path = '.github/workflows/ci.yaml' }],
+  ['wf-path-no-yml', (p) => { p.workflow_run.path = '.github/workflows/check' }],
+  ['wf-missing-sha', (p) => { delete p.workflow_run.head_sha }],
+  ['wf-missing-conclusion', (p) => { delete p.workflow_run.conclusion }],
+  ['wf-null-conclusion', (p) => { p.workflow_run.conclusion = null }],
+  ['wf-startup-failure', (p) => { p.workflow_run.conclusion = 'startup_failure' }],
+  ['wf-no-pull-requests', (p) => { delete p.workflow_run.pull_requests }],
+  ['wf-empty-pull-requests', (p) => { p.workflow_run.pull_requests = [] }],
+  ['wf-no-html-url', (p) => { delete p.workflow_run.html_url }],
+  ['wf-missing-repo-id', (p) => { delete p.repository.id }],
+  ['wf-string-repo-id', (p) => { p.repository.id = '9001' }],
+  ['wf-missing-repo-name', (p) => { delete p.repository.full_name }],
+  ['wf-head-sha-number', (p) => { p.workflow_run.head_sha = 123; p.workflow_run.pull_requests = [{ number: 7, head: { sha: 123 } }] }],
+  ['wf-pr-missing-head', (p) => { p.workflow_run.pull_requests = [{ number: 7 }] }],
+]) { const p = clone(wfBase); mutate(p); addGh(label, 'workflow_run', p) }
+const ghCases = []
+const ghSkipped = []
+for (const [label, event, body, channel] of [...ghSeeds.map(([l, e, b]) => [l, e, b, 'github:acme/web']), ...ghVariants]) {
+  const out = ghCanonical(event, body, channel)
+  if (typeof out === 'object') ghSkipped.push({ label, event, error: out.throws })
+  else ghCases.push([label, event, body, channel, out])
+}
+const emitEventTests = (cases) => {
+  const lines = []
+  lines.push('namespace plasma.sync')
+  lines.push('')
+  lines.push(`// Generated by tests/bridge/model/upstream-oracle.mjs from pinned Board ${sha}.`)
+  lines.push('// Synthetic payloads only; no provider, credential, route or database is read.')
+  for (let offset = 0; offset < cases.length; offset += 20) {
+    const chunk = cases.slice(offset, offset + 20)
+    lines.push(`test "pinned githubEvents complete JSON ${offset + 1}-${offset + chunk.length}" {`)
+    lines.push('    let cases:Vec<(str,str,str,str)>=[')
+    for (const [label, event, body, channel, expected] of chunk) {
+      const bodyText = typeof body === 'string' ? body : JSON.stringify(body)
+      lines.push(`        (${q(event)},${q(bodyText)},${q(channel)},${q(expected)}), // ${label}`)
+    }
+    lines.push('    ]')
+    lines.push('    for (event,body,channel,expected) in cases {')
+    lines.push('        assert canonical_events(github_events(event,body,channel))==expected')
+    lines.push('    }')
+    lines.push('}')
+  }
+  return lines.join('\n') + '\n'
+}
+const eventsOut = process.argv[3]
+const eventCode = emitEventTests(ghCases)
+if (eventsOut) writeFileSync(eventsOut, eventCode)
+else console.log(eventCode)
+console.error(`Pinned githubEvents: seeds=${ghSeeds.length} generated=${ghVariants.length} compared=${ghCases.length} boardThrows=${ghSkipped.length}`)
+if (ghSkipped.length) console.error('githubEvents skipped (Board throws): ' + JSON.stringify(ghSkipped.map((x) => x.label)))

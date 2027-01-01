@@ -1,0 +1,130 @@
+namespace plasma.sync
+
+// Pure representation of Board's ExternalEvent JSON shape
+// (pinned Board contract/external.ts). Events are JSON values so the port can
+// reproduce Board's exact JSON, including optional fields and null values.
+// No route, secret, schema, database or network code lives here.
+
+pub fn jstr(s:str) -> std.json.Value {.Str{value:s.clone()}}
+pub fn jbool(b:bool) -> std.json.Value {.Bool{value:b}}
+pub fn jnull() -> std.json.Value {.Null}
+
+pub fn jobj(fields:Vec<(str,std.json.Value)>) -> std.json.Value {
+    let out=std.json.object()
+    for (key,value) in fields {out.push(key,value)}
+    out.finish()
+}
+
+pub fn jarr(values:Vec<std.json.Value>) -> std.json.Value {
+    let out=std.buf.new<std.json.Value>()
+    for value in values {out.push(value.clone())}
+    .List{items:out}
+}
+
+pub fn parse_payload(body:str) -> std.json.Value {
+    let parsed=(try std.json.Value.parse(body.clone())).ok()
+    let .Some(v)=parsed else {return jobj([])}
+    if v.is_object() {v} else {jobj([])}
+}
+
+// JS String(x) for JSON values (missing is undefined; null is null).
+pub fn js_string_opt(v:Option<std.json.Value>) -> str {
+    let .Some(x)=v else {return "undefined"}
+    if x.is_null() {return "null"}
+    if x.as_str() is .Some(s) {return s.clone()}
+    if x.as_bool() is .Some(b) {return if b {"true"} else {"false"}}
+    if x.as_i64() is .Some(_) {return x.encode()}
+    if x is .Number{value:_} {return x.encode()}
+    if x is .List{items} {
+        let out=""
+        for i in 0u64..items.len() {
+            if i>0u64 {out.push(",")}
+            out.push(js_string_opt(.Some(items.get(i).clone())))
+        }
+        return out
+    }
+    if x.is_object() {return "[object Object]"}
+    x.encode()
+}
+
+pub fn js_truthy_opt(v:Option<std.json.Value>) -> bool {
+    let .Some(x)=v else {return false}
+    if x.is_null() {return false}
+    if x.as_bool() is .Some(b) {return b}
+    if x.as_str() is .Some(s) {return s.len>0u64}
+    if x.as_i64() is .Some(n) {return n!=0i64}
+    true
+}
+
+pub fn is_nullish(v:Option<std.json.Value>) -> bool {
+    match v {.None=>true,.Some(x)=>x.is_null()}
+}
+
+pub fn or_value(v:Option<std.json.Value>,fallback:std.json.Value) -> std.json.Value {
+    match v {
+        .None=>fallback.clone(),
+        .Some(x)=>if x.is_null() {fallback.clone()} else {x.clone()},
+    }
+}
+
+pub fn strict_eq(a:Option<std.json.Value>,b:Option<std.json.Value>) -> bool {
+    match a {
+        .None=>match b {.None=>true,_=>false},
+        .Some(x)=>match b {
+            .None=>false,
+            .Some(y)=>if x.is_null() {y.is_null()}
+                else if x.is_str() {y.as_str()==x.as_str()}
+                else if x.as_bool() is .Some(bx) {y.as_bool()==.Some(bx)}
+                else if x.as_i64() is .Some(nx) {y.as_i64()==.Some(nx)}
+                else if x is .Number{value:_} {y is .Number{value:_} && x.encode()==y.encode()}
+                else {false},
+        },
+    }
+}
+
+pub fn as_list(v:Option<std.json.Value>) -> Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    match v {
+        .Some(x)=>if x is .List{items} {for i in 0u64..items.len() {out.push(items.get(i).clone())}},
+        .None=>{},
+    }
+    out
+}
+
+// Recursively canonical JSON with object keys sorted lexicographically, so a
+// Blood event list can be compared byte-for-byte with Board's JSON output.
+pub fn canonical_json(v:std.json.Value) -> str {
+    if v is .List{items} {
+        let out="["
+        for i in 0u64..items.len() {
+            if i>0u64 {out.push(",")}
+            out.push(canonical_json(items.get(i)))
+        }
+        out.push("]")
+        return out
+    }
+    if v is .Object{keys,values} {
+        let sorted:Vec<str>=[]
+        for i in 0u64..keys.len() {sorted.push(keys.get(i).clone())}
+        sorted.sort()
+        let out="{"
+        for i in 0u64..sorted.len() {
+            let key=sorted.get(i)??""
+            if i>0u64 {out.push(",")}
+            out.push(jstr(key.clone()).encode())
+            out.push(":")
+            let found:std.json.Value=.Null
+            for j in 0u64..keys.len() {
+                if keys.get(j)==key {found=values.get(j).clone();break}
+            }
+            out.push(canonical_json(found))
+        }
+        out.push("}")
+        return out
+    }
+    v.encode()
+}
+
+pub fn canonical_events(events:Vec<std.json.Value>) -> str {
+    canonical_json(jarr(events))
+}
