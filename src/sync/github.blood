@@ -24,8 +24,8 @@ pub fn github_find_repo(cfg:GitHubConfig,repo:str) -> Option<GitHubRepoConfig> {
 pub fn github_author(user:std.json.Value) -> PlatformAuthor {
     let login=str_from(user.clone(),"login")
     let id=str_or_num(user.clone(),"id")
-    let uid=if id!="" {id.clone()} else if login!="" {login.clone()} else {"unknown".clone()}
-    let shown=if login!="" {login.clone()} else {"unknown".clone()}
+    let uid=if id!="" {id.clone()} else if login!="" {login.clone()} else {"unknown"}
+    let shown=if login!="" {login.clone()} else {"unknown"}
     let avatar0=str_from(user.clone(),"avatar_url")
     let avatar:Option<str>=if valid_https_url(avatar0.clone()) {.Some(avatar0)} else {.None}
     let is_bot=str_from(user,"type")=="Bot"
@@ -38,10 +38,10 @@ pub fn github_item_state(item:std.json.Value,pull:bool) -> str {
     let state=str_from(item.clone(),"state")
     if pull {
         let merged=bool_from(item.clone(),"merged",false) || str_from(item.clone(),"merged_at")!=""
-        if merged {return "merged".clone()}
-        if state=="closed" {return "closed".clone()}
-        if bool_from(item,"draft",false) {return "draft".clone()}
-        return "open".clone()
+        if merged {return "merged"}
+        if state=="closed" {return "closed"}
+        if bool_from(item,"draft",false) {return "draft"}
+        return "open"
     }
-    if state=="" {"open".clone()} else {state}
+    if state=="" {"open"} else {state}
 }

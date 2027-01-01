@@ -47,7 +47,7 @@ pub fn slack_form_raw(raw:str) -> Vec<(str,str)> {
             let v=(try std.text.from_utf8_slice(bs[pos+1u64..])).ok()??""
             out.push((url_decode(k),url_decode(v)))
         } else {
-            out.push((url_decode(part.clone()),"".clone()))
+            out.push((url_decode(part.clone()),""))
         }
     }
     out
@@ -89,7 +89,7 @@ pub fn slack_to_board(key:str, raw:str) -> SlackText {
                     let label=if bar is .Some(at) {(try std.text.from_utf8_slice(rest[at+1u64..])).ok()??rest.clone()} else {rest.clone()}
                     out.push_str("#${label}")
                 } else if std.text.starts_with(inner,"!") {
-                    let rest=(try std.text.strip_prefix(inner,"!")).ok()??"here".clone()
+                    let rest=(try std.text.strip_prefix(inner,"!")).ok()??"here"
                     out.push_str("@${rest}")
                 } else if std.text.contains(inner,"|") {
                     let at=(try std.text.find(inner,"|")).ok()??0u64

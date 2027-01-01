@@ -33,13 +33,13 @@ pub fn linear_author(user:std.json.Value) -> PlatformAuthor {
     let handle=if (try std.text.find(url.clone(),"/profiles/")).ok() is .Some(at) {
         let bs:[u8]=url
         (try std.text.from_utf8_slice(bs[at+10u64..])).ok()??""
-    } else if display!="" {display.clone()} else if name!="" {name.clone()} else {"unknown".clone()}
+    } else if display!="" {display.clone()} else if name!="" {name.clone()} else {"unknown"}
     let shown=if name!="" {name.clone()} else if display!="" {display.clone()} else {handle.clone()}
     let avatar0=str_from(user.clone(),"avatarUrl")
     let avatar:Option<str>=if valid_https_url(avatar0.clone()) {.Some(avatar0)} else {.None}
     let ty=str_from(user.clone(),"type")
     let is_bot=ty!="" && ty!="user"
-    let uid=if id!="" {id.clone()} else if handle!="" {handle.clone()} else {"unknown".clone()}
+    let uid=if id!="" {id.clone()} else if handle!="" {handle.clone()} else {"unknown"}
     PlatformAuthor{id:"linear:user:${uid}",handle:handle.clone(),name:shown,avatar:avatar,is_bot:is_bot,person:.None}
 }
 
@@ -47,10 +47,10 @@ pub fn linear_team_from_identifier(identifier:str) -> str {
     let bs:[u8]=identifier
     for i in 0u64..bs.len {
         if bs[i]==45u8 {
-            return (try std.text.from_utf8_slice(bs[..i])).ok()??"".clone()
+            return (try std.text.from_utf8_slice(bs[..i])).ok()??""
         }
     }
-    "".clone()
+    ""
 }
 
 pub fn linear_team_of_url(u:str) -> str {
@@ -60,5 +60,5 @@ pub fn linear_team_of_url(u:str) -> str {
         let rest=(try std.text.from_utf8_slice(bs[at+needle.len..])).ok()??""
         return linear_team_from_identifier(rest.clone())
     }
-    "".clone()
+    ""
 }

@@ -138,7 +138,7 @@ pub fn cfield(v:std.json.Value,k:str) -> Option<std.json.Value> {
 }
 
 pub fn str_from(v:std.json.Value,k:str) -> str {
-    match cfield(v,k) {.Some(x)=>match x.as_str() {.Some(s)=>s.clone(),.None=>"".clone()},.None=>"".clone()}
+    match cfield(v,k) {.Some(x)=>match x.as_str() {.Some(s)=>s.clone(),.None=>""},.None=>""}
 }
 
 pub fn str_or_num(v:std.json.Value,k:str) -> str {
@@ -147,10 +147,10 @@ pub fn str_or_num(v:std.json.Value,k:str) -> str {
             .Some(s)=>s.clone(),
             .None=>match x.as_i64() {
                 .Some(n)=>{let out="";std.text.push_i64(mut out,n);out},
-                .None=>"".clone(),
+                .None=>"",
             },
         },
-        .None=>"".clone(),
+        .None=>"",
     }
 }
 
