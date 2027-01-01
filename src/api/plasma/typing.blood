@@ -43,8 +43,9 @@ priv fn typing_inner(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta
     fails {Error,plasma.messages.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.db.sqlite.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
     let start=req.route_id==TYPING_START
-    let p=plasma.api.admin.authenticate(c.admin,req,start)?
-    let ws=path_arg(req,0u64,128u64)?;let rid=plasma.auth.trust.new_token()?
+    let ws=path_arg(req,0u64,128u64)?
+    let p=claim_can(req,plasma.api.admin.authenticate(c.admin,req,start)?)?
+    let rid=plasma.auth.trust.new_token()?
     let now=std.sys.Clock.now()
     if start {
         let _=query(req,[],[])?
@@ -89,7 +90,7 @@ pub fn handle_typing(c:Config,store:plasma.typing.Presence,meta:http.RequestMeta
         Error.InvalidProfile=>err(400u16,"invalid_profile"),
         Error.InvalidScope=>err(400u16,"invalid_scope"),
         Error.WrongOrigin | plasma.auth.policy.AuthError.Forbidden | plasma.workspaces.Error.Forbidden | plasma.auth.accounts.Error.Forbidden=>err(403u16,"forbidden"),
-        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthenticated"),
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential=>err(401u16,"unauthorized"),
         // Preserve the generic dependency-failure response, but name each
         // remaining failure so new domain errors cannot be swallowed by a
         // catch-all. Never expose database/provider diagnostics to callers.
