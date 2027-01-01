@@ -20,15 +20,40 @@ DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 ATTACHMENT = {"id": "test-attachment", "name": "sample.bin", "type": "application/octet-stream", "size": len(PAYLOAD)}
 
 
-def tool(name, fields, required, output, read_only):
-    def schema(keys, needed):
-        return {"type": "object", "additionalProperties": False, "properties": dict.fromkeys(keys, {}), "required": needed}
+FIELD_TYPES = {
+    "channel": "string", "label": "string", "limit": "integer", "cursor": "string",
+    "id": "string", "prefix": "string", "name": "string", "version": "integer",
+    "description": "string", "schema": "object", "text": "string",
+    "idempotencyKey": "string", "attachments": "array", "labels": "object",
+    "parent": "string", "after": "string", "mediaType": "string", "size": "integer",
+    "sha256": "string",
+}
+OUTPUT_TYPES = {
+    "workspace": "object", "channels": "array", "nextCursor": ["string", "null"],
+    "messages": "array", "root": "object", "replies": "array", "actors": "array",
+    "follows": "array", "task": "object", "schemas": "array", "schema": "object",
+    "created": "boolean", "message_id": "string", "replayed": "boolean",
+    "attachment_id": "string", "transfer": "object", "attachment": "object",
+    "sha256": "string",
+}
 
+
+def tool(name, fields, required, output, read_only):
+    def schema(keys, needed, types):
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {key: {"type": types[key]} for key in keys},
+            "required": needed,
+        }
+
+    input_fields = list(fields) + ["as", "asUser"]
+    input_types = {**FIELD_TYPES, "as": "string", "asUser": "boolean"}
     return {
         "name": name,
         "annotations": {"readOnlyHint": read_only},
-        "inputSchema": schema(fields, required),
-        "outputSchema": schema(output, output),
+        "inputSchema": schema(input_fields, required, input_types),
+        "outputSchema": schema(output, output, OUTPUT_TYPES),
     }
 
 
@@ -83,7 +108,7 @@ class Fixture(BaseHTTPRequestHandler):
         if method == "server/discover":
             result.update(cacheScope="private", ttlMs=0, supportedVersions=[VERSION], capabilities={"tools": {}})
         elif method == "tools/list":
-            result.update(cacheScope="private", ttlMs=0, tools=TOOLS)
+            result.update(cacheScope="private", ttlMs=0, tools=self.server.tools)
         else:
             assert method == "tools/call"
             name = message["params"]["name"]
@@ -150,6 +175,7 @@ class CliTest(unittest.TestCase):
         self.server = self.stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
         self.server.origin = f"http://127.0.0.1:{self.server.server_port}"
         self.server.requests = []
+        self.server.tools = TOOLS
         self.server.transfers = 0
         self.server.transfer_path = "/mcp/files"
         self.server.download = PAYLOAD
@@ -210,6 +236,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("schemas")["schemas"], [result["schema"]])
         self.assertEqual(self.cli("schemas", "inspect", "test-block@1")["schema"], result["schema"])
         self.cli("schemas", "inspect", "test-block@0", code=64, error="usage")
+
+    def test_incompatible_known_property_type_refused(self):
+        bad = json.loads(json.dumps(TOOLS))
+        post = next(item for item in bad if item["name"] == "board_post")
+        post["inputSchema"]["properties"]["channel"]["type"] = "integer"
+        self.server.tools = bad
+        self.cli("status", code=75, error="protocol")
 
     def test_unsafe_credential_and_redirect(self):
         symlink = self.root / "symlink"
