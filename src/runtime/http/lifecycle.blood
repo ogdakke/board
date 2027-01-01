@@ -47,10 +47,7 @@ pub fn Limits.native(l: Limits) -> http.ServerConfig fails { LimitError } {
             max_chunked_wire: l.max_request_bytes * 2u64 + 65_536u64,
             idle_ms: l.request_ms,
             read_progress_ms: l.request_ms,
-            // A peer that closes an active pull/SSE stream latches EOF and arms this
-            // write deadline; cap it so an abandoned stream releases its connection
-            // slot promptly while operator stream_idle_seconds still bounds live SSE.
-            write_ms: if l.stream_idle_ms < 5000u64 { l.stream_idle_ms } else { 5000u64 },
+            write_ms: l.stream_idle_ms,
             linger_ms: 100u64,
             linger_max_bytes: 4096u64,
             max_requests: 100u64,
@@ -399,4 +396,11 @@ pub fn supervise(c: Control, h: http.ServerHandle, watcher: std.sys.SignalWatche
             },
         }
     }
+}
+
+test "native server write timeout preserves configured stream idle" {
+    assert try {
+        let s = Limits.native(Limits { stream_idle_ms: 60_000u64 })?
+        s.config.write_ms == 60_000u64
+    } catch { _ => false }
 }

@@ -100,6 +100,8 @@ priv struct Stream {
     token:str,
     workspace:str,
     resume:Option<str>,
+    // Last cursor the client can actually present as Last-Event-ID (last frame sent).
+    sent:Option<str>,
     next_ns:u64,
     last_write_ns:u64,
     seen:i64,
@@ -136,7 +138,7 @@ pub struct Step {pub text:str,pub cursor:str,pub more:bool,pub ended:bool}
 pub struct Drain {pub found:bool,pub text:str,pub done:bool}
 
 // Registers a browser stream keyed by its request id. Refused when closing or over a cap.
-pub fn register(r:Registry,key:u64,who:plasma.auth.accounts.Principal,workspace:str,resume:Option<str>,token:str,now:u64)->bool {
+pub fn register(r:Registry,key:u64,who:plasma.auth.accounts.Principal,workspace:str,resume:Option<str>,sent:Option<str>,token:str,now:u64)->bool {
     std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
         // Retired streams are still parked until their next drain, so they do not count.
         let live=0u64
@@ -149,7 +151,7 @@ pub fn register(r:Registry,key:u64,who:plasma.auth.accounts.Principal,workspace:
         }
         if s.closing || live>=s.cap_total {return false}
         if mine>=s.cap_user {return false}
-        s.streams.push(Stream{key:key,actor:who.actor_id.clone(),who:who.clone(),token:token.clone(),workspace:workspace.clone(),resume:resume.clone(),next_ns:now,last_write_ns:now,seen:-1i64,replayed_ns:now,deadline_ns:now+LIFETIME_NS,pending:"",ended:false})
+        s.streams.push(Stream{key:key,actor:who.actor_id.clone(),who:who.clone(),token:token.clone(),workspace:workspace.clone(),resume:resume.clone(),sent:sent.clone(),next_ns:now,last_write_ns:now,seen:-1i64,replayed_ns:now,deadline_ns:now+LIFETIME_NS,pending:"",ended:false})
         true
     })
 }
@@ -167,15 +169,18 @@ pub fn close(r:Registry) {
     })
 }
 // Shutdown ends every open stream with a terminal frame, after any text already parked.
-// A reconnect (Last-Event-ID) from the same person in the same workspace retires the
-// older stream, which is already dead when the browser reconnects. Retiring it means
-// the reconnect is not counted against the caps while that old stream is still parked.
-pub fn retire(r:Registry,actor:str,workspace:str) {
+// A reconnect is only the same logical stream when it presents the exact sealed cursor
+// that stream last resumed from, in the same session and workspace. Never take a healthy
+// peer tab's stream: a second tab must keep its independent read, and an invalid or stale
+// Last-Event-ID must not displace anyone. The cap still bounds abandoned streams; a
+// matching reconnect retires only its own old stream so it does not collide with itself.
+pub fn retire(r:Registry,actor:str,workspace:str,token:str,resume:str) {
     let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
         let next:Vec<Stream>=Vec.new()
         let retired_one=false
         for st in move std.mem.take(mut s.streams) {
-            if !retired_one && st.actor==actor && st.workspace==workspace && !st.ended {
+            if !retired_one && st.actor==actor && st.workspace==workspace && st.token==token
+                && !st.ended && st.sent is .Some(cur) && cur==resume {
                 retired_one=true
                 next.push(retired(st))
             } else {next.push(st)}
@@ -185,11 +190,11 @@ pub fn retire(r:Registry,actor:str,workspace:str) {
     })
 }
 priv fn retired(move st:Stream)->Stream {
-    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),next_ns:st.next_ns,last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,seen:st.seen,replayed_ns:st.replayed_ns,pending:"",ended:true}
+    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),sent:st.sent.clone(),next_ns:st.next_ns,last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,seen:st.seen,replayed_ns:st.replayed_ns,pending:"",ended:true}
 }
 priv fn shut(move st:Stream)->Stream {
     let text=st.pending.clone()
-    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),next_ns:st.next_ns,last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,pending:text,ended:true,seen:st.seen,replayed_ns:st.replayed_ns}
+    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),sent:st.sent.clone(),next_ns:st.next_ns,last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,pending:text,ended:true,seen:st.seen,replayed_ns:st.replayed_ns}
 }
 pub fn forget(r:Registry,key:u64) {
     let _=std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
@@ -232,7 +237,7 @@ priv fn drain_one(move st:Stream,now:u64)->(Stream,Drain) {
         last=now
     }
     let done=ended && text.len==0u64
-    let kept=Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),next_ns:st.next_ns,last_write_ns:last,seen:st.seen,replayed_ns:st.replayed_ns,deadline_ns:st.deadline_ns,pending:"",ended:ended}
+    let kept=Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:st.resume.clone(),sent:st.sent.clone(),next_ns:st.next_ns,last_write_ns:last,seen:st.seen,replayed_ns:st.replayed_ns,deadline_ns:st.deadline_ns,pending:"",ended:ended}
     (kept,Drain{found:true,text:text,done:done})
 }
 
@@ -272,10 +277,11 @@ pub fn apply(r:Registry,key:u64,step:Step,head:i64,now:u64) {
     })
 }
 priv fn settle(move st:Stream,move text:str,move cursor:str,more:bool,ended:bool,head:i64,now:u64)->Stream {
-    let resume:Option<str>=if cursor.len>0u64 {.Some(cursor)} else {st.resume.clone()}
+    let resume:Option<str>=if cursor.len>0u64 {.Some(cursor.clone())} else {st.resume.clone()}
     // A bounded page that still has rows to scan must run again at once, not
     // wait for the idle recheck merely because the workspace head was sampled.
-    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:resume,next_ns:if more {now} else {now+CHECK_NS},last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,pending:text,ended:ended,seen:if more {-1i64} else {head},replayed_ns:now}
+    let sent:Option<str>=if text.len>0u64 && cursor.len>0u64 {.Some(cursor.clone())} else {st.sent.clone()}
+    Stream{key:st.key,actor:st.actor.clone(),who:st.who.clone(),token:st.token.clone(),workspace:st.workspace.clone(),resume:resume,sent:sent,next_ns:if more {now} else {now+CHECK_NS},last_write_ns:st.last_write_ns,deadline_ns:st.deadline_ns,pending:text,ended:ended,seen:if more {-1i64} else {head},replayed_ns:now}
 }
 
 // Settings for a browser stream. Small pages keep each pull under the 64 KiB reactor bound.
@@ -430,8 +436,14 @@ priv fn start_checked(r:Registry,key:str,admin:plasma.api.admin.Config,meta:http
         },
     }
     if closing(r) {fail StartError.Unavailable}
-    if resuming {retire(r,p.actor_id.clone(),ws.clone())}
-    if !register(r,meta.request_id,p,ws,resume,handle,now) {fail StartError.Limited}
+    // Only retire a stream that is this same logical reconnect: its exact cursor
+    // and session match. Never retire another tab or a healthy stream for an
+    // invalid/stale Last-Event-ID.
+    let initial_sent:Option<str>=match last_header {
+        .Value{value}=>if value!="" {retire(r,p.actor_id.clone(),ws.clone(),handle.clone(),value.clone());.Some(value.clone())} else {.None},
+        _=>.None,
+    }
+    if !register(r,meta.request_id,p,ws,resume,initial_sent,handle,now) {fail StartError.Limited}
     let head=http.ResponseHead.sse()
     head.headers.set("Cache-Control","no-store") ?? ()
     head.headers.set("Vary","Cookie") ?? ()
