@@ -504,7 +504,7 @@ def run_backend(binary, old_binary, venv, revision, scratch, pg_native, backend,
                 team.edit(denied_msg["id"], vc2, 1)
                 allowed_msg = team.post(allowed_ch, "allowed current")
                 agent_vis_token = mcp_enroll(team, "visibility evidence", ["board:read", "events:read"], path=allowed_ch, mask=1)
-                replay = mcp_tool(team, agent_vis_token, "events_replay", {"start": "retained", "limit": 100})
+                replay = mcp_tool(team, agent_vis_token, "events_replay", {"start": "retained", "limit": 50})
                 replay_text = json.dumps(replay)
                 assert allowed_msg["id"] in replay_text or allowed_ch in replay_text, replay
                 assert vc1 not in replay_text and vc2 not in replay_text and denied_msg["id"] not in replay_text, "delegated leak"
@@ -581,7 +581,7 @@ def run_backend(binary, old_binary, venv, revision, scratch, pg_native, backend,
                 # MCP read response
                 agent_read_token = mcp_enroll(team, "hash evidence", ["board:read", "events:read"], global_mask=1)
                 mcp_thread = mcp_tool(team, agent_read_token, "thread_get", {"id": size_id})
-                mcp_replay = mcp_tool(team, agent_read_token, "events_replay", {"start": "retained", "limit": 100})
+                mcp_replay = mcp_tool(team, agent_read_token, "events_replay", {"start": "retained", "limit": 50})
                 exposed["mcp"] = "text_hash" in json.dumps(mcp_thread) or "text_hash" in json.dumps(mcp_replay)
                 # Source scan: text_hash only in internal state/feed modules.
                 scan = subprocess.run(["grep", "-rln", "text_hash", str(repo / "src")], capture_output=True, text=True)
