@@ -77,10 +77,10 @@ def wire(o,s,channel,proof=None,claim=False):
  if claim:require(same(o['symbolicClaimToken'],t['claimToken']),'protected proof symbolic token digest not SQL claim')
 
 CLI_SOURCE_PINS={
- 'src/cli/common.blood':'9582a3a1cc763956cbf6c1b216722c7e7c242b11c64d9b08f8c11a373d704237',
+ 'src/cli/common.blood':'5999516c44bd01af6c07e1cc8a9994ec80e2aa22efe408e851a50b739926d1ec',
  'src/cli/commands.blood':'37dbe99c5ced38f21631fafda5c12a44ab4ac6aac8bb96caf63bc9bdcb8f3182',
  'src/cli/workflows.blood':'c3a0d9ad58e9b34db934007544a734e790f2eea3d4c4931e53f22762b35fbcd1',
- 'src/cli/native.c':'9a52b62f5353ddccf9ac177a370e029e5eb8654ceb3d0702ae982bf86729651f',
+ 'src/cli/native.c':'e03b83179e4eab7a73de578ff361112b054a117203b90dad2256aed59234b634',
  'src/mcp/tools/tools.blood':'2913f1a4714f18205ab26921fbf99795bd6ea82023d40e3a8dc366ab911d4d15',
 }
 def check_cli_source_pins(root):
