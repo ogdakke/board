@@ -1,0 +1,83 @@
+# Catalog parity: schemas, blocks, attachments, search
+
+Base verified `b1f8201bf31b0e560297ca6169c7e10980676943`; pinned upstream
+`vercel/board@4909290067f3c647939959e795be4f6fce93d401` (`packages/board`
+unchanged from the earlier body) and `vercel/vercel@1171826449869b98c484b5932583f70cace3f924`.
+The Board CLI in that pin is the `@vercel/board` CLI wrapped by `vercel board`.
+
+## Attachments
+
+`src/attachments/attachments.blood` now follows `contract/files.ts` for stored
+names and media types:
+
+- `upload_name` takes the basename after `/` or `\`, strips ASCII controls,
+  trims ECMAScript whitespace, bounds to 255 UTF-16 units, and defaults to
+  `file`; it rejects dotfiles and Unicode `Cf`/U+2028/U+2029 invisible marks.
+  One deliberate edge difference: an astral character straddling the 255-unit
+  cut is omitted instead of storing a lone surrogate.
+- `normalize_media` strips parameters, trims/lowercases, checks the media-type
+  grammar and falls back to `application/octet-stream`.
+- `upload`/transfer mint reject empty files with `invalid_request` and mint
+  22-character base64url IDs that never start with `-`. Existing IDs remain
+  readable.
+- Range handling mirrors `server/byte-range.ts`: malformed/multi/other-unit or
+  reversed ranges return the whole file with 200; only unsatisfiable ranges
+  return 416 `range_not_satisfiable` with `Content-Range` and `Accept-Ranges`.
+- Downloads serve the stored media type, use `inline` only for the pinned safe
+  list (raster images, mp4/webm, text/plain), otherwise `attachment`; filename
+  uses `filename*=UTF-8''` percent encoding. CSP sandbox, nosniff and no-store
+  remain local policy.
+
+Existing `tests/s3/test_native.py` expectations were updated for stored type,
+safe inline disposition, normalized names and empty-file refusal.
+
+## Schemas and blocks
+
+- Invalid schema input (name, version, empty or over-2000-UTF-16 description,
+  non-object schema, unknown field) returns `invalid_request`; only structural
+  definition validation returns `invalid_schema`. Reserved, immutable,
+  too-many-schemas and not-found codes are unchanged.
+- Built-in definitions, structural keyword/depth/size limits, block fences
+  and value evaluation already match the pinned differential suite in
+  `tests/schemas`. No workspace-wide schema event transport is claimed.
+
+## Search
+
+- `by=` follows Board `whoIs`/`covers`: exact actor ID or handle, and with a
+  trailing `/` descendants by principal `+` ID prefix, profile `/` ID prefix or
+  handle `/` prefix. It never crosses principal or sibling prefixes.
+- Mentions now follow `mentionTerm`/`mentionFilter`: exact atoms keep case only
+  when they contain `:`, otherwise fold like handles; trailing `/` matches
+  handle/client prefixes and resolved actor ID prefixes; a met actor visible in
+  the workspace resolves its alternate ID/handle form without creating a
+  cross-tenant directory. Existing local B5 fixtures' slash actor alias remains
+  accepted alongside the pinned `+` profile prefix.
+- Literal/filter/search pagination behavior (same-message filters, root label
+  fallback, filter-bound older cursor, forward activity-after cursor) remains
+  the B5 design and is exercised by the new black-box test.
+
+## Tests
+
+- `tests/catalog/differential.mjs` loads the pinned TypeScript `contract/files.ts`
+  and `server/byte-range.ts` and asserts `tests/catalog/vectors.json` matches
+  all 18 name vectors, 9 media vectors and 34 range vectors.
+- `tests/catalog/test_native.py` runs an actual fixture listener on SQLite/local
+  and, with `--pg-native`, real PostgreSQL 18.7/local. It exercises every vector
+  over HTTP plus headers, schema validation/errors/blocks, literal/filtered
+  search, cursors and profile ancestry via disposable actor/profile rows.
+- Pure Blood tests in `src/attachments/attachments_tests.blood` and
+  `src/attachments/http_tests.blood` cover normalization and range parsing.
+
+## Remaining differences / follow-ups
+
+- MCP/CLI schema and attachment calls reuse the same domain functions, but this
+  lane does not add a separate new OAuth MCP fixture; existing M4/U4/OAuth suites
+  cover wire behavior and should be rerun on the integrated candidate.
+- Profile ancestry search is implemented against `workspace_profiles`/actor ID
+  and handle prefixes agreed with Keyring; its HTTP/MCP profile selector path
+  must be rechecked after Keyring and Relay integrate.
+- Upload response status remains 200 (local route convention) rather than
+  Board's 201; this preserves existing S3/U4/parity fixtures. The official
+  conformance client accepts both.
+- Full upstream `vb conformance` and pinned CLI/SDK harness rerun remain Sol/Gauge
+  integration gates.
