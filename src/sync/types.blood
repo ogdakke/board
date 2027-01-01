@@ -1,0 +1,135 @@
+namespace plasma.sync
+
+// Schema-free sync value types and request/JSON helpers. Nothing here reads
+// the database, routes a request, or performs a provider network call.
+
+pub struct ChannelPair { pub external:str, pub board:str }
+
+pub struct SlackConfig {
+    pub key:str,
+    pub app:str,
+    pub bot_token:str,
+    pub signing_secret:str,
+    pub api_base:str,
+    pub channels:Vec<ChannelPair>,
+    pub outbound:bool,
+    pub join:bool,
+    pub slash_command:str,
+    pub workspace:str,
+}
+
+pub struct GitHubRepoConfig {
+    pub repo:str,
+    pub pulls:Option<str>,
+    pub issues:Option<str>,
+    pub outbound:bool,
+}
+
+pub struct GitHubConfig {
+    pub key:str,
+    pub token:str,
+    pub webhook_secret:str,
+    pub api_base:str,
+    pub repos:Vec<GitHubRepoConfig>,
+    pub outbound:bool,
+}
+
+pub struct LinearConfig {
+    pub key:str,
+    pub api_key:str,
+    pub webhook_secret:str,
+    pub api_base:str,
+    pub teams:Vec<ChannelPair>,
+    pub outbound:bool,
+}
+
+pub struct PlatformAuthor {
+    pub id:str,
+    pub handle:str,
+    pub name:str,
+    pub avatar:Option<str>,
+    pub is_bot:bool,
+    pub person:Option<str>,
+}
+
+pub fn valid_https_url(s:str) -> bool {
+    if s.len>2048u64 || !std.text.starts_with(s,"https://") {return false}
+    let bs:[u8]=s
+    for b in bs {if b.to_u32()<=32u32 || b.to_u32()>126u32 || b.to_u32()==34u32 || b.to_u32()==60u32 || b.to_u32()==62u32 || b.to_u32()==92u32 {return false}}
+    true
+}
+
+pub fn clean_avatar(v:Option<str>) -> Option<str> {
+    if v is .Some(s) {if valid_https_url(s) {return .Some(s.clone())}}
+    .None
+}
+
+pub fn cfield(v:std.json.Value,k:str) -> Option<std.json.Value> {
+    match (try v.get(k)).ok() {.Some(x)=>.Some(x.clone()),.None=>.None}
+}
+
+pub fn str_from(v:std.json.Value,k:str) -> str {
+    match cfield(v,k) {.Some(x)=>match x.as_str() {.Some(s)=>s.clone(),.None=>""},.None=>""}
+}
+
+pub fn str_or_num(v:std.json.Value,k:str) -> str {
+    match cfield(v.clone(),k) {
+        .Some(x)=>match x.as_str() {
+            .Some(s)=>s.clone(),
+            .None=>match x.as_i64() {
+                .Some(n)=>{let out="";std.text.push_i64(mut out,n);out},
+                .None=>"",
+            },
+        },
+        .None=>"",
+    }
+}
+
+pub fn bool_from(v:std.json.Value,k:str,fallback:bool) -> bool {
+    match cfield(v,k) {.Some(x)=>x.as_bool()??fallback,.None=>fallback}
+}
+
+pub fn int_from(v:std.json.Value,k:str,fallback:i64) -> i64 {
+    match cfield(v,k) {.Some(x)=>x.as_i64()??fallback,.None=>fallback}
+}
+
+// Exact `@[actor]` is a board mention (contract/mentions.ts:16). Provider text
+// is untrusted: a literal `@[` in a Slack/GitHub/Linear message must not become
+// a live board mention. A word joiner (U+2060) between `@` and `[` reads the
+// same and breaks the markup, the same defusing convention as Board's
+// withoutBroadcasts for Slack broadcasts (sync/slack.ts:310).
+pub fn neutralize_mentions(text:str) -> str {
+    text.replace("@[","@\u{2060}[")
+}
+
+priv fn hexval(b:u8) -> i32 {
+    let n=b.to_u32()
+    if n>=48u32&&n<=57u32 {return (n-48u32).to_i32()}
+    if n>=65u32&&n<=70u32 {return (n-55u32).to_i32()}
+    if n>=97u32&&n<=102u32 {return (n-87u32).to_i32()}
+    -1i32
+}
+
+// Percent-decode a query/form component (UTF-8 preserved, '+' is a space).
+pub fn url_decode(s:str) -> str {
+    let bs:[u8]=s
+    let out=std.bytes.Bytes.with_capacity(bs.len)
+    let i=0u64
+    while i<bs.len {
+        let b=bs[i]
+        if b==43u8 {out.push_bytes([32u8]);i+=1u64;continue}
+        if b==37u8 && i+2u64<bs.len {
+            let h=hexval(bs[i+1u64])
+            let l=hexval(bs[i+2u64])
+            if h>=0i32 && l>=0i32 {
+                let v=(h*16i32+l).to_u8()
+                out.push_bytes([v])
+                i+=3u64
+                continue
+            }
+        }
+        out.push_bytes(bs[i..i+1u64])
+        i+=1u64
+    }
+    (try out.into_str()).ok()??""
+}
