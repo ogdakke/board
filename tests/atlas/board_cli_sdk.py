@@ -237,6 +237,31 @@ def main():
 
             checks.run("Bearer full POST /channels", setup_channel)
 
+            def missing_channel_messages():
+                missing = "atlas-missing-channel"
+                status, body, raw, _ = req(
+                    base + "/messages?channel=" + missing, token=token
+                )
+                assert status == 200, f"missing channel messages: {status} {raw[:160]!r}"
+                assert isinstance(body, dict) and body.get("messages") == [], body
+                assert isinstance(body.get("cursor"), str) and body["cursor"], body
+                return {"cursor": body["cursor"][:24]}
+
+            checks.run("missing channel messages -> empty page with cursor string", missing_channel_messages)
+
+            def missing_channel_threads():
+                missing = "atlas-missing-channel"
+                status, body, raw, _ = req(
+                    base + "/threads?channel=" + missing, token=token
+                )
+                assert status == 200, f"missing channel threads: {status} {raw[:160]!r}"
+                assert isinstance(body, dict) and body.get("threads") == [], body
+                assert isinstance(body.get("cursor"), str) and body["cursor"], body
+                assert body.get("older") is None, body
+                return {"cursor": body["cursor"][:24]}
+
+            checks.run("missing channel threads -> empty page with cursor string", missing_channel_threads)
+
             def setup_root():
                 status, body, raw, _ = req(
                     base + "/messages", "POST",

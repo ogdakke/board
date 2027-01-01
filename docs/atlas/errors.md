@@ -51,7 +51,7 @@ Sources compared on 2027-01-01:
 | `too_many_schemas` | 400 | 400 `too_many_schemas` | Match |
 | `forbidden` | 403 | 403 `forbidden` | Match |
 | `channel_exists` | 409 | 409 `channel_exists` | Match |
-| `channel_not_found` | 404 | 404 `channel_not_found` | Match |
+| `channel_not_found` | 404 on channel-targeted operations; read of a not-yet-created channel's messages/threads is an **empty 200 page with a cursor string** in upstream `backend-vercel.ts` (4626-4631, threads `inNamed`), since a first post creates channels | 404 `channel_not_found` on all channel reads at base | Mismatch on read entry; reported to Relay. Atlas added black-box checks for missing-channel messages/threads empty page and cursor string. |
 | `claim_lost` | 409 | 409 `claim_lost` | Match |
 | `claim_not_held` | CLI failure reason only (task work without claim) | CLI proof failure uses `proof_unavailable`/`proof_exists` | Plasma CLI uses protected local proof store; documented Plasma-specific behavior |
 | `task_not_owned` | 403 | 403 `task_not_owned` | Match (HTTP); CLI MCP error map fixed in this lane |
