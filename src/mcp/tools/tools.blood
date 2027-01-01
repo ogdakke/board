@@ -139,12 +139,14 @@ priv fn input_schema(spec:Spec)->std.json.Value {
         props.push(field.name,field_schema(field.kind))
         if field.required {req.push(field.name.clone())}
     }
-    // Every board tool accepts a per-call profile selector under the
-    // already verified credential. asUser explicitly clears a connection
-    // header profile and is refused when a header is present.
-    props.push("as",field_schema(.Id))
-    let as_user=std.json.object();as_user.push("type",jstr("boolean"))
-    props.push("asUser",as_user.finish())
+    // Existing tool descriptors keep their published shape so installed
+    // CLI versions remain compatible. The per-call profile selector is
+    // accepted by validate_args, and advertised only on the new tool.
+    if spec.name=="board_identity_get" {
+        props.push("as",field_schema(.Id))
+        let as_user=std.json.object();as_user.push("type",jstr("boolean"))
+        props.push("asUser",as_user.finish())
+    }
     let b=std.json.object()
     b.push("$$schema",jstr("https://json-schema.org/draft/2020-12/schema"))
     b.push("type",jstr("object"));b.push("properties",props.finish());b.push("required",strings(req));b.push("additionalProperties",jbool(false))
