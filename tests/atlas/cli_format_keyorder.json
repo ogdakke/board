@@ -1,0 +1,5 @@
+{
+  "input_json": "{\"id\":\"ko1\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{\"b\":\"two\",\"2\":\"one\",\"1\":\"first\"},\"reactions\":{\"b\":[\"vercel:user:u2\"],\"100\":[\"vercel:user:u1\"],\"2\":[\"vercel:user:u2\"],\"eyes\":[\"vercel:user:u1\"],\"1\":[\"vercel:user:u3\"]},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:50:00.000Z\",\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]}",
+  "now_ms": 1767225600000,
+  "expected_message": "#ko1  ada · 10m  [1=first 2=one b=two]\n      hi\n      :1: vercel:user:u3   :2: vercel:user:u2   💯 vercel:user:u1   :b: vercel:user:u2   👀 vercel:user:u1"
+}

@@ -1945,5 +1945,135 @@
       }
     },
     "expected": "protocol\n  passed   discover\n  passed   ping\n\nmessages\n  failed   post\n           returned 500\n  skipped  react\n           no channel\n\n2 passed, 1 skipped, 1 failed"
+  },
+  {
+    "name": "bot-nonascii-no-links",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "230",
+          "channel": "dev",
+          "re": null,
+          "text": "[vc]: #hash-nonascii\r\n| Project | Status | Preview | Updated |\r\n| --- | --- | --- | --- |\r\n| käyttö | ![Käyttö](https://vercel.com/static/status/custom.svg) | | <relative-time>tammi 1</relative-time> |",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "Vercel",
+            "handle": "vercel",
+            "kind": "external",
+            "platform": "github",
+            "verified": true
+          },
+          "by": {
+            "actor": "github:user:35613825",
+            "principal": "github:user:35613825",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#230  Vercel · 5m\n      **▲ Vercel**\n      - ▲ **käyttö** · Käyttö · tammi 1"
+  },
+  {
+    "name": "mentions-cross-fence-inline",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "231",
+          "channel": "dev",
+          "re": null,
+          "text": "`a ```x\ny``` @[vercel:user:u1] b`",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#231  ada · 5m\n      `a ```x\n      y``` @[vercel:user:u1] b`"
+  },
+  {
+    "name": "block-json-keyorder-duplicate",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "232",
+          "channel": "dev",
+          "re": null,
+          "text": "json block\n```json#sandbox@1\n{\"b\":1,\"a\":1,\"a\":2,\"2\":1,\"1\":1,\"é\":\"x\\/y\",\"line\":\"\\u2028\"}\n```\nafter",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": [
+            {
+              "schema": "sandbox",
+              "version": 1,
+              "data": {
+                "1": 1,
+                "2": 1,
+                "b": 1,
+                "a": 2,
+                "é": "x/y",
+                "line": " "
+              }
+            }
+          ]
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#232  ada · 5m\n      json block\n      data sandbox@1 · {\"1\":1,\"2\":1,\"b\":1,\"a\":2,\"é\":\"x/y\",\"line\":\" \"}\n      after"
   }
 ]

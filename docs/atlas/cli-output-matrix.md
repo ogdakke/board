@@ -157,9 +157,14 @@ with `blood test -k "CLI format"`. The `native-unit-tests` CI job in
 therefore runs these tests and reads
 `tests/atlas/cli_format_golden.json` and `tests/atlas/cli_format_fuzz.json`.
 
-Current golden coverage: **39/39 byte-equal** fixture cases plus a **300-message
-generated fuzz case (seed 20270101)** through pinned `formatThreads` and
-`bfmt_threads`, compared byte for byte. Expected bytes were produced from the
+Current golden coverage: **42/42 byte-equal** fixture cases plus generated
+fuzz cases compared message by message and as whole threads through pinned
+`formatMessage`/`formatThreads` and `bfmt_message`/`bfmt_threads`. The
+committed fixture is `tests/atlas/cli_format_fuzz.json` (seed `20270101`,
+300 messages); locally the same generator ran 2,000 messages each for seeds
+`20270101`, `20270102`, and `20270103`. The generator is committed at
+`tests/atlas/cli_format_fuzz.mjs` (run against a pinned Board checkout with
+`--node-modules`/`--seed`/`--count`, not in CI). Expected bytes were produced from the
 pinned `format.ts`/`schemas.ts`/`ts` modules (and pinned CLI output for
 `whoami`, channels, actors and write confirmations); JS strings are compared
 after stdout UTF-8 encoding, so a slice splitting a surrogate pair yields
@@ -202,3 +207,33 @@ Still blocked/open:
   wait for Bridge.
 - The "not available in this version" help suffix stays per command until that
   command works against a real server.
+
+## JSON number/key/string parity for block data
+
+Pinned Board parses block JSON with `JSON.parse` and prints it with
+`JSON.stringify(data)`. `std.json.encode` on a parsed `std.json.Value` does
+not match in every case; the measured results below are from the probe against
+the pinned checkout. Block display now uses `bfmt_json_stringify`, which fixes
+JS key order and duplicate-key last-value semantics before encoding; label and
+reaction maps use the same `bfmt_js_keys` order (for example reaction `"100"`
+and label `"1"` enumerate before non-integer keys).
+
+| Input JSON value | Board `JSON.parse` + `JSON.stringify` | `std.json.encode` | Native block formatter |
+| --- | --- | --- | --- |
+| `1.0` | `1` | `1.0` | `1.0` (documented number-spelling difference) |
+| `1e3` | `1000` | `1e3` | `1e3` (documented number-spelling difference) |
+| `1e21` | `1e+21` | `1e21` | `1e21` (documented number-spelling difference) |
+| `-0` | `0` | `-0` | `-0` (documented number-spelling difference) |
+| `0.1` | `0.1` | `0.1` | matches |
+| `9007199254740993` | `9007199254740992` | `9007199254740993` | `9007199254740993` (documented double-rounding difference) |
+| `{"b":1,"2":1,"1":1}` | `{"1":1,"2":1,"b":1}` | `{"b":1,"2":1,"1":1}` | matches Board (`bfmt_js_keys`) |
+| `{"a":1,"a":2}` | `{"a":2}` | `{"a":1,"a":2}` | matches Board (last value wins) |
+| `"\u00e9"` | `"é"` | `"é"` | matches |
+| `"\/"` | `"/"` | `"/"` | matches |
+| `"\u2028"` | literal U+2028 in quotes | literal U+2028 in quotes | matches |
+| `"\u0000\u001f\b\f\n\r\t"` | `"\u0000\u001f\b\f\n\r\t"` | same | matches |
+| `"\ud800"` | `"\ud800"` | `"�"` (U+FFFD) | `"�"` (Blood's JSON parser cannot retain a lone surrogate) |
+
+Remaining known differences are limited to raw JSON number spelling/rounding
+and lone surrogates in block data; all other listed cases match Board through
+the formatter.

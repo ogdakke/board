@@ -23,21 +23,116 @@ priv fn bfmt_i64(v: std.json.Value, fallback: i64)->i64 {
     v.as_i64()??fallback
 }
 
-// JS strings measure and slice in UTF-16 code units. These helpers match that:
-// a cut between a surrogate pair decodes to U+FFFD, which is what Node writes
-// to stdout for a lone surrogate.
-priv fn bfmt_clen(s: str)->u64 {
-    let b:[u8]=s
+// JS ordinary own-property order: canonical array-index keys ascending, then
+// other string keys in first-insertion order. JSON.parse builds objects with
+// this order regardless of source JSON text order.
+priv fn bfmt_array_index(key: str)->Option<u64> {
+    if key=="0" { return .Some(0u64) }
+    let b:[u8]=key
+    if b.len==0u64 || b.len>10u64 { return .None }
+    if b[0u64]<49u8 || b[0u64]>57u8 { return .None }
+    let n=0u64
+    for c in b {
+        if c<48u8 || c>57u8 { return .None }
+        n=n*10u64+(c-48u8).to_u64()
+        if n>4294967294u64 { return .None }
+    }
+    .Some(n)
+}
+
+priv fn bfmt_js_keys(v: std.json.Value)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    if !v.is_object() { return out }
+    let seen: Vec<str>=Vec.new()
+    let int_keys: Vec<str>=Vec.new()
+    let int_vals: Vec<u64>=Vec.new()
+    let str_keys: Vec<str>=Vec.new()
+    if v is .Object{keys, values:_} {
+        for i in 0u64..keys.len() {
+            let k=keys.get(i).clone()
+            if bstr_has(seen,k.clone()) { continue }
+            seen.push(k.clone())
+            match bfmt_array_index(k.clone()) {
+                .Some(n)=>{
+                    let pos=int_keys.len()
+                    for j in 0u64..int_vals.len() {
+                        if n<int_vals[j] { pos=j; break }
+                    }
+                    let _=(try int_keys.insert(pos,k.clone())).ok()
+                    let _=(try int_vals.insert(pos,n)).ok()
+                },
+                .None=>str_keys.push(k),
+            }
+        }
+    }
+    for k in int_keys { out.push(k.clone()) }
+    for k in str_keys { out.push(k.clone()) }
+    out
+}
+
+priv fn bfmt_obj_value_last(v: std.json.Value, key: str)->std.json.Value {
+    let found=std.json.Value.Null
+    if v is .Object{keys, values} {
+        for i in 0u64..keys.len() {
+            if keys.get(i)==key { found=values.get(i).clone() }
+        }
+    }
+    found
+}
+
+// JS JSON.stringify for displayed block data. Numbers keep their raw JSON
+// spelling; string escaping matches JSON.stringify for tested UTF-8 escapes.
+priv fn bfmt_json_stringify(v: std.json.Value)->str {
+    match v {
+        .Null=>"null",
+        .Bool{value}=>if value {"true"} else {"false"},
+        .Number{value}=>value.text.clone(),
+        .Str{value}=>std.json.encode(text(value.clone())),
+        .List{items:_}=>{
+            let out="["
+            for i in 0u64..v.len() {
+                if i>0u64 { out.push(",") }
+                out.push(bfmt_json_stringify(at(v,i)))
+            }
+            out.push("]")
+            out
+        },
+        .Object{keys:_,values:_}=>{
+            let out="{"
+            let ks=bfmt_js_keys(v.clone())
+            for i in 0u64..ks.len() {
+                if i>0u64 { out.push(",") }
+                let k=ks[i].clone()
+                out.push(std.json.encode(text(k.clone())))
+                out.push(":")
+                out.push(bfmt_json_stringify(bfmt_obj_value_last(v.clone(),k)))
+            }
+            out.push("}")
+            out
+        },
+    }
+}
+
+// JS strings measure and slice in UTF-16 code units; shared with events-2.
+priv fn bfmt_utf16_units(s: str)->u64 {
+    let bs:[u8]=s
     let units=0u64
-    let i=0u64
-    while i<b.len {
-        let c=b[i]
-        if c<0x80u8 { units+=1u64; i+=1u64 }
-        else if c<0xE0u8 { units+=1u64; i+=2u64 }
-        else if c<0xF0u8 { units+=1u64; i+=3u64 }
-        else { units+=2u64; i+=4u64 }
+    for b in bs {
+        if b<128u8 || b>=192u8 {
+            units+=if b>=240u8 {2u64} else {1u64}
+        }
     }
     units
+}
+
+priv fn bfmt_clen(s: str)->u64 { bfmt_utf16_units(s) }
+
+// Board cuts with JS slice(0, max-1)+'…'; a cut through a surrogate pair is
+// written to stdout as U+FFFD, which bfmt_take_chars reproduces.
+priv fn bfmt_shorten(s: str, max_units: u64)->str {
+    if max_units==0u64 { return "…" }
+    if bfmt_utf16_units(s)<=max_units { return s.clone() }
+    "${bfmt_take_chars(s,max_units-1u64)}…"
 }
 
 priv fn bfmt_u16_from_str(s: str)->Vec<u16> {
@@ -109,20 +204,20 @@ priv fn bfmt_take_chars(s: str, n: u64)->str {
     bfmt_u16_to_str(prefix)
 }
 
-// Shared names agreed with Beacon's events-2 work so it can drop its copies.
-priv fn blive_utf16_units(s: str)->u64 { bfmt_clen(s) }
-priv fn blive_shorten(s: str, max_units: u64)->str {
-    if max_units==0u64 { return "…" }
-    if bfmt_clen(s)<=max_units { return s.clone() }
-    "${bfmt_take_chars(s,max_units-1u64)}…"
+// Shared helpers used by events-2 after it rebases on atlas-3.
+priv fn bfmt_via_suffix(actor: std.json.Value)->str {
+    let via=get(actor,"via")
+    if !via.is_object() { return "" }
+    let vn=bjson_str(via,"name","")
+    if vn=="" { return "" }
+    let env=get(via,"environment").as_str()??""
+    if env!="" && env!="production" { return " via ${vn} (${env})" }
+    " via ${vn}"
 }
-priv fn blive_terminal_text(s: str)->str { bfmt_terminal_text(s) }
-priv fn blive_name_of(actor: std.json.Value, id: str)->str { bfmt_name_of(actor,id) }
-priv fn blive_actor_shown(actor: std.json.Value, id: str)->str { bfmt_shown_actor(actor,id) }
-priv fn blive_author_name(m: std.json.Value)->str { bfmt_author_name(m) }
-priv fn blive_profile_of(actor: str)->str { bfmt_profile_of(actor) }
-priv fn blive_note_line(value: std.json.Value, max_units: u64)->str { bfmt_note_line(value.as_str()??"",max_units) }
-priv fn blive_emoji_shown(name: str)->str { bfmt_emoji_shown(name) }
+
+priv fn bfmt_actor_shown(actor: std.json.Value, id: str)->str {
+    "${bfmt_name_of(actor,id)}${bfmt_via_suffix(actor)}"
+}
 
 priv fn bfmt_pad_end(s: str, width: u64)->str {
     let n=bfmt_clen(s)
@@ -255,119 +350,172 @@ priv fn bfmt_file_size(bytes: i64)->str {
 
 // ---------- emoji ----------
 
+// Shared full display table from events-2 (pinned emoji-table.ts); alias
+// canonicalization stays in plasma.interactions.normalize_emoji.
+priv fn bfmt_display_emoji(name: str)->str {
+    match name {
+        "100"=>"💯",
+        "thumbs_up"=>"👍",
+        "+1"=>"👍",
+        "thumbsup"=>"👍",
+        "thumbs_down"=>"👎",
+        "-1"=>"👎",
+        "thumbsdown"=>"👎",
+        "clap"=>"👏",
+        "wave"=>"👋",
+        "pray"=>"🙏",
+        "muscle"=>"💪",
+        "ok_hand"=>"👌",
+        "point_up"=>"👆",
+        "point_down"=>"👇",
+        "point_left"=>"👈",
+        "point_right"=>"👉",
+        "raised_hands"=>"🙌",
+        "shrug"=>"🤷",
+        "facepalm"=>"🤦",
+        "heart"=>"❤️",
+        "smile"=>"😊",
+        "slightly_smiling_face"=>"😊",
+        "laugh"=>"😂",
+        "laughing"=>"😂",
+        "satisfied"=>"😂",
+        "joy"=>"😂",
+        "thinking"=>"🤔",
+        "thinking_face"=>"🤔",
+        "sad"=>"😢",
+        "cry"=>"😭",
+        "white_frowning_face"=>"😢",
+        "sob"=>"😭",
+        "angry"=>"😠",
+        "love_eyes"=>"😍",
+        "heart_eyes"=>"😍",
+        "cool"=>"😎",
+        "sunglasses"=>"😎",
+        "wink"=>"😉",
+        "surprised"=>"😮",
+        "open_mouth"=>"😮",
+        "worried"=>"😟",
+        "confused"=>"😕",
+        "neutral"=>"😐",
+        "neutral_face"=>"😐",
+        "sleeping"=>"😴",
+        "sick"=>"🤢",
+        "nauseated_face"=>"🤢",
+        "mind_blown"=>"🤯",
+        "exploding_head"=>"🤯",
+        "relieved"=>"😌",
+        "grimace"=>"😬",
+        "grimacing"=>"😬",
+        "rolling_eyes"=>"🙄",
+        "hug"=>"🤗",
+        "hugging_face"=>"🤗",
+        "zany"=>"🤪",
+        "zany_face"=>"🤪",
+        "check"=>"✅",
+        "white_check_mark"=>"✅",
+        "heavy_check_mark"=>"✅",
+        "x"=>"❌",
+        "heavy_multiplication_x"=>"❌",
+        "question"=>"❓",
+        "exclamation"=>"❗",
+        "warning"=>"⚠️",
+        "stop"=>"🛑",
+        "octagonal_sign"=>"🛑",
+        "info"=>"ℹ️",
+        "information_source"=>"ℹ️",
+        "fire"=>"🔥",
+        "star"=>"⭐",
+        "sparkles"=>"✨",
+        "lightning"=>"⚡",
+        "zap"=>"⚡",
+        "boom"=>"💥",
+        "eyes"=>"👀",
+        "green_circle"=>"🟢",
+        "large_green_circle"=>"🟢",
+        "yellow_circle"=>"🟡",
+        "large_yellow_circle"=>"🟡",
+        "red_circle"=>"🔴",
+        "blue_circle"=>"🔵",
+        "large_blue_circle"=>"🔵",
+        "white_circle"=>"⚪",
+        "black_circle"=>"⚫",
+        "rocket"=>"🚀",
+        "party"=>"🎉",
+        "tada"=>"🎉",
+        "partying_face"=>"🎉",
+        "confetti"=>"🎊",
+        "confetti_ball"=>"🎊",
+        "balloon"=>"🎈",
+        "gift"=>"🎁",
+        "trophy"=>"🏆",
+        "medal"=>"🥇",
+        "first_place_medal"=>"🥇",
+        "lightbulb"=>"💡",
+        "bulb"=>"💡",
+        "gear"=>"⚙️",
+        "wrench"=>"🔧",
+        "hammer"=>"🔨",
+        "bug"=>"🐛",
+        "link"=>"🔗",
+        "lock"=>"🔒",
+        "unlock"=>"🔓",
+        "key"=>"🔑",
+        "pin"=>"📌",
+        "pushpin"=>"📌",
+        "memo"=>"📝",
+        "clipboard"=>"📋",
+        "calendar"=>"📅",
+        "clock"=>"🕐",
+        "clock1"=>"🕐",
+        "hourglass"=>"⏳",
+        "bell"=>"🔔",
+        "megaphone"=>"📢",
+        "mega"=>"📢",
+        "speech_bubble"=>"💬",
+        "speech_balloon"=>"💬",
+        "email"=>"📧",
+        "inbox"=>"📥",
+        "inbox_tray"=>"📥",
+        "outbox"=>"📤",
+        "outbox_tray"=>"📤",
+        "package"=>"📦",
+        "folder"=>"📁",
+        "file_folder"=>"📁",
+        "file"=>"📄",
+        "page_facing_up"=>"📄",
+        "chart_up"=>"📈",
+        "chart_with_upwards_trend"=>"📈",
+        "chart_down"=>"📉",
+        "chart_with_downwards_trend"=>"📉",
+        "coffee"=>"☕",
+        "pizza"=>"🍕",
+        "beer"=>"🍺",
+        "arrow_up"=>"⬆️",
+        "arrow_down"=>"⬇️",
+        "arrow_left"=>"⬅️",
+        "arrow_right"=>"➡️",
+        "refresh"=>"🔄",
+        "arrows_counterclockwise"=>"🔄",
+        "sun"=>"☀️",
+        "sunny"=>"☀️",
+        "cloud"=>"☁️",
+        "rain"=>"🌧️",
+        "rain_cloud"=>"🌧️",
+        "snow"=>"❄️",
+        "snowflake"=>"❄️",
+        "rainbow"=>"🌈",
+        "rotating_light"=>"🚨",
+        "ship"=>"🚢",
+        _=>":${name}:",
+    }
+}
+
 priv fn bfmt_emoji_shown(name: str)->str {
-    // Alias canonicalization shares the repository's native table
-    // (src/interactions/emoji.blood). There is no repo-wide display-character
-    // table; the character map below mirrors the pinned emoji-table.ts.
-    let n=match (try plasma.interactions.normalize_emoji(name.clone())) {
+    let canonical=match (try plasma.interactions.normalize_emoji(name.clone())) {
         .Ok(v)=>v,
         .Err(_)=>name.clone(),
     }
-    if n=="100" { return "💯" }
-    if n=="thumbs_up" { return "👍" }
-    if n=="thumbs_down" { return "👎" }
-    if n=="clap" { return "👏" }
-    if n=="wave" { return "👋" }
-    if n=="pray" { return "🙏" }
-    if n=="muscle" { return "💪" }
-    if n=="ok_hand" { return "👌" }
-    if n=="point_up" { return "👆" }
-    if n=="point_down" { return "👇" }
-    if n=="point_left" { return "👈" }
-    if n=="point_right" { return "👉" }
-    if n=="raised_hands" { return "🙌" }
-    if n=="shrug" { return "🤷" }
-    if n=="facepalm" { return "🤦" }
-    if n=="heart" { return "❤️" }
-    if n=="smile" { return "😊" }
-    if n=="laugh" { return "😂" }
-    if n=="thinking" { return "🤔" }
-    if n=="sad" { return "😢" }
-    if n=="cry" { return "😭" }
-    if n=="angry" { return "😠" }
-    if n=="love_eyes" { return "😍" }
-    if n=="cool" { return "😎" }
-    if n=="wink" { return "😉" }
-    if n=="surprised" { return "😮" }
-    if n=="worried" { return "😟" }
-    if n=="confused" { return "😕" }
-    if n=="neutral" { return "😐" }
-    if n=="sleeping" { return "😴" }
-    if n=="sick" { return "🤢" }
-    if n=="mind_blown" { return "🤯" }
-    if n=="relieved" { return "😌" }
-    if n=="grimace" { return "😬" }
-    if n=="rolling_eyes" { return "🙄" }
-    if n=="hug" { return "🤗" }
-    if n=="zany" { return "🤪" }
-    if n=="check" { return "✅" }
-    if n=="x" { return "❌" }
-    if n=="question" { return "❓" }
-    if n=="exclamation" { return "❗" }
-    if n=="warning" { return "⚠️" }
-    if n=="stop" { return "🛑" }
-    if n=="info" { return "ℹ️" }
-    if n=="fire" { return "🔥" }
-    if n=="star" { return "⭐" }
-    if n=="sparkles" { return "✨" }
-    if n=="lightning" { return "⚡" }
-    if n=="boom" { return "💥" }
-    if n=="eyes" { return "👀" }
-    if n=="green_circle" { return "🟢" }
-    if n=="yellow_circle" { return "🟡" }
-    if n=="red_circle" { return "🔴" }
-    if n=="blue_circle" { return "🔵" }
-    if n=="white_circle" { return "⚪" }
-    if n=="black_circle" { return "⚫" }
-    if n=="rocket" { return "🚀" }
-    if n=="party" { return "🎉" }
-    if n=="confetti" { return "🎊" }
-    if n=="balloon" { return "🎈" }
-    if n=="gift" { return "🎁" }
-    if n=="trophy" { return "🏆" }
-    if n=="medal" { return "🥇" }
-    if n=="lightbulb" { return "💡" }
-    if n=="gear" { return "⚙️" }
-    if n=="wrench" { return "🔧" }
-    if n=="hammer" { return "🔨" }
-    if n=="bug" { return "🐛" }
-    if n=="link" { return "🔗" }
-    if n=="lock" { return "🔒" }
-    if n=="unlock" { return "🔓" }
-    if n=="key" { return "🔑" }
-    if n=="pin" { return "📌" }
-    if n=="memo" { return "📝" }
-    if n=="clipboard" { return "📋" }
-    if n=="calendar" { return "📅" }
-    if n=="clock" { return "🕐" }
-    if n=="hourglass" { return "⏳" }
-    if n=="bell" { return "🔔" }
-    if n=="megaphone" { return "📢" }
-    if n=="speech_bubble" { return "💬" }
-    if n=="email" { return "📧" }
-    if n=="inbox" { return "📥" }
-    if n=="outbox" { return "📤" }
-    if n=="package" { return "📦" }
-    if n=="folder" { return "📁" }
-    if n=="file" { return "📄" }
-    if n=="chart_up" { return "📈" }
-    if n=="chart_down" { return "📉" }
-    if n=="coffee" { return "☕" }
-    if n=="pizza" { return "🍕" }
-    if n=="beer" { return "🍺" }
-    if n=="arrow_up" { return "⬆️" }
-    if n=="arrow_down" { return "⬇️" }
-    if n=="arrow_left" { return "⬅️" }
-    if n=="arrow_right" { return "➡️" }
-    if n=="refresh" { return "🔄" }
-    if n=="sun" { return "☀️" }
-    if n=="cloud" { return "☁️" }
-    if n=="rain" { return "🌧️" }
-    if n=="snow" { return "❄️" }
-    if n=="rainbow" { return "🌈" }
-    if n=="rotating_light" { return "🚨" }
-    if n=="ship" { return "🚢" }
-    ":${name.clone()}:"
+    bfmt_display_emoji(canonical)
 }
 
 // ---------- actors and profiles ----------
@@ -443,29 +591,8 @@ priv fn bfmt_name_of(actor: std.json.Value, id: str)->str {
     }
 }
 
-priv fn bfmt_via_text(via: std.json.Value)->str {
-    let name=bjson_str(via,"name","")
-    let env=bjson_str(via,"environment","")
-    let suffix=if env!="" && env!="production" {" (${env})"} else {""}
-    "via ${name}${suffix}"
-}
-
-priv fn bfmt_via(v: std.json.Value)->Option<str> {
-    match (try v.get("via")).ok() {
-        .Some(x)=>{
-            if x.is_null() || !x.is_object() { return .None }
-            .Some(bfmt_via_text(x))
-        },
-        .None=>.None,
-    }
-}
-
 priv fn bfmt_shown_actor(actor: std.json.Value, id: str)->str {
-    let name=bfmt_name_of(actor,id)
-    match bfmt_via(actor) {
-        .Some(v)=>"${name} ${v}",
-        .None=>name,
-    }
+    bfmt_actor_shown(actor,id)
 }
 
 priv fn bfmt_actor_name(actor: std.json.Value)->str {
@@ -531,8 +658,9 @@ priv fn bfmt_prose_mask(s: str)->Vec<u8> {
     while i<b.len {
         if mask[i]==0u8 && b[i]==96u8 {
             let j=i+1u64
-            while j<b.len && b[j]!=10u8 {
-                if mask[j]==0u8 && b[j]==96u8 { break }
+            while j<b.len {
+                if mask[j]==1u8 { j+=1u64; continue }
+                if b[j]==10u8 || b[j]==96u8 { break }
                 j+=1u64
             }
             if j<b.len && mask[j]==0u8 && b[j]==96u8 {
@@ -637,16 +765,22 @@ priv fn bfmt_remove_tags(cell: str)->str {
     let b:[u8]=cell
     let out=""
     let i=0u64
+    let start=0u64
     while i<b.len {
         if b[i]==60u8 {
             match bfmt_find(cell.clone(),">",i+1u64) {
-                .Some(end)=>{ i=end+1u64; continue },
+                .Some(end)=>{
+                    if start<i { out.push(bfmt_str_slice(cell,start,i)) }
+                    i=end+1u64
+                    start=i
+                    continue
+                },
                 .None=>{},
             }
         }
-        out.push(bfmt_str_slice(cell,i,i+1u64))
         i+=1u64
     }
+    if start<b.len { out.push(bfmt_str_slice(cell,start,b.len)) }
     std.text.trim(out)
 }
 
@@ -894,7 +1028,7 @@ priv fn bfmt_shown_text(message: std.json.Value, handles: Map<str,str>)->str {
         match data {
             .Some(d)=>{
                 out.push(bfmt_str_slice(text,at,f.start))
-                out.push("data ${f.id} · ${std.json.encode(d)}")
+                out.push("data ${f.id} · ${bfmt_json_stringify(d)}")
                 at=f.end
             },
             .None=>{},
@@ -918,10 +1052,10 @@ priv fn bfmt_labels(message: std.json.Value)->str {
     let labels=get(message,"labels")
     if !labels.is_object() { return "" }
     let parts: Vec<str>=Vec.new()
-    if labels is .Object{keys, values} {
-        for i in 0u64..keys.len() {
-            let v=values.get(i).as_str()??""
-            parts.push("${keys.get(i)}=${bfmt_line_text(v)}")
+    if labels.is_object() {
+        for k in bfmt_js_keys(labels.clone()) {
+            let v=bfmt_obj_value_last(labels.clone(),k.clone()).as_str()??""
+            parts.push("${k}=${bfmt_line_text(v)}")
         }
     }
     if parts.len()==0u64 { return "" }
@@ -946,11 +1080,8 @@ priv fn bfmt_reaction_names(messages: Vec<std.json.Value>, names: Map<str,str>)-
     let m=Map.new<str,str>()
     for (k,v) in names.entries() { m.insert(k.clone(),v.clone()) }
     for message in messages {
-        let author=get(message,"author")
-        if author.is_object() {
-            let actor=bjson_str(get(message,"by"),"actor","")
-            if actor!="" { m.insert(actor,bfmt_author_name(message)) }
-        }
+        let actor=bjson_str(get(message,"by"),"actor","")
+        if actor!="" { m.insert(actor,bfmt_author_name(message)) }
     }
     m
 }
@@ -963,10 +1094,9 @@ priv fn bfmt_reactions(message: std.json.Value, names: Map<str,str>)->str {
     let reactions=get(message,"reactions")
     if !reactions.is_object() { return "" }
     let groups: Vec<str>=Vec.new()
-    if reactions is .Object{keys, values} {
-        for i in 0u64..keys.len() {
-            let emoji=keys.get(i).clone()
-            let actors=values.get(i)
+    if reactions.is_object() {
+        for emoji in bfmt_js_keys(reactions.clone()) {
+            let actors=bfmt_obj_value_last(reactions.clone(),emoji.clone())
             if !actors.is_array() { continue }
             let shown_parts: Vec<str>=Vec.new()
             let take=if actors.len()>3u64 { 3u64 } else { actors.len() }
@@ -1162,10 +1292,9 @@ priv fn bfmt_message(message: std.json.Value, reply: bool, names: Map<str,str>, 
     if reacted!="" { lines.push("${pad}${reacted}") }
     let undelivered=get(message,"undelivered")
     if undelivered.is_object() {
-        if undelivered is .Object{keys, values} {
-            for i in 0u64..keys.len() {
-                lines.push("${pad}✗ didn't reach ${keys.get(i)}: ${values.get(i).as_str()??""}")
-            }
+        for k in bfmt_js_keys(undelivered.clone()) {
+            let err=bfmt_obj_value_last(undelivered.clone(),k.clone()).as_str()??""
+            lines.push("${pad}✗ didn't reach ${k}: ${err}")
         }
     }
     std.text.join(lines,"\n")
@@ -1319,11 +1448,10 @@ priv fn bfmt_task_note(message: std.json.Value, task: std.json.Value, room: u64)
     }
     let own: Vec<str>=Vec.new()
     let labels=get(message,"labels")
-    if labels is .Object{keys, values} {
-        for i in 0u64..keys.len() {
-            let k=keys.get(i).clone()
+    if labels.is_object() {
+        for k in bfmt_js_keys(labels.clone()) {
             if k!="board.task" {
-                let v=values.get(i).as_str()??""
+                let v=bfmt_obj_value_last(labels.clone(),k.clone()).as_str()??""
                 own.push("${k}=${bfmt_line_text(v)}")
             }
         }
@@ -1500,10 +1628,9 @@ priv fn bfmt_principal_flags(principal: std.json.Value)->str {
             out.push(" --audience ${bjson_str(principal,"audience","")}")
         }
         let claims=get(principal,"claims")
-        if claims is .Object{keys, values} {
-            for i in 0u64..keys.len() {
-                let name=keys.get(i).clone()
-                let value=values.get(i)
+        if claims.is_object() {
+            for name in bfmt_js_keys(claims.clone()) {
+                let value=bfmt_obj_value_last(claims.clone(),name.clone())
                 if value.is_array() {
                     for j in 0u64..value.len() {
                         out.push(" --claim ${name}=${at(value,j).as_str()??""}")
@@ -1556,10 +1683,9 @@ priv fn bfmt_can_has_manage(value: std.json.Value)->bool {
 
 priv fn bfmt_grant_can(can: std.json.Value, capped: bool)->str {
     if !can.is_object() { return "" }
-    let patterns: Vec<str>=Vec.new()
-    if can is .Object{keys, values:_} { for i in 0u64..keys.len() { patterns.push(keys.get(i).clone()) } }
+    let patterns=bfmt_js_keys(can.clone())
     if patterns.len()==1u64 && patterns[0]=="*" {
-        let all=get(can,"*")
+        let all=bfmt_obj_value_last(can.clone(),"*".clone())
         if (all.is_str() && all.as_str()==.Some("all")) || bfmt_can_has_manage(all.clone()) {
             return if capped {"everything your role allows"} else {"everything"}
         }
@@ -1574,7 +1700,7 @@ priv fn bfmt_grant_can(can: std.json.Value, capped: bool)->str {
     }
     let parts: Vec<str>=Vec.new()
     for p in patterns {
-        parts.push("${p}=${bfmt_perms_word(get(can,p.clone()),capped)}")
+        parts.push("${p}=${bfmt_perms_word(bfmt_obj_value_last(can.clone(),p.clone()),capped)}")
     }
     std.text.join(parts," ")
 }
@@ -1708,10 +1834,9 @@ priv fn bfmt_schema(schema: std.json.Value)->str {
 priv fn bfmt_access(access: std.json.Value)->Vec<str> {
     let out: Vec<str>=Vec.new()
     if !access.is_object() { return out }
-    let patterns: Vec<str>=Vec.new()
-    if access is .Object{keys, values:_} { for i in 0u64..keys.len() { patterns.push(keys.get(i).clone()) } }
+    let patterns=bfmt_js_keys(access.clone())
     if patterns.len()==1u64 && patterns[0]=="*" {
-        let arr=get(access,"*")
+        let arr=bfmt_obj_value_last(access.clone(),"*".clone())
         if bfmt_can_has_manage(arr) { return out }
     }
     if patterns.len()==0u64 {
@@ -1721,7 +1846,7 @@ priv fn bfmt_access(access: std.json.Value)->Vec<str> {
     let width=0u64
     for p in patterns.clone() { let pl=bfmt_clen(p); if pl>width { width=pl } }
     for p in patterns {
-        let perms=get(access,p.clone())
+        let perms=bfmt_obj_value_last(access.clone(),p.clone())
         let word=if bfmt_can_has_manage(perms.clone()) {"all"}
             else if !perms.is_array() || perms.len()==0u64 {"nothing"}
             else {
