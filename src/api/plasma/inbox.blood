@@ -164,7 +164,10 @@ priv fn handle_inbox(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,
             let v=body(req,["channel","thread"],[],8192u64)?
             let what=named_follow(optional(v,"channel")?,optional(v,"thread")?)?
             let on=req.route_id==FOLLOW
-            let changed=plasma.messages.set_following(who,rid,ws,what,on)?
+            let changed=try {plasma.messages.set_following(who,rid,ws,what,on)?} catch {
+                plasma.auth.policy.AuthError.NotFound=>fail plasma.messages.Error.MessageNotFound,
+                _=>?,
+            }
             w.begin_object()
             if on {
                 w.key("follow");w.begin_object()

@@ -38,6 +38,10 @@ Commit `c2f80da6c27ad7750c4a06dc782f2d47955e2c76` on
   page only, sorted by followed name; thread follows are last-followed first, paginated by the
   sealed cursor, and the page limit applies to threads (channels do not consume it). Follows
   limit aligned to upstream 500 while MCP retains its request cap.
+- Narrowed inbox access: a caller narrowed with `x-board-can` to another channel sees an
+  inaccessible thread's add/follow as `404 message_not_found` and channel follow denial as
+  `403 forbidden`, matching Board's readable/authorize distinction; normal inbox scope checks
+  stay unchanged.
 - Profile mentions: exact `@[<root>+<path>]` mentions resolve existing profile actors and meet
   not-yet-seen valid profiles (plus ancestor profiles) under a root actor that can read the
   channel, inside the mention write transaction. Mention writes with tokens take the global

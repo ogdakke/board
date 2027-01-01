@@ -61,12 +61,35 @@ priv fn visible_message(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.s
     let _=plasma.workspaces.consume(r.ctx,"message.read",own_target(s,r,m)?)?
     m
 }
+priv fn has_scope(xs:Vec<str>,want:str)->bool {
+    for x in xs {if x==want {return true}}
+    false
+}
+priv fn inbox_scope_present(r:Reader)->bool {
+    let .Some(p)=r.ctx.principal else {return false}
+    if !has_scope(p.scopes,"inbox:read") {return false}
+    let .Some(c)=r.ctx.credential else {return false}
+    if !has_scope(c.scopes,"inbox:read") {return false}
+    if r.ctx.grant is .Some(g) {if !has_scope(g.scopes,"inbox:read") {return false}}
+    true
+}
 // Inbox tools expose notification metadata, not message content. Require the
 // inbox read scope on the actual channel/message and retain the independent
 // recipient check in notification. Other message consumers still use message.read.
+// A narrowed caller (x-board-can) that may not read there sees the same 404 as
+// a missing message, as Board's readable() hides inaccessible channels.
+priv fn follow_read(s:plasma.db.sqlite.Scope,r:Reader,t:plasma.auth.policy.Target) needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
+    try {let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",t)?; ()} catch {
+        plasma.auth.policy.AuthError.Forbidden=>{
+            if r.ctx.can is .Some(_) && inbox_scope_present(r) {fail plasma.auth.policy.AuthError.NotFound}
+            fail plasma.auth.policy.AuthError.Forbidden
+        },
+        _=>?,
+    }
+}
 priv fn inbox_message(s:plasma.db.sqlite.Scope,r:Reader,id:str) -> plasma.db.sqlite.Message needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
     let m=find_message(s,id)?
-    let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
+    follow_read(s,r,own_target(s,r,m)?)?
     m
 }
 priv fn notification(s:plasma.db.sqlite.Scope,r:Reader,row:plasma.db.sqlite.InboxItem,op:str)->Notification needs {sql.Db} fails {Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,sql.Error} {
@@ -321,7 +344,7 @@ priv fn follow_key(s:plasma.db.sqlite.Scope,r:Reader,what:FollowTarget) -> Follo
     match what {
         .Thread(id)=>{
             let m=find_message(s,id)?
-            let _=plasma.workspaces.consume(r.ctx,"inbox.follow_read",own_target(s,r,m)?)?
+            follow_read(s,r,own_target(s,r,m)?)?
             let root=root_of(s,m)?
             if root.deleted {fail Error.MessageDeleted}
             Followed{kind:"thread",key:m.thread_id.clone(),channel:"",thread:.Some(root.message_id.clone())}
