@@ -154,7 +154,7 @@ class Intake(unittest.TestCase):
         self.assertEqual(self.sql("SELECT kind,handle,display_name,active FROM actors WHERE actor_id=?",(nested,)),
                          [("agent","owner/conformance/run","conformance",1)])
         self.assertEqual(sorted(r[0] for r in self.sql("SELECT actor_id FROM workspace_profiles WHERE workspace_id=?",(self.ws,))),
-                         sorted([owner_actor,ancestor,nested]))
+                         sorted([ancestor,nested]))
         # The ancestor was never written as, but its handle and exact ID settle now.
         both=self.req(posts,{"channel":"general",
             "text":f"hello @owner; ping @owner/conformance, @owner/conformance/run, @[{ancestor}] and @[{nested}]"})
