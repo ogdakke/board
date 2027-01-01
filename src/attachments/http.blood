@@ -46,6 +46,13 @@ priv fn decode(raw:str,max:u64)->str fails {plasma.attachments.Error} {
     let b:[u8]=out;for c in b {if c==0u8 {fail plasma.attachments.Error.InvalidRequest}}
     out
 }
+// Board decodes the filename and normalizes it; empty/missing becomes 'file'.
+priv fn decode_filename(raw:str,max:u64)->str fails {plasma.attachments.Error} {
+    let out=""
+    try {std.url.decode_segment(raw,mut out)?} catch {_=>fail plasma.attachments.Error.InvalidRequest}
+    if out.len>max {fail plasma.attachments.Error.InvalidRequest}
+    out
+}
 priv fn param(req:http.Request,index:u64)->str fails {plasma.attachments.Error} {decode(req.param(index) ?? fail plasma.attachments.Error.InvalidRequest,128u64)?}
 priv fn origin(c:plasma.api.admin.Config,req:http.Request) fails {plasma.attachments.Error} {
     match header(req,"origin") {.Value{value}=>{if value!=c.google.public_origin {fail plasma.attachments.Error.Forbidden}},.Invalid=>fail plasma.attachments.Error.Forbidden,_=>()}
@@ -62,26 +69,60 @@ priv fn number(s:str)->u64 fails {plasma.attachments.Error} {
     for c in bytes {if c<48u8 || c>57u8 {fail plasma.attachments.Error.InvalidRequest}}
     std.num.parse_u64(s) ?? fail plasma.attachments.Error.InvalidRequest
 }
-priv fn parse_range(raw:Option<str>)->plasma.attachments.RangeRequest fails {plasma.attachments.Error} {
+// Pinned Board byteRange: any header this parser doesn't read is the whole file (200).
+priv fn range_digit(c:u8)->bool {c>=48u8 && c<=57u8}
+priv fn range_number(data:[u8],start:u64,end:u64)->u64 {
+    let n=0u64
+    for i in start..end {
+        let d=(data[i]-48u8).to_u64()
+        if n>(18446744073709551615u64-d)/10u64 {return 18446744073709551615u64}
+        n=n*10u64+d
+    }
+    n
+}
+priv fn parse_range(raw:Option<str>)->plasma.attachments.RangeRequest {
     let .Some(s)=raw else {return .Full}
-    if !s.starts_with("bytes=") || s.len>48u64 {fail plasma.attachments.Error.InvalidRequest}
-    let data:[u8]=s;let dash=6u64
-    while dash<data.len && data[dash]!=45u8 {dash+=1u64}
-    if dash==data.len {fail plasma.attachments.Error.InvalidRequest}
-    let left=std.text.from_utf8_slice(data[6u64..dash]) ?? fail plasma.attachments.Error.InvalidRequest
-    let right=std.text.from_utf8_slice(data[dash+1u64..]) ?? fail plasma.attachments.Error.InvalidRequest
-    if left=="" {return .Suffix(number(right)?)}
-    .From{start:number(left)?,end:if right=="" {.None} else {.Some(number(right)?)}}
+    let data:[u8]=s
+    if data.len<6u64 {return .Full}
+    let want:[u8]="bytes="
+    let i=0u64
+    while i<6u64 {
+        let c=data[i]
+        if c>=65u8&&c<=90u8 {if c+32u8!=want[i] {return .Full}}
+        else if c!=want[i] {return .Full}
+        i+=1u64
+    }
+    let dash=6u64
+    while dash<data.len && data[dash]!=45u8 {
+        if !range_digit(data[dash]) {return .Full}
+        dash+=1u64
+    }
+    if dash==data.len {return .Full}
+    let end=dash+1u64
+    let scan=end
+    while scan<data.len {
+        if !range_digit(data[scan]) {return .Full}
+        scan+=1u64
+    }
+    if dash==6u64 && end==data.len {return .Full}
+    if dash==6u64 {return .Suffix(range_number(data,end,data.len))}
+    let start=range_number(data,6u64,dash)
+    if end==data.len {return .From{start,end:.None}}
+    let last=range_number(data,end,data.len)
+    if last<start {return .Full}
+    .From{start,end:.Some(last)}
 }
 priv fn filename(s:str)->str {
-    if std.text.trim(s).starts_with(".") {return "download"}
     let bytes:[u8]=s;let hex:[u8]="0123456789ABCDEF"
     let out=std.bytes.Bytes.with_capacity(bytes.len*3u64)
     for b in bytes {
-        if (b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)||b==45u8||b==46u8||b==95u8||b==126u8 {out.push_bytes([b])}
+        if (b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||(b>=48u8 && b<=57u8)||b==45u8||b==46u8||b==95u8||b==126u8||b==33u8||b==39u8||b==40u8||b==41u8||b==42u8 {out.push_bytes([b])}
         else {out.push_bytes([37u8,hex[(b/16u8).to_u64()],hex[(b%16u8).to_u64()]])}
     }
     (try out.into_str()).ok() ?? "download"
+}
+priv fn inline_type(media:str)->bool {
+    media=="image/png"||media=="image/jpeg"||media=="image/gif"||media=="image/webp"||media=="image/avif"||media=="video/mp4"||media=="video/webm"||media=="text/plain"
 }
 priv fn inner(c:plasma.api.admin.Config,access:plasma.attachments.BlobAccess,req:http.Request,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     origin(c,req)?
@@ -94,7 +135,7 @@ priv fn inner(c:plasma.api.admin.Config,access:plasma.attachments.BlobAccess,req
         if !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
         let raw=optional(req,"x-board-channel")? ?? fail plasma.attachments.Error.InvalidRequest
         let path=decode(raw,512u64)?
-        let name=if optional(req,"x-board-filename")? is .Some(s) {decode(s,255u64)?} else {"download"}
+        let name=if optional(req,"x-board-filename")? is .Some(s) {decode_filename(s,4096u64)?} else {"file"}
         let media=optional(req,"content-type")? ?? "application/octet-stream"
         if req.body_bytes().len>limit {fail plasma.attachments.Error.TooLarge}
         let a=plasma.attachments.upload(.Human(p),rid,ws,path,name,media,req.body_bytes(),access,limit,deadline,cancelled)?
@@ -104,21 +145,22 @@ priv fn inner(c:plasma.api.admin.Config,access:plasma.attachments.BlobAccess,req
     send(.Human(p),rid,ws,param(req,1u64)?,access,req,deadline,cancelled)?
 }
 priv fn send(who:plasma.attachments.Caller,rid:str,ws:str,id:str,access:plasma.attachments.BlobAccess,req:http.Request,deadline:u64,cancelled:()->bool from{cancelled})->http.Response needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {plasma.attachments.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
-    let range=parse_range(optional(req,"range")?)?
+    let range=parse_range(optional(req,"range")?)
     let result=try {plasma.attachments.download(who,rid,ws,id,range,access,deadline,cancelled)?} catch {
         plasma.attachments.Error.InvalidRange=>{
             let meta=plasma.attachments.metadata(who,rid,ws,id)?
-            let r=error(416u16,"range_not_satisfiable");r.headers.push("Content-Range: bytes */${meta.size}\r\n");return r
+            let r=error(416u16,"range_not_satisfiable");r.headers.push("Content-Range: bytes */${meta.size}\r\nAccept-Ranges: bytes\r\n");return r
         },
         _=>?,
     }
     let name=filename(result.attachment.name)
+    let disposition=if inline_type(result.attachment.media_type) {"inline"} else {"attachment"}
     let headers=PRIVATE.clone()
-    headers.push("Accept-Ranges: bytes\r\nContent-Disposition: attachment; filename=download; filename*=UTF-8''${name}\r\n")
+    headers.push("Accept-Ranges: bytes\r\nContent-Disposition: ${disposition}; filename*=UTF-8''${name}\r\n")
     let status=if result.range is .Some(r) {
         headers.push("Content-Range: bytes ${r.offset}-${r.offset+r.length-1u64}/${result.attachment.size}\r\n");206u16
     } else {200u16}
-    http.Response{status,content_type:"application/octet-stream",headers,body:http.Body.Bytes(std.bytes.Bytes.into_vec(move result.data))}
+    http.Response{status,content_type:result.attachment.media_type.clone(),headers,body:http.Body.Bytes(std.bytes.Bytes.into_vec(move result.data))}
 }
 // Runs before the body is read, so an unsigned request never buffers a file.
 pub fn head(master:Option<str>,req:http.Request)->Option<http.Response> needs {plasma.auth.trust.Native} {

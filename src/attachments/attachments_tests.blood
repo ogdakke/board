@@ -1,0 +1,37 @@
+namespace plasma.attachments
+
+priv fn accepted_name(s:str)->str {try {upload_name(s)?} catch {_=>""}}
+priv fn rejected_name(s:str)->bool {try {let _=upload_name(s)?;false} catch {_=>true}}
+
+// Pinned Board contract/files.ts behavior for names and media types.
+test "attachment names take basename, strip controls, trim, bound UTF-16 and default file" {
+    assert normalize_name("screens/after fix.png")=="after fix.png"
+    assert normalize_name("config\\nested\\shot.png")=="shot.png"
+    assert normalize_name("  a\tb  ")=="ab"
+    assert normalize_name("")=="file"
+    assert normalize_name("   ")=="file"
+    assert normalize_name("a/b/")=="file"
+    let long=std.text.repeat("😀",130u64)
+    let cut=normalize_name(long)
+    let units=0u64
+    let bytes:[u8]=cut
+    for c in bytes {if c<128u8||c>=192u8 {units+=if c>=240u8 {2u64} else {1u64}}}
+    assert units==254u64
+}
+test "attachment upload names reject dotfiles and invisible formatting" {
+    assert accepted_name("after fix.png")=="after fix.png"
+    assert rejected_name(".npmrc")
+    assert rejected_name("config/.envrc")
+    assert rejected_name("invoice\u{202e}fdp.exe")
+    assert rejected_name("shot\u{200b}.png")
+    assert rejected_name("two\u{2028}lines.png")
+}
+test "attachment media types strip parameters, lowercase, and fall back to octet-stream" {
+    assert normalize_media("Video/MP4; codecs=avc1")=="video/mp4"
+    assert normalize_media(" IMAGE/PNG ")=="image/png"
+    assert normalize_media("application/x-custom.v1+json")=="application/x-custom.v1+json"
+    assert normalize_media("")=="application/octet-stream"
+    assert normalize_media("not a type")=="application/octet-stream"
+    assert normalize_media("text/plain/extra")=="application/octet-stream"
+    assert normalize_media("text/plain;charset=utf-8")=="text/plain"
+}

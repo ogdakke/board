@@ -21,18 +21,61 @@ priv fn checked_search(value:str,max:u64)->str fails {Error} {
 priv fn folded_query(value:str)->str fails {Error} {
     try {plasma.db.searchnorm.folded(value)?} catch {_=>fail Error.InvalidRequest}
 }
-priv fn search_identity(value:str,actor:plasma.db.sqlite.Actor,mention:bool)->plasma.db.sqlite.SearchIdentity fails {Error} {
-    let raw=checked_search(value,257u64)?
+priv fn has_text(values:Vec<str>,text:str)->bool {for v in values.view_of() {if v==text {return true}};false}
+priv fn add_text(mut values:Vec<str>,text:str) {if text!="" && !has_text(values,text) {values.push(text.clone())}}
+// Pinned Board mentionFilter/underPrefix: profiles under a principal use ID
+// root+, profiles under a profile use path /, handles use /. Local IDs also
+// retain the historical slash form used by existing B5 fixtures.
+priv fn add_mention_prefix(mut prefixes:Vec<str>,term:str,below:bool) {
+    if !below || term=="" {return}
+    let bs:[u8]=term
+    let at=(try std.text.find(term,"+")).ok()
+    if at is .Some(p) {
+        let suffix=std.text.from_utf8_slice(bs[p+1u64..]) ?? ""
+        if !std.text.contains(suffix,":") {add_text(mut prefixes,"${term}/")}
+        return
+    }
+    add_text(mut prefixes,"${term}/")
+    if std.text.contains(term,":") {add_text(mut prefixes,"${term}+")}
+}
+priv fn add_mention_term(mut terms:Vec<str>,mut prefixes:Vec<str>,term:str,below:bool) {
+    add_text(mut terms,term)
+    add_mention_prefix(mut prefixes,term,below)
+}
+priv fn mention_identity(scope:plasma.db.sqlite.Scope,actor:plasma.db.sqlite.Actor,raw_value:str,below:bool)->plasma.db.sqlite.SearchIdentity needs {sql.Db} fails {Error,sql.Error} {
+    let raw=checked_search(raw_value,257u64)?
     let stem=std.text.strip_suffix(raw,"/") ?? raw.clone()
-    let under=stem!=raw
+    let below=below || stem!=raw
     if stem=="" {fail Error.InvalidRequest}
-    let by_me=stem=="me"
-    let actual=if by_me {actor.actor_id.clone()} else {stem.clone()}
-    let lower=folded_query(actual)?
-    // The local caller's aliases are known even if a typed mention was
-    // never rewritten. No global user-directory lookup is required.
-    let own=mention && (by_me || actual==actor.actor_id || lower==folded_query(actor.handle)?)
-    plasma.db.sqlite.SearchIdentity{value:actual.clone(),lower,under,exact_only:by_me,alias_id:if own {actor.actor_id.clone()} else {""},alias_handle:if own {folded_query(actor.handle)?} else {""}}
+    let lower=folded_query(stem)?
+    let by_me=raw=="me"
+    let terms:Vec<str>=[]
+    let prefixes:Vec<str>=[]
+    if by_me {
+        let id=actor.actor_id.clone()
+        let id_term=if std.text.contains(id,":") {id.clone()} else {folded_query(id)?}
+        add_mention_term(mut terms,mut prefixes,id_term,false)
+        add_mention_term(mut terms,mut prefixes,folded_query(actor.handle)?,false)
+    } else {
+        // New folded terms plus raw variants keep existing exact-atom rows searchable.
+        if std.text.contains(stem,":") {
+            add_mention_term(mut terms,mut prefixes,stem.clone(),below)
+        } else {
+            add_mention_term(mut terms,mut prefixes,lower.clone(),below)
+            if stem!=lower {add_mention_term(mut terms,mut prefixes,stem.clone(),below)}
+        }
+        let by_id=plasma.db.sqlite.visible_actor(scope,true,stem)?
+        let found:Option<plasma.db.sqlite.Actor>=if by_id is .Some(a) {.Some(a.clone())} else {plasma.db.sqlite.visible_actor(scope,false,lower)?}
+        if found is .Some(a) {
+            let id=a.actor_id.clone()
+            let id_folded=folded_query(id)?
+            let id_term=if std.text.contains(id,":") {id.clone()} else {id_folded.clone()}
+            add_mention_term(mut terms,mut prefixes,id_term,below)
+            if below && !std.text.contains(id,"+") {add_text(mut prefixes,"${id_folded}+")}
+            add_mention_term(mut terms,mut prefixes,folded_query(a.handle)?,below)
+        }
+    }
+    plasma.db.sqlite.SearchIdentity{value:stem.clone(),lower,under:below,exact_only:by_me,alias_id:"",alias_handle:"",terms,prefixes}
 }
 priv fn search_criteria(s:plasma.db.sqlite.Scope,actor_id:str,f:SearchFilter)->plasma.db.sqlite.SearchCriteria needs {sql.Db} fails {Error,sql.Error} {
     let actor=plasma.db.sqlite.auth_actor(s,actor_id)? ?? fail Error.Corrupt
@@ -45,8 +88,17 @@ priv fn search_criteria(s:plasma.db.sqlite.Scope,actor_id:str,f:SearchFilter)->p
         subtree=parsed!=raw
     }
     let text_lower:Option<str>=if f.text is .Some(text) {.Some(folded_query(checked_search(text,4096u64)?)?)} else {.None}
-    let by:Option<plasma.db.sqlite.SearchIdentity>=if f.by is .Some(value) {.Some(search_identity(value,actor,false)?)} else {.None}
-    let mentions:Option<plasma.db.sqlite.SearchIdentity>=if f.mentions is .Some(value) {.Some(search_identity(value,actor,true)?)} else {.None}
+    let by:Option<plasma.db.sqlite.SearchIdentity>=if f.by is .Some(value) {
+        let raw=checked_search(value,257u64)?
+        let stem=std.text.strip_suffix(raw,"/") ?? raw.clone()
+        if stem=="" {fail Error.InvalidRequest}
+        let below=stem!=raw
+        let me=raw=="me"
+        let actual=if me {actor.actor_id.clone()} else {stem.clone()}
+        let lower=folded_query(actual)?
+        .Some(plasma.db.sqlite.SearchIdentity{value:actual.clone(),lower,under:below,exact_only:me,alias_id:"",alias_handle:"",terms:[],prefixes:[]})
+    } else {.None}
+    let mentions:Option<plasma.db.sqlite.SearchIdentity>=if f.mentions is .Some(value) {.Some(mention_identity(s,actor.clone(),value,false)?)} else {.None}
     let origin:Option<str>=if f.origin is .Some(value) {.Some(checked_search(value,256u64)?)} else {.None}
     if f.re is .Some(id) {if !valid_id(id) {fail Error.InvalidRequest}}
     if f.labels.len()>16u64 {fail Error.InvalidRequest}

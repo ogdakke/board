@@ -37,7 +37,8 @@ pub fn replace_mentions(id:u64,ws:str,message_id:str,text:str) needs {sql.Db} fa
     let tokens=try {mention_tokens(text)?} catch {_=>fail sql.Error.Decode}
     let _=execute(id,sql"DELETE FROM search_mentions WHERE workspace_id=$ws AND message_id=$message_id")?
     for token in tokens {
-        let term=if token.exact {token.value.clone()} else {try {folded(token.value)?} catch {_=>fail sql.Error.Decode}}
+        // mentionTerm: actor IDs with a colon keep case; handles and local IDs fold.
+        let term=if std.text.contains(token.value,":") {token.value.clone()} else {try {folded(token.value)?} catch {_=>fail sql.Error.Decode}}
         let exact=token.exact
         let changed=if sql.Db.dialect()==.Postgres {
             execute(id,sql"INSERT INTO search_mentions(workspace_id,message_id,term,exact) VALUES($ws,$message_id,$term,$exact) ON CONFLICT DO NOTHING")?

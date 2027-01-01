@@ -47,8 +47,10 @@ class Lifecycle(h1.H1):
     def download(self,id,range_=None):
         r=self.raw(self.endpoint(id),extra=f'Range: {range_}\r\n' if range_ else '')
         self.assertEqual(r['status'],206 if range_ else 200,r['body'][:250])
-        self.assertTrue(self.wire_header(r['headers'],'Content-Disposition').startswith('attachment;'))
-        self.assertEqual(self.wire_header(r['headers'],'Content-Type'),'application/octet-stream')
+        media=self.sql("SELECT media_type FROM attachments WHERE attachment_id=?",(id,))[0][0]
+        inline=media in ('image/png','image/jpeg','image/gif','image/webp','image/avif','video/mp4','video/webm','text/plain')
+        self.assertTrue(self.wire_header(r['headers'],'Content-Disposition').startswith('inline; filename*=UTF-8\'\'' if inline else 'attachment; filename*=UTF-8\'\''))
+        self.assertEqual(self.wire_header(r['headers'],'Content-Type'),media)
         data=base64.b64decode(r['binary'])
         self.assertEqual(self.wire_header(r['headers'],'Content-Length'),str(len(data)))
         return data,r['headers']
@@ -108,18 +110,28 @@ class Lifecycle(h1.H1):
         good="X-Board-Channel: general\r\nX-Board-Filename: file\r\n"
         def raw(headers,data=b"x"):
             return self.call(method="POST",target=self.endpoint(),headers=headers,body_b64=base64.b64encode(data).decode())
-        for h in [base+"X-Board-Filename: file\r\n",base+good+"X-Board-Channel: other\r\n",base+"X-Board-Channel: general\r\nX-Board-Filename: ..%2Fbad\r\n",base+good+"Content-Encoding: gzip\r\n",base+"X-Board-Channel: general\r\nX-Board-Filename: evil%0D%0Aheader\r\n"]:
+        for h in [base+"X-Board-Filename: file\r\n",base+good+"X-Board-Channel: other\r\n",base+good+"Content-Encoding: gzip\r\n"]:
             self.assertEqual(raw(h)["status"],400)
-        dot=raw(base+"X-Board-Channel: general\r\nX-Board-Filename: .conformance\r\n")
-        self.assertEqual(dot["status"],400)
-        self.assertEqual(json.loads(dot["body"])["error"]["code"],"invalid_attachment")
+        for bad_name in [".conformance","shot%E2%80%8B.png","two%E2%80%A8lines.png","invoice%E2%80%AEfdp.exe","config%2F.envrc"]:
+            dot=raw(base+"X-Board-Channel: general\r\nX-Board-Filename: "+bad_name+"\r\n")
+            self.assertEqual(dot["status"],400,bad_name)
+            self.assertEqual(json.loads(dot["body"])["error"]["code"],"invalid_attachment")
         self.assertEqual(raw(base+good+"Authorization: Bearer synthetic\r\n")["status"],403)
         self.assertEqual(raw(base+good,b"x"*8388609)["status"],413)
         self.assertEqual(self.sql("SELECT count(*) FROM attachments"),[(0,)])
+        for encoded,stored in [("screens%2Fafter%20fix.png","after fix.png"),("..%2Fbad","bad"),("evil%0D%0Aheader","evilheader"),("","file")]:
+            r=raw(base+"X-Board-Channel: general\r\nX-Board-Filename: "+encoded+"\r\n")
+            self.assertEqual(r["status"],200,(encoded,r["body"][:200]));self.assertEqual(json.loads(r["body"])["name"],stored)
         big=bytes(range(255,-1,-1))*20481;a=self.upload(big,name="big.bin",type="application/octet-stream");self.assertEqual(self.download(a["id"])[0],big)
         self.assertEqual(self.download(a["id"],"bytes=1048570-1048600")[0],big[1048570:1048601])
-        a=self.upload(b"",name="empty.bin",type="application/octet-stream");self.assertEqual(self.download(a["id"])[0],b"")
-        self.assertEqual(self.raw(self.endpoint(a["id"]),extra="Range: bytes=0-1\r\n")["status"],416)
+        small=self.upload(b"0123456789",name="range.txt",type="text/plain");self.assertEqual(self.download(small["id"])[0],b"0123456789")
+        for range_ in ["bytes=0-1,4-5","lines=0-1","bytes=17-2","bytes="]:
+            whole=self.raw(self.endpoint(small["id"]),extra=f"Range: {range_}\r\n");self.assertEqual(whole["status"],200,range_);self.assertEqual(base64.b64decode(whole["binary"]),b"0123456789")
+        upper=self.raw(self.endpoint(small["id"]),extra="Range: BYTES=0-1\r\n");self.assertEqual(upper["status"],206);self.assertEqual(base64.b64decode(upper["binary"]),b"01")
+        a=self.upload(b"image/png",name="x.png",type="image/png")
+        self.assertEqual(a["type"],"image/png")
+        empty=raw(base+"X-Board-Channel: general\r\nX-Board-Filename: empty.bin\r\n",b"")
+        self.assertEqual(empty["status"],400);self.assertEqual(json.loads(empty["body"])["error"]["code"],"invalid_request")
     def test_s3_real_second_tenant(self):
         member=self.member()
         uid=self.sql("SELECT user_id FROM actors WHERE actor_id=?",(member,))[0][0]
