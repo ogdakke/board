@@ -176,7 +176,16 @@ try {
       locker.once("exit", code => code === 0 ? resolve() : reject(new Error("db lock helper failed " + code)));
     });
     locker = null;
-    await sleep(300);
+    const readyUntil = Date.now() + 20000;
+    let serverReady = false;
+    while (Date.now() < readyUntil) {
+      try {
+        const r = await fetch(origin + "/health/ready", { cache: "no-store" });
+        if (r.status === 200) { await r.arrayBuffer(); serverReady = true; break; }
+      } catch {}
+      await sleep(200);
+    }
+    assert.ok(serverReady, "server did not report ready after database outage");
     const recoveredTitle = "After transient database outage";
     await ok(a.page, "POST", "/messages", { channel: "beacon-live", text: recoveredTitle, id: crypto.randomUUID() });
     await b.page.getByRole("link", { name: new RegExp(recoveredTitle) }).waitFor({ timeout: 30000 });

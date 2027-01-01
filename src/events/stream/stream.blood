@@ -387,7 +387,16 @@ pub fn check(key:str,admin:plasma.api.admin.Config,job:Job,rid:str)->Step needs 
         plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
             | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
             | plasma.auth.accounts.Error.InvalidInput => return closed("session_ended"),
-        _=>return closed("unavailable"),
+        plasma.auth.accounts.Error.AuthUnavailable | plasma.auth.accounts.Error.LoginReplay
+            | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden
+            | plasma.auth.accounts.Error.Conflict
+            | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation
+            | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax{..}
+            | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction
+            | sql.Error.MigrationMismatch{..} | sql.Error.Usage | sql.Error.Internal
+            | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict
+            | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput
+            | plasma.db.sqlite.Error.Corrupt => return closed("unavailable"),
     }
     if p.actor_id!=job.who.actor_id {return closed("session_ended")}
     let start:plasma.events.delivery.Start=match job.resume.clone() {
@@ -451,7 +460,6 @@ priv fn start_checked(r:Registry,key:str,admin:plasma.api.admin.Config,meta:http
         _=>fail StartError.Unavailable,
     }
     let last_header=header(req,"last-event-id")
-    let resuming=last_header is .Value
     let resume:Option<str>=match last_header {
         .Value{value}=>.Some(value.clone()),
         _=>{
