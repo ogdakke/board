@@ -93,6 +93,7 @@ for (const [name,items] of Object.entries(cases)) {
 const pinnedHead = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
 assert.equal(pinnedHead, sha, 'oracle checkout is not the pinned Board commit')
 const githubEventsMod = await import(pathToFileURL(`${repo}/packages/board/src/sync/github-events.ts`).href)
+const tagsMod = await import(pathToFileURL(`${repo}/packages/board/src/sync/tags.ts`).href)
 const canonical = (v) => {
   if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
   if (v !== null && typeof v === 'object') return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`
@@ -243,12 +244,184 @@ for (const [label, mutate] of [
   ['wf-head-sha-number', (p) => { p.workflow_run.head_sha = 123; p.workflow_run.pull_requests = [{ number: 7, head: { sha: 123 } }] }],
   ['wf-pr-missing-head', (p) => { p.workflow_run.pull_requests = [{ number: 7 }] }],
 ]) { const p = clone(wfBase); mutate(p); addGh(label, 'workflow_run', p) }
+// New variants exposing exactly-nullish array strings, non-object PR flags,
+// strict comment action comparison, and falsey item label merging.
+const prArrayNullTitle = clone(prBase); prArrayNullTitle.pull_request.title = [null, 'x', null]; addGh('pr-array-null-title', 'pull_request', prArrayNullTitle)
+const prEmptyArrayTitle = clone(prBase); prEmptyArrayTitle.pull_request.title = [null]; addGh('pr-empty-null-array-title', 'pull_request', prEmptyArrayTitle)
+const issueNullishItemBase = { action: 'opened', repository: ghWeb, sender: ghGrace, issue: { number: 8, title: 'Login loops', html_url: 'https://github.com/acme/web/issues/8', state: 'open', user: ghGrace, labels: [{ name: 'Bug' }], assignees: [ghGrace] } }
+for (const [label, value] of [['zero', 0], ['false', false], ['empty-string', '']]) {
+  addGh(`issues-pull-request-${label}`, 'issues', { ...clone(issueNullishItemBase), pull_request: value })
+}
+addGh('comment-action-array', 'issue_comment', { ...clone(commentBase), action: ['created'] })
+const wfUnicodePath = clone(ghWorkflowBase); wfUnicodePath.workflow_run.path = '.github/workflows/Réviseur build.yml'; addGh('wf-unicode-path', 'workflow_run', wfUnicodePath)
+const wfUnicodeRepoName = clone(ghWorkflowBase); wfUnicodeRepoName.repository = { ...ghWeb, full_name: 'tést/web' }; addGh('wf-unicode-repo-owner', 'workflow_run', wfUnicodeRepoName)
+const wfUnicodeSha = clone(ghWorkflowBase); wfUnicodeSha.workflow_run.head_sha = 'a'.repeat(5) + '😀bcd'; wfUnicodeSha.workflow_run.pull_requests = [{ number: 7, head: { sha: wfUnicodeSha.workflow_run.head_sha } }]; addGh('wf-utf16-sha-prefix', 'workflow_run', wfUnicodeSha)
+addGh('review-uppercase-approved', 'pull_request_review', { ...clone(ghReviewBase), review: { state: 'APPROVED', body: 'Ship it.' } })
+addGh('review-greek-state-body', 'pull_request_review', { ...clone(ghReviewBase), review: { state: 'ΟΣ', body: 'Σχόλιο' } })
+addGh('comment-unicode-trim', 'issue_comment', ghCommented(9901, '\u00a0\uFEFF\u2028\u0085  Réviseur  a- b  \u00a0\uFEFF', { issue: ghPRasIssue({ title: '\u00a0Réviseur  a- b\uFEFF', labels: [{ name: 'Réviseur' }, { name: 'reviseur' }, { name: 'a- b' }, { name: 'a--b' }], assignees: [{ login: 'ＢＵＧ' }, { login: 'bug' }] }) }))
+addGh('issue-unicode-duplicate-slugs', 'issues', { action: 'opened', repository: ghWeb, sender: ghGrace, issue: { number: 9, title: 'Réviseur  a- b', html_url: 'https://github.com/acme/web/issues/9', state: 'open', user: ghGrace, labels: [{ name: 'Réviseur' }, { name: 'reviseur' }, { name: 'a- b' }, { name: 'a--b' }, { name: 'ＢＵＧ' }, { name: 'bug' }, { name: 'area/ui' }, { name: 'area ui' }, { name: '-x-' }, { name: '_a' }], assignees: [{ login: 'Réviseur' }, { login: 'reviseur' }, { login: 'good first issue' }] } })
+
+// ---------------------------------------------------------------------------
+// Seeded text/slug/tagOf generator (seed 20270101). Names cover ASCII
+// punctuation, accents, full-width, emoji, CJK, controls, and lengths around
+// 64 and 256 UTF-16 units. Synthetic only.
+const SYNC_SEED = 20270101
+let rngState = SYNC_SEED >>> 0
+const rng = () => {
+  rngState = (rngState + 0x6D2B79F5) >>> 0
+  let t = rngState
+  t = Math.imul(t ^ (t >>> 15), t | 1)
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
+const pick = (arr) => arr[Math.floor(rng() * arr.length)]
+const pools = {
+  ascii: ['a','b','x','Z','Q','0','9','_','.','-','/',' ','!','?','@','#','$','%','&','*','(',')','[',']','{','}',';',':',',','\\','|','"',"'",'~','^','+','='],
+  accent: ['é','É','è','à','ç','ñ','ü','ö','ø','å','ß','æ','œ','ĳ','ł','Đ','Š','Ž','İ','Å','ǰ','ḉ','ệ','ữ','ǻ','ῴ','ᾄ','e\u0301','A\u0300','o\u0308','n\u0303','\u0301','\u0308','\u0323'],
+  fullwidth: ['Ａ','Ｂ','Ｃ','Ｚ','ａ','ｂ','ｚ','０','１','９','＿','．','－','／','（','）','［','］','！','＠','＃','％','½','¼','Ⅷ','⅒','①','⑽','㎉','㏂','ﬃ','ﬁ','Ŀ','ŉ','℀','℃'],
+  emoji: ['😀','🚀','🧪','✨','✅','🛠️','👩🏽‍💻','🇫🇷','🏳️‍🌈','1️⃣'],
+  cjk: ['日','本','語','中','文','한','글','𠀀','𠮷','㍿','〒','ぁ','ア','一','二','十'],
+  controls: ['\u0000','\u0001','\u0007','\u0008','\t','\n','\u000b','\u000c','\r','\u001b','\u001f','\u007f','\u0080','\u0085','\u009f'],
+}
+const curatedNames = [
+  'area/ui', 'good first issue', '-x-', '_a', 'Réviseur', 'reviseur', 'a- b', 'a--b',
+  'Bug', 'bug', 'ＢＵＧ', 'ﬃ', '①', 'ＡＢＣ', 'İ', 'ΟΣ', 'ΣΣ', 'ẞ', 'e\u0301',
+  '\u00a0', '\uFEFF', '\u2028', '\u2029', '\u0085', '\u007F', '\u0000', '\u001f',
+  '😀', 'a'.repeat(63), 'a'.repeat(64), 'a'.repeat(65), 'a'.repeat(255), 'a'.repeat(256), 'a'.repeat(300),
+  'é'.repeat(255), '😀'.repeat(128), 'a'.repeat(254) + '😀', 'a'.repeat(255) + '😀', 'a'.repeat(256) + '😀',
+  '日'.repeat(256), '日'.repeat(255) + '😀', 'a'.repeat(62) + '😀' + 'b'.repeat(5),
+  ' \u00a0\uFEFF\u2028\u0085  Réviseur  ', '\t😀  a- b\n',
+]
+const generatedNames = []
+const nameSeen = new Set()
+const addName = (value) => {
+  if (!nameSeen.has(value)) { nameSeen.add(value); generatedNames.push(value) }
+}
+for (const name of curatedNames) addName(name)
+const categories = Object.keys(pools)
+let generatedCounter = 0
+while (generatedNames.length < 2048) {
+  const category = categories[generatedCounter % categories.length]
+  generatedCounter++
+  const targetChoices = [1, 2, 3, 5, 8, 12, 20, 32, 48, 63, 64, 65, 100, 127, 128, 255, 256, 257]
+  const target = pick(targetChoices)
+  let value = ''
+  let guard = 0
+  while (value.length < target && guard < 200) {
+    guard++
+    let pool
+    if (category === 'mixed') {
+      const use = ['ascii','accent','fullwidth','emoji','cjk','controls'][Math.floor(rng() * 6)]
+      pool = pools[use]
+    } else pool = pools[category]
+    let token = pick(pool)
+    if (value.length + token.length > target) {
+      const remain = target - value.length
+      if (remain >= 1 && rng() < 0.7) token = pick(pools.ascii.filter((t) => t.length <= remain))
+      else break
+      if (value.length + token.length > target) break
+    }
+    value += token
+  }
+  if (rng() < 0.15) value = pick(['\u00a0', '\uFEFF', '\u2028', '\u0085', ' ', '\t', '\n']) + value
+  if (rng() < 0.15) value = value + pick(['\u00a0', '\uFEFF', '\u2028', '\u0085', ' ', '\t', '\n'])
+  addName(value)
+}
+const hasLoneSurrogate = (value) => {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
+      if (next < 0xDC00 || next > 0xDFFF) return true
+      i++
+    } else if (code >= 0xDC00 && code <= 0xDFFF) return true
+  }
+  return false
+}
+const safeTagValue = (name) => {
+  const cleaned = name.replace(/\p{Cc}/gu, '')
+  let units = 0
+  let out = ''
+  for (const ch of cleaned) {
+    const n = ch.codePointAt(0) > 0xFFFF ? 2 : 1
+    if (units + n > 256) break
+    out += ch
+    units += n
+  }
+  return out
+}
+const splitNames = []
+const directCases = []
+for (const name of generatedNames) {
+  const slug = tagsMod.slug(name)
+  const tag = tagsMod.tagOf('tag', name)
+  const assignee = tagsMod.tagOf('assignee', name)
+  const boardVal = tag ? tag[1] : ''
+  if (tag && hasLoneSurrogate(boardVal)) splitNames.push(name)
+  const expectedTagKey = tag ? tag[0] : ''
+  const expectedAssigneeKey = assignee ? assignee[0] : ''
+  const expectedValue = tag ? (hasLoneSurrogate(boardVal) ? safeTagValue(name) : boardVal) : ''
+  directCases.push([name, slug, expectedTagKey, expectedAssigneeKey, expectedValue])
+}
+const textCases = []
+const textSeen = new Set()
+const addText = (value) => {
+  if (textSeen.has(value)) return
+  textSeen.add(value)
+  textCases.push([value, value.trim(), value.toLowerCase()])
+}
+for (const value of [
+  '\u00a0\uFEFF\u2028\u2029\u0085\u1680\u2000\u200A\u202F\u205F\u3000 abc \t\n\r\u000b\u000c\u00a0\uFEFF\u2028\u0085',
+  'İ', 'ΟΣ', 'AΣ', 'ΣΣ', 'ẞ', 'ẞA', 'ᾈ', 'ῼ', 'ǰ', 'Å', 'Réviseur', 'a- b',
+]) addText(value)
+for (let i = 0; i < generatedNames.length; i += 7) addText(generatedNames[i])
+
+const unicodeEventNames = generatedNames.filter((name) => {
+  const tag = tagsMod.tagOf('tag', name)
+  return !tag || !hasLoneSurrogate(tag[1])
+})
+const unicodeEvents = []
+for (let offset = 0, index = 0; offset < unicodeEventNames.length; offset += 20, index++) {
+  const group = unicodeEventNames.slice(offset, offset + 20)
+  const labels = group.slice(0, 10).map((name) => ({ name }))
+  const assignees = group.slice(10).map((login) => ({ login }))
+  unicodeEvents.push([`unicode-labels-${index + 1}`, 'pull_request', { action: 'opened', repository: ghWeb, sender: ghAda, pull_request: ghPR({ title: group[0] ?? 'x', labels, assignees }) }])
+}
+// Ensure two generated labels with the same slug and duplicate keys appear in one event.
+const sameSlugPairs = [['Réviseur', 'reviseur'], ['a- b', 'a--b'], ['good first issue', 'good-first-issue'], ['ＡＢＣ', 'abc']]
+for (const [a, b] of sameSlugPairs) {
+  if (tagsMod.slug(a) !== tagsMod.slug(b)) throw new Error(`expected same slug: ${a} / ${b}`)
+}
+unicodeEvents.push(['unicode-duplicate-slug-order', 'issues', {
+  action: 'opened', repository: ghWeb, sender: ghGrace,
+  issue: { number: 10, title: 'Réviseur  a- b', html_url: 'https://github.com/acme/web/issues/10', state: 'open', user: ghGrace,
+    labels: [{ name: 'Réviseur' }, { name: 'reviseur' }, { name: 'a- b' }, { name: 'a--b' }, { name: 'good first issue' }, { name: 'good-first-issue' }, { name: 'ＡＢＣ' }, { name: 'abc' }],
+    assignees: [{ login: 'Réviseur' }, { login: 'reviseur' }] },
+}])
+
 const ghCases = []
 const ghSkipped = []
-for (const [label, event, body, channel] of [...ghSeeds.map(([l, e, b]) => [l, e, b, 'github:acme/web']), ...ghVariants]) {
+for (const [label, event, body, channel] of [...ghSeeds.map(([l, e, b]) => [l, e, b, 'github:acme/web']), ...ghVariants, ...unicodeEvents.map(([l, e, b]) => [l, e, b, 'github:acme/web'])]) {
   const out = ghCanonical(event, body, channel)
   if (typeof out === 'object') ghSkipped.push({ label, event, error: out.throws })
   else ghCases.push([label, event, body, channel, out])
+}
+
+// Blood string literals escape controls and lone surrogates explicitly.
+const qb = (value) => {
+  let out = '"'
+  for (const ch of value) {
+    const cp = ch.codePointAt(0)
+    if (ch === '\\') out += '\\\\'
+    else if (ch === '"') out += '\\"'
+    else if (ch === '$') out += '$$'
+    else if (ch === '\n') out += '\\n'
+    else if (ch === '\r') out += '\\r'
+    else if (ch === '\t') out += '\\t'
+    else if (cp < 0x20 || (cp >= 0x7F && cp <= 0x9F) || cp === 0x2028 || cp === 0x2029 || cp === 0xFEFF || (cp >= 0xD800 && cp <= 0xDFFF)) out += `\\u{${cp.toString(16)}}`
+    else out += ch
+  }
+  return out + '"'
 }
 const emitEventTests = (cases) => {
   const lines = []
@@ -256,13 +429,49 @@ const emitEventTests = (cases) => {
   lines.push('')
   lines.push(`// Generated by tests/bridge/model/upstream-oracle.mjs from pinned Board ${sha}.`)
   lines.push('// Synthetic payloads only; no provider, credential, route or database is read.')
+  lines.push('')
+  lines.push('priv fn oracle_tag_ok(got:Option<(str,str)>,key:str,value:str)->bool {')
+  lines.push('    match got {')
+  lines.push('        .None=>key=="",')
+  lines.push('        .Some(kv)=>kv.0==key&&kv.1==value,')
+  lines.push('    }')
+  lines.push('}')
+  for (let offset = 0; offset < directCases.length; offset += 25) {
+    const chunk = directCases.slice(offset, offset + 25)
+    lines.push(`test "pinned Board slug/tagOf direct ${offset + 1}-${offset + chunk.length}" {`)
+    lines.push('    let cases:Vec<(str,str,str,str,str)>=[')
+    for (const [name, slug, keyTag, keyAssignee, value] of chunk) {
+      lines.push(`        (${qb(name)},${qb(slug)},${qb(keyTag)},${qb(keyAssignee)},${qb(value)}),`)
+    }
+    lines.push('    ]')
+    lines.push('    for (name,slug,tag_key,assignee_key,value) in cases {')
+    lines.push('        assert board_slug(name)==slug')
+    lines.push('        assert oracle_tag_ok(board_tag("tag",name),tag_key,value)')
+    lines.push('        assert oracle_tag_ok(board_tag("assignee",name),assignee_key,value)')
+    lines.push('    }')
+    lines.push('}')
+  }
+  for (let offset = 0; offset < textCases.length; offset += 25) {
+    const chunk = textCases.slice(offset, offset + 25)
+    lines.push(`test "pinned ECMAScript text trim/lower ${offset + 1}-${offset + chunk.length}" {`)
+    lines.push('    let cases:Vec<(str,str,str)>=[')
+    for (const [input, trimmed, lowered] of chunk) {
+      lines.push(`        (${qb(input)},${qb(trimmed)},${qb(lowered)}),`)
+    }
+    lines.push('    ]')
+    lines.push('    for (input,trimmed,lowered) in cases {')
+    lines.push('        assert js_trim(input)==trimmed')
+    lines.push('        assert js_lower(input)==lowered')
+    lines.push('    }')
+    lines.push('}')
+  }
   for (let offset = 0; offset < cases.length; offset += 20) {
     const chunk = cases.slice(offset, offset + 20)
     lines.push(`test "pinned githubEvents complete JSON ${offset + 1}-${offset + chunk.length}" {`)
     lines.push('    let cases:Vec<(str,str,str,str)>=[')
     for (const [label, event, body, channel, expected] of chunk) {
       const bodyText = typeof body === 'string' ? body : JSON.stringify(body)
-      lines.push(`        (${q(event)},${q(bodyText)},${q(channel)},${q(expected)}), // ${label}`)
+      lines.push(`        (${qb(event)},${qb(bodyText)},${qb(channel)},${qb(expected)}), // ${label}`)
     }
     lines.push('    ]')
     lines.push('    for (event,body,channel,expected) in cases {')
@@ -276,5 +485,7 @@ const eventsOut = process.argv[3]
 const eventCode = emitEventTests(ghCases)
 if (eventsOut) writeFileSync(eventsOut, eventCode)
 else console.log(eventCode)
-console.error(`Pinned githubEvents: seeds=${ghSeeds.length} generated=${ghVariants.length} compared=${ghCases.length} boardThrows=${ghSkipped.length}`)
+console.error(`Pinned githubEvents: seeds=${ghSeeds.length + unicodeEvents.length} generated=${ghVariants.length} compared=${ghCases.length} boardThrows=${ghSkipped.length}`)
 if (ghSkipped.length) console.error('githubEvents skipped (Board throws): ' + JSON.stringify(ghSkipped.map((x) => x.label)))
+console.error(`Seeded slug/tagOf generator: seed=${SYNC_SEED} names=${generatedNames.length} directComparisons=${directCases.length * 2} textTrimLower=${textCases.length} unicodeEvents=${unicodeEvents.length} tagOfBoundarySplit=${splitNames.length}`)
+if (splitNames.length) console.error('tagOf boundary-split safe-prefix names (exact Board lone-surrogate string not representable in Blood): ' + JSON.stringify(splitNames.slice(0, 20)))

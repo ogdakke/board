@@ -1,0 +1,235 @@
+namespace plasma.sync
+
+// JavaScript-compatible text primitives used by the pure Board event ports.
+// Unicode tables are generated from Unicode 17.0; no runtime data or provider
+// access is used. Kept infallible for valid Blood strings.
+
+priv fn in_ranges(table:[u32],cp:u32)->bool {
+    let lo=0u64
+    let hi=table.len/2u64
+    while lo<hi {
+        let mid=lo+(hi-lo)/2u64
+        if cp<table[mid*2u64] {hi=mid}
+        else if cp>table[mid*2u64+1u64] {lo=mid+1u64}
+        else {return true}
+    }
+    false
+}
+
+priv fn lower_cp(cp:u32)->u32 {
+    let lo=0u64
+    let hi=LOWER.len/2u64
+    while lo<hi {
+        let mid=lo+(hi-lo)/2u64
+        let key=LOWER[mid*2u64]
+        if cp<key {hi=mid}
+        else if cp>key {lo=mid+1u64}
+        else {return LOWER[mid*2u64+1u64]}
+    }
+    cp
+}
+
+priv fn push_code(mut out:std.text.Builder,cp:u32) {
+    out.push_char(std.text.Char(cp))
+}
+
+// ECMAScript String.prototype.toLowerCase (locale-independent), including
+// U+0130 expansion and Final_Sigma. No case folding and no apostrophe rules.
+pub fn js_lower(s:str)->str {
+    let cps:Vec<u32>=[]
+    for ch in std.text.chars(s) {
+        let cp:u32=ch
+        cps.push(cp)
+    }
+    let out=std.text.Builder.new()
+    let previous_cased=false
+    for i in 0u64..cps.len() {
+        let cp=cps.get(i)??0u32
+        if cp==304u32 {
+            push_code(mut out,105u32)
+            push_code(mut out,775u32)
+        } else if cp==931u32 && previous_cased {
+            let next_cased=false
+            let j=i+1u64
+            while j<cps.len() {
+                let next=cps.get(j)??0u32
+                if !in_ranges(IGNORABLE,next) {next_cased=in_ranges(CASED,next);break}
+                j+=1u64
+            }
+            push_code(mut out,if next_cased {963u32} else {962u32})
+        } else {
+            push_code(mut out,lower_cp(cp))
+        }
+        if !in_ranges(IGNORABLE,cp) {previous_cased=in_ranges(CASED,cp)}
+    }
+    out.finish()
+}
+
+priv fn js_ws(cp:u32)->bool {
+    (cp>=9u32&&cp<=13u32)||cp==32u32||cp==160u32||cp==5760u32||
+    (cp>=8192u32&&cp<=8202u32)||cp==8232u32||cp==8233u32||cp==8239u32||
+    cp==8287u32||cp==12288u32||cp==65279u32
+}
+
+// ECMAScript String.prototype.trim: WhiteSpace + LineTerminator code points.
+pub fn js_trim(s:str)->str {
+    let cps:Vec<u32>=[]
+    for ch in std.text.chars(s) {
+        let cp:u32=ch
+        cps.push(cp)
+    }
+    let start=0u64
+    let end=cps.len()
+    while start<end && js_ws(cps.get(start)??0u32) {start+=1u64}
+    while end>start && js_ws(cps.get(end-1u64)??0u32) {end-=1u64}
+    if start==0u64 && end==cps.len() {return s.clone()}
+    let out=std.text.Builder.new()
+    for i in start..end {push_code(mut out,cps.get(i)??0u32)}
+    out.finish()
+}
+
+pub fn js_utf16_units(s:str)->u64 {
+    let units=0u64
+    for ch in std.text.chars(s) {
+        let cp:u32=ch
+        units+=if cp>65535u32 {2u64} else {1u64}
+    }
+    units
+}
+
+// JS slice(0, max) units, but never splits a scalar into an invalid lone
+// surrogate: if the next astral character crosses the limit it is omitted.
+pub fn js_utf16_prefix(s:str,max:u64)->str {
+    let out=std.text.Builder.new()
+    let units=0u64
+    for ch in std.text.chars(s) {
+        let cp:u32=ch
+        let n=if cp>65535u32 {2u64} else {1u64}
+        if units+n>max {break}
+        out.push_char(ch)
+        units+=n
+    }
+    out.finish()
+}
+
+pub fn utf8_slice(s:str,from:u64,to:u64)->str {
+    let bs:[u8]=s
+    let end=if to<bs.len {to} else {bs.len}
+    let start=if from<end {from} else {end}
+    let out=std.buf.new<u8>()
+    for i in start..end {out.push(bs[i])}
+    std.text.from_utf8_lossy(std.buf.slice_u8(out,0u64,out.len()))
+}
+
+priv fn slug_keys_lookup(cp:u32)->Option<u64> {
+    let lo=0u64
+    let hi=SLUG_KEYS.len
+    while lo<hi {
+        let mid=lo+(hi-lo)/2u64
+        let key=SLUG_KEYS[mid]
+        if cp<key {hi=mid}
+        else if cp>key {lo=mid+1u64}
+        else {return .Some(SLUG_VALS[mid])}
+    }
+    .None
+}
+
+priv fn slug_code_of_byte(b:u8)->u32 {
+    let cp=b.to_u32()
+    if cp>=97u32&&cp<=122u32 {return 2u32+(cp-97u32)}
+    if cp>=48u32&&cp<=57u32 {return 28u32+(cp-48u32)}
+    if cp==95u32 {return 38u32}
+    if cp==46u32 {return 39u32}
+    40u32
+}
+
+priv fn slug_byte_of_code(code:u32)->u8 {
+    if code>=2u32&&code<=27u32 {return (97u32+(code-2u32)).to_u8()}
+    if code>=28u32&&code<=37u32 {return (48u32+(code-28u32)).to_u8()}
+    if code==38u32 {return 95u8}
+    if code==39u32 {return 46u8}
+    45u8
+}
+
+priv fn slug_codes(cp:u32)->Vec<u32> {
+    let out:Vec<u32>=[]
+    match slug_keys_lookup(cp) {
+        .Some(packed)=>{
+            let v=packed
+            while v!=0u64 {
+                out.push((v&63u64).to_u32())
+                v=v>>6u64
+            }
+        },
+        .None=>{
+            if (cp>=97u32&&cp<=122u32)||(cp>=48u32&&cp<=57u32)||cp==95u32||cp==46u32||cp==45u32 {
+                out.push(slug_code_of_byte(cp.to_u8()))
+            } else if cp>=65u32&&cp<=90u32 {
+                out.push(slug_code_of_byte((cp+32u32).to_u8()))
+            } else if cp>=768u32&&cp<=879u32 {
+                // NFKD combining marks U+0300..U+036F are removed.
+            } else {
+                out.push(1u32)
+            }
+        },
+    }
+    out
+}
+
+// Board slug(name) from pinned sync/tags.ts: NFKD, strip U+0300-036F,
+// lowercase, replace disallowed runs with '-', trim leading [-_.] and trailing '-'.
+pub fn board_slug(name:str)->str {
+    let out=std.text.Builder.new()
+    let started=false
+    let prev_sep=false
+    let end_non_hyphen=0u64
+    for ch in std.text.chars(name) {
+        let cp:u32=ch
+        let codes=slug_codes(cp)
+        for i in 0u64..codes.len() {
+            let code=codes.get(i)??0u32
+            if code==1u32 {
+                if started && !prev_sep {
+                    out.push_byte(45u8)
+                    prev_sep=true
+                }
+            } else {
+                let b=slug_byte_of_code(code)
+                if !started && (b==45u8||b==95u8||b==46u8) {
+                    // Leading [-_.] is removed by the final regex.
+                } else {
+                    started=true
+                    out.push_byte(b)
+                    prev_sep=false
+                    if b!=45u8 {end_non_hyphen=out.len()}
+                }
+            }
+        }
+    }
+    if out.len()>end_non_hyphen {out.truncate(end_non_hyphen)}
+    out.finish()
+}
+
+// Board tagOf(prefix, name): key is slug, value removes all Unicode Cc and
+// keeps at most 256 UTF-16 units. If the limit falls inside a surrogate pair,
+// the astral scalar is omitted (valid UTF-8) instead of returning a lone high
+// surrogate as JavaScript slice() would.
+pub fn board_tag(prefix:str,name:str)->Option<(str,str)> {
+    let slug=board_slug(name.clone())
+    if slug=="" {return .None}
+    let full="${prefix}.${slug}"
+    let fb:[u8]=full
+    let key_len=if fb.len>64u64 {64u64} else {fb.len}
+    let key=utf8_slice(full,0u64,key_len)
+    let val=std.text.Builder.new()
+    let units=0u64
+    for ch in std.text.chars(name) {
+        let cp:u32=ch
+        if cp<=31u32||(cp>=127u32&&cp<=159u32) {continue}
+        let n=if cp>65535u32 {2u64} else {1u64}
+        if units+n>256u64 {break}
+        val.push_char(ch)
+        units+=n
+    }
+    .Some((key,val.finish()))
+}

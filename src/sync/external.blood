@@ -39,7 +39,8 @@ pub fn js_string_opt(v:Option<std.json.Value>) -> str {
         let out=""
         for i in 0u64..items.len() {
             if i>0u64 {out.push(",")}
-            out.push(js_string_opt(.Some(items.get(i).clone())))
+            let item=items.get(i)
+            if item is .Null { } else {out.push(js_string_opt(.Some(item.clone())))}
         }
         return out
     }
@@ -53,7 +54,12 @@ pub fn js_truthy_opt(v:Option<std.json.Value>) -> bool {
     if x.as_bool() is .Some(b) {return b}
     if x.as_str() is .Some(s) {return s.len>0u64}
     if x.as_i64() is .Some(n) {return n!=0i64}
-    true
+    if x is .Number{value:num} {
+        match (try std.num.parse_f64(num.text)).ok() {
+            .Some(f)=>f!=0.0&&!std.f64.is_nan(f),
+            .None=>true,
+        }
+    } else {true}
 }
 
 pub fn is_nullish(v:Option<std.json.Value>) -> bool {

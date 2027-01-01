@@ -33,57 +33,6 @@ priv fn gh_external_author(user:Option<std.json.Value>)->std.json.Value {
     jobj([("avatar",avatar),("handle",handle),("id",id),("isBot",jbool(is_bot)),("name",name)])
 }
 
-priv fn slug_text(name:str)->str {
-    let bs:[u8]=name
-    let raw=std.bytes.Bytes.with_capacity(bs.len)
-    let last_dash=false
-    for b in bs {
-        let n=b.to_u32()
-        let lower=if n>=65u32 && n<=90u32 {n+32u32} else {n}
-        let ok=(lower>=97u32&&lower<=122u32)||(lower>=48u32&&lower<=57u32)||lower==95u32||lower==46u32||lower==45u32
-        if ok {
-            raw.push_bytes([lower.to_u8()])
-            last_dash=lower==45u32
-        } else if !last_dash && raw.len()>0u64 {
-            raw.push_bytes([45u8])
-            last_dash=true
-        }
-    }
-    let s=(try raw.into_str()).ok()??""
-    let bs2:[u8]=s
-    let start=0u64
-    while start<bs2.len && (bs2[start]==45u8||bs2[start]==95u8||bs2[start]==46u8) {start+=1u64}
-    let end=bs2.len
-    while end>start && bs2[end-1u64]==45u8 {end-=1u64}
-    (try std.text.from_utf8_slice(bs2[start..end])).ok()??""
-}
-
-priv fn tag_of(prefix:str,name:Option<std.json.Value>)->Option<(str,std.json.Value)> {
-    let raw=match name {
-        .Some(.Str{value:s})=>s,
-        .None=>return .None,
-        .Some(x)=>if x.is_null() {return .None} else {return .None},
-    }
-    if raw=="" {return .None}
-    let key=slug_text(raw.clone())
-    if key=="" {return .None}
-    let full="${prefix}.${key}"
-    let kb:[u8]=full
-    let cut=if kb.len>64u64 {64u64} else {kb.len}
-    let k=(try std.text.from_utf8_slice(kb[..cut])).ok()??full.clone()
-    let nb:[u8]=raw
-    let clean=std.bytes.Bytes.with_capacity(nb.len)
-    let count=0u64
-    for b in nb {
-        if count>=256u64 {break}
-        if b<32u8 || b==127u8 {continue}
-        clean.push_bytes([b])
-        count+=1u64
-    }
-    let v=(try clean.into_str()).ok()??raw.clone()
-    .Some((k,jstr(v)))
-}
-
 priv fn label_put(labels:Vec<(str,std.json.Value)>,key:str,value:std.json.Value)->Vec<(str,std.json.Value)> {
     let out:Vec<(str,std.json.Value)>=[]
     let replaced=false
@@ -99,17 +48,19 @@ priv fn label_put(labels:Vec<(str,std.json.Value)>,key:str,value:std.json.Value)
 priv fn tags_of(item:Option<std.json.Value>)->Vec<(str,std.json.Value)> {
     let labels:Vec<(str,std.json.Value)>=[]
     for label in as_list(prop(item.clone(),"labels")) {
-        let name=prop(.Some(label.clone()),"name")
-        match tag_of("tag",name) {
-            .Some(kv)=>{labels=label_put(labels,kv.0,kv.1)},
-            .None=>{},
+        if prop(.Some(label.clone()),"name") is .Some(.Str{value:name}) {
+            match board_tag("tag",name.clone()) {
+                .Some(kv)=>{labels=label_put(labels,kv.0,jstr(kv.1))},
+                .None=>{},
+            }
         }
     }
     for user in as_list(prop(item.clone(),"assignees")) {
-        let login=prop(.Some(user.clone()),"login")
-        match tag_of("assignee",login) {
-            .Some(kv)=>{labels=label_put(labels,kv.0,kv.1)},
-            .None=>{},
+        if prop(.Some(user.clone()),"login") is .Some(.Str{value:login}) {
+            match board_tag("assignee",login.clone()) {
+                .Some(kv)=>{labels=label_put(labels,kv.0,jstr(kv.1))},
+                .None=>{},
+            }
         }
     }
     labels
@@ -254,7 +205,7 @@ priv fn github_lifecycle(name:str,body:std.json.Value)->Option<Found> {
         if action!="submitted" {return .None}
         let review=or_value(prop(.Some(body.clone()),"review"),jobj([]))
         let state_raw=or_value(prop(.Some(review.clone()),"state"),jstr(""))
-        let state=std.text.lower(js_string_opt(.Some(state_raw)))
+        let state=js_lower(js_string_opt(.Some(state_raw)))
         let verdict=if state=="approved" {"approved"} else if state=="changes_requested" {"changes requested"} else {""}
         let mut_text=""
         if verdict!="" {mut_text="approved by ${login_str}".clone(); if state=="changes_requested" {mut_text="changes requested by ${login_str}".clone()}}
@@ -355,6 +306,7 @@ priv fn item_lifecycle(name:str,body:std.json.Value)->Option<Found> {
         .Some(p)=>if p.is_null() {prop(.Some(body.clone()),"issue")} else {.Some(p)},
         .None=>prop(.Some(body.clone()),"issue"),
     }
+    if !js_truthy_opt(item_opt.clone()) {return .Some(found)}
     let tags=tags_of(item_opt.clone())
     let labels:Vec<(str,std.json.Value)>=tags
     for (k,v) in found.lc.labels {labels=label_put(labels,k,v)}
@@ -387,7 +339,7 @@ priv fn commented_on(subject:std.json.Value,pull:bool,repo:std.json.Value)->Lc {
         if pull && merged {"merged"} else {"closed"}
     } else if pull && draft_truth {"draft"} else {"open"}
     let title0="${if pull {"PR"} else {"Issue"}} #${js_string_opt(prop(.Some(subject.clone()),"number"))}: ${js_string_opt(.Some(or_value(prop(.Some(subject.clone()),"title"),jstr(""))))}"
-    let title=std.text.trim(title0.clone()).clone()
+    let title=js_trim(title0.clone())
     let url_fallback="https://github.com/${js_string_opt(.Some(repo.clone()))}/${if pull {"pull"} else {"issues"}}/${js_string_opt(prop(.Some(subject.clone()),"number"))}"
     let url=or_value(prop(.Some(subject.clone()),"html_url"),jstr(url_fallback))
     let labels=tags_of(.Some(subject.clone()))
@@ -430,13 +382,13 @@ priv fn workflow_run(body:std.json.Value)->Vec<Found> {
     let i=0u64
     let base_at=0u64
     while i<pbs.len {if pbs[i]==47u8 {base_at=i+1u64};i+=1u64}
-    let base=(try std.text.from_utf8_slice(pbs[base_at..])).ok()??path_s.clone()
+    let base=utf8_slice(path_s.clone(),base_at,path_s.len)
     let file=if std.text.ends_with(base.clone(),".yaml") {
-        (try std.text.strip_suffix(base,".yaml")).ok()??base.clone()
+        utf8_slice(base.clone(),0u64,base.len-5u64)
     } else if std.text.ends_with(base.clone(),".yml") {
-        (try std.text.strip_suffix(base,".yml")).ok()??base.clone()
+        utf8_slice(base.clone(),0u64,base.len-4u64)
     } else {base}
-    let file_slug=slug_text(file)
+    let file_slug=board_slug(file)
     if file_slug=="" {return out}
     let conc_s=js_string_opt(conclusion.clone())
     let failed=conc_s=="failure"||conc_s=="timed_out"||conc_s=="startup_failure"
@@ -444,21 +396,19 @@ priv fn workflow_run(body:std.json.Value)->Vec<Found> {
     let pull_requests=as_list(prop(.Some(run.clone()),"pull_requests"))
     let ci_repo=or_value(repo_id.clone(),jnull())
     let repo_s=js_string_opt(repo_full.clone())
-    let repo_name=if (try std.text.find(repo_s.clone(),"/")).ok() is .Some(at) {
-        let rb:[u8]=repo_s
-        (try std.text.from_utf8_slice(rb[at+1u64..])).ok()??repo_s.clone()
-    } else {repo_s.clone()}
+    let repo_name=match (try std.text.find(repo_s.clone(),"/")).ok() {
+        .Some(at)=>utf8_slice(repo_s.clone(),at+1u64,repo_s.len),
+        .None=>repo_s.clone(),
+    }
     let sha_s=js_string_opt(head_sha.clone())
-    let sha7=(try std.text.from_utf8_slice(bs_slice(sha_s.clone(),0u64,7u64))).ok()??sha_s.clone()
+    let sha7=js_utf16_prefix(sha_s.clone(),7u64)
     let html_url=prop(.Some(run.clone()),"html_url")
     for pr in pull_requests {
         let pr_sha=prop(prop(.Some(pr.clone()),"head"),"sha")
         if !strict_eq(pr_sha,head_sha.clone()) {continue}
         let pr_number=prop(.Some(pr.clone()),"number")
         let key_full="${ci_prefix(ci_repo.clone(),pr_number)}${file_slug}"
-        let kb:[u8]=key_full
-        let kcut=if kb.len>64u64 {64u64} else {kb.len}
-        let key=(try std.text.from_utf8_slice(kb[..kcut])).ok()??key_full.clone()
+        let key=js_utf16_prefix(key_full.clone(),64u64)
         let verdict=if conc_s=="failure" {"failed"} else {js_string_replace_first(conc_s.clone(),"_"," ")}
         let lc=new_lc(if failed {"ci.failed"} else {"ci.passed"},"PR #${js_string_opt(pr_number.clone())}",.Some(jstr("https://github.com/${repo_s}/pull/${js_string_opt(pr_number)}")))
         if failed {let conclusion_val=or_value(conclusion.clone(),jnull());lc.labels=label_put([],"${key}".clone(),conclusion_val)} else {lc.unset=["${key}".clone()]}
@@ -474,24 +424,12 @@ priv fn workflow_run(body:std.json.Value)->Vec<Found> {
     out
 }
 
-priv fn bs_slice(s:str,start:u64,end:u64)->[u8] {
-    let bs:[u8]=s
-    let e=if end<bs.len {end} else {bs.len}
-    let st=if start<e {start} else {e}
-    bs[st..e]
-}
-
 priv fn js_string_replace_first(s:str,from:str,to:str)->str {
     match (try std.text.find(s.clone(),from)).ok() {
         .Some(at)=>{
-            let bs:[u8]=s
-            let fb:[u8]=from
-            let tb:[u8]=to
-            let out=std.bytes.Bytes.with_capacity(bs.len)
-            out.push_bytes(bs[0u64..at])
-            out.push_bytes(tb)
-            out.push_bytes(bs[at+fb.len..])
-            (try out.into_str()).ok()??s.clone()
+            let prefix=utf8_slice(s.clone(),0u64,at)
+            let suffix=utf8_slice(s.clone(),at+from.len,s.len)
+            "${prefix}${to}${suffix}"
         },
         .None=>s,
     }
@@ -537,9 +475,8 @@ pub fn github_events(delivery_name:str,body_text:str,channel:str)->Vec<std.json.
         let (ch,th)=at(channel.clone(),or_value(repo_id.clone(),jnull()),subj_num.clone())
         let message=jstr(js_string_opt(comment_id))
         let body_field=prop(.Some(comment.clone()),"body")
-        let text=if body_field is .Some(.Str{value:s}) {std.text.trim(s.clone()).clone()} else {""}
-        let action_raw=prop(.Some(body),"action")
-        let action=if is_nullish(action_raw) {""} else {js_string_opt(action_raw)}
+        let text=if body_field is .Some(.Str{value:s}) {js_trim(s.clone())} else {""}
+        let action=match prop(.Some(body.clone()),"action") {.Some(.Str{value:s})=>s.clone(),_=>""}
         if action=="created" {
             if text=="" {return []}
             let events:Vec<std.json.Value>=[]
