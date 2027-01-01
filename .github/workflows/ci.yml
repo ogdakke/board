@@ -64,6 +64,8 @@ jobs:
       has_postgres_suites: ${{ steps.plan.outputs.has_postgres_suites }}
       has_fixtures: ${{ steps.plan.outputs.has_fixtures }}
       fixtures: ${{ steps.plan.outputs.fixtures }}
+      reuse: ${{ steps.reuse.outputs.reuse }}
+      reuse_reason: ${{ steps.reuse.outputs.reuse_reason }}
       plan_artifact_id: ${{ steps.upload-plan.outputs.artifact-id }}
       target_schema: ${{ steps.schema.outputs.schema_target }}
     steps:
@@ -78,15 +80,37 @@ jobs:
         run: |
           python3 .github/scripts/ci_plan.py --out "$RUNNER_TEMP/ci-plan.json" > "$RUNNER_TEMP/ci-plan.out"
           cat "$RUNNER_TEMP/ci-plan.out" >> "$GITHUB_OUTPUT"
+      - name: Check verified exact-SHA candidate reuse
+        id: reuse
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          MAIN_DISPATCH_INPUTS: ${{ toJSON(inputs) }}
+        run: |
+          rm -f "$RUNNER_TEMP/ci-reuse.json" "$RUNNER_TEMP/reuse.out"
+          set +e
+          python3 .github/scripts/ci_reuse.py --plan "$RUNNER_TEMP/ci-plan.json" --root "$PWD" --out "$RUNNER_TEMP/ci-reuse.json" --github-output "$RUNNER_TEMP/reuse.out"
+          rc=$?
+          set -e
+          if [ "$rc" != 0 ] || [ ! -s "$RUNNER_TEMP/reuse.out" ]; then
+            printf 'reuse=false\nreuse_reason=verifier unavailable; running full CI\n' > "$RUNNER_TEMP/reuse.out"
+          fi
+          if [ ! -s "$RUNNER_TEMP/ci-reuse.json" ]; then
+            printf '{"reuse": false, "reason": "verifier unavailable; running full CI"}\n' > "$RUNNER_TEMP/ci-reuse.json"
+          fi
+          cat "$RUNNER_TEMP/reuse.out" >> "$GITHUB_OUTPUT"
       - name: Check target schema approval
         id: schema
         run: python3 .github/scripts/schema_gate.py
       - name: Publish fast plan for audit and metrics
         env:
           TARGET_SCHEMA: ${{ steps.schema.outputs.schema_target }}
+          REUSE_DECISION: ${{ runner.temp }}/ci-reuse.json
         run: |
           python3 - "$RUNNER_TEMP/ci-plan.json" <<'PY'
-          import json, os, sys
+          import json, os, pathlib, sys
           plan = json.load(open(sys.argv[1]))
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           lines = [
@@ -106,6 +130,17 @@ jobs:
               f"- target schema version: `{os.environ.get('TARGET_SCHEMA', 'unknown')}`",
               f"- rules: `{plan['rules']}`",
           ]
+          reuse_path = pathlib.Path(os.environ.get("REUSE_DECISION", ""))
+          if reuse_path.is_file():
+              try:
+                  reuse = json.loads(reuse_path.read_text(encoding="utf-8"))
+                  lines.append(
+                      f"- exact-SHA reuse: `{bool(reuse.get('reuse'))}`; "
+                      f"candidateRunId=`{reuse.get('candidateRunId') or '-'}`; "
+                      f"reason=`{reuse.get('reason') or '-'}`"
+                  )
+              except Exception:
+                  lines.append("- exact-SHA reuse: `false` (decision unavailable)")
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write("\n".join(lines) + "\n")
@@ -115,13 +150,15 @@ jobs:
         id: upload-plan
         with:
           name: plasma-ci-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-plan.json
+          path: |
+            ${{ runner.temp }}/ci-plan.json
+            ${{ runner.temp }}/ci-reuse.json
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
   fixture-queue:
     needs: plan
-    if: needs.plan.outputs.run_build == 'true' && contains(format(',{0},', needs.plan.outputs.fixtures), ',queue,')
+    if: needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' && contains(format(',{0},', needs.plan.outputs.fixtures), ',queue,')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -177,9 +214,17 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-manifest
+        with:
+          name: plasma-fixture-manifest-queue-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-queue/manifest.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
   fixture-intake:
     needs: plan
-    if: needs.plan.outputs.run_build == 'true' && contains(format(',{0},', needs.plan.outputs.fixtures), ',intake,')
+    if: needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' && contains(format(',{0},', needs.plan.outputs.fixtures), ',intake,')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -234,6 +279,14 @@ jobs:
           path: ${{ runner.temp }}/fixture-intake
           if-no-files-found: error
           retention-days: 1
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-manifest
+        with:
+          name: plasma-fixture-manifest-intake-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture-intake/manifest.json
+          if-no-files-found: error
+          retention-days: 7
           compression-level: 0
   native-root-build:
     needs: plan
@@ -317,7 +370,7 @@ jobs:
           key: plasma-blood-pkgs-v2-${{ runner.os }}-${{ hashFiles('package.lock', 'package.blood', 'toolchain/blood.lock') }}
   native-unit-tests:
     needs: plan
-    if: needs.plan.outputs.run_build == 'true'
+    if: needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -535,7 +588,7 @@ jobs:
     needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
     if: |
       always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
+      needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' &&
       contains(format(',{0},', needs.plan.outputs.risk_jobs), ',live-web:sqlite,') &&
       (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
       (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
@@ -561,7 +614,7 @@ jobs:
     needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
     if: |
       always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
+      needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' &&
       contains(format(',{0},', needs.plan.outputs.risk_jobs), ',live-web:postgres,') &&
       (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
       (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
@@ -587,7 +640,7 @@ jobs:
     needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
     if: |
       always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
+      needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' &&
       contains(format(',{0},', needs.plan.outputs.risk_jobs), ',core-domain:sqlite,') &&
       (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
       (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
@@ -613,7 +666,7 @@ jobs:
     needs: [plan, native-root-build, fresh-browser-build, fixture-queue, fixture-intake]
     if: |
       always() && needs.plan.result == 'success' && needs.native-root-build.result == 'success' &&
-      needs.plan.outputs.run_build == 'true' &&
+      needs.plan.outputs.run_build == 'true' && needs.plan.outputs.reuse != 'true' &&
       contains(format(',{0},', needs.plan.outputs.risk_jobs), ',core-domain:postgres,') &&
       (needs.fresh-browser-build.result == 'success' || needs.fresh-browser-build.result == 'skipped') &&
       (needs.fixture-queue.result == 'success' || needs.fixture-queue.result == 'skipped') &&
@@ -642,14 +695,26 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          artifact-ids: ${{ needs.plan.outputs.plan_artifact_id }}
+          path: ${{ runner.temp }}/plan
+          digest-mismatch: error
+          merge-multiple: true
       - name: Verify fast result and publish cache/job metrics
         id: metrics
         env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DISPATCH_INPUTS: ${{ toJSON(inputs) }}
+          PLAN_REUSE: ${{ needs.plan.outputs.reuse }}
+          REUSE_DECISION_FILE: ${{ runner.temp }}/plan/ci-reuse.json
           PLAN_RUN_BUILD: ${{ needs.plan.outputs.run_build }}
           PLAN_DOCS_ONLY: ${{ needs.plan.outputs.docs_only }}
           PLAN_FALLBACK: ${{ needs.plan.outputs.fallback }}

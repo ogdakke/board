@@ -195,4 +195,13 @@ jobs:
           case ",$FIXTURES," in *",intake,"*) EXTRA+=(--fixtures-root "$RUNNER_TEMP/fixture-intake");; esac
           PGARGS=(--pg-native /bin/false)
           if [ "$BACKEND" = postgres ]; then PGARGS=(--pg-native "$D2_PG_NATIVE"); fi
-          python3 .github/scripts/ci_run_suites.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --backend "$BACKEND" --shard "$SHARD" --root "$PWD" --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" "${PGARGS[@]}" --weed /bin/false --libpq-include "$D2_LIBPQ_INCLUDE" --libpq-so "$D2_LIBPQ_SO" --binary-sha256 "$BINARY_SHA" "${EXTRA[@]}"
+          python3 .github/scripts/ci_run_suites.py --plan "$RUNNER_TEMP/ci-plan/ci-plan.json" --backend "$BACKEND" --shard "$SHARD" --root "$PWD" --binary "$RUNNER_TEMP/root-artifact/plasma" --venv "$RUNNER_TEMP/service-auth" --scratch "$RUNNER_TEMP/service-smoke" "${PGARGS[@]}" --weed /bin/false --libpq-include "$D2_LIBPQ_INCLUDE" --libpq-so "$D2_LIBPQ_SO" --binary-sha256 "$BINARY_SHA" --evidence-out "$RUNNER_TEMP/ci-suite-evidence.json" "${EXTRA[@]}"
+      - name: Upload behavior-suite evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: plasma-suite-evidence-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.shard }}-${{ inputs.backend }}
+          path: ${{ runner.temp }}/ci-suite-evidence.json
+          if-no-files-found: ignore
+          retention-days: 7
+          compression-level: 0
