@@ -25,6 +25,7 @@ import pathlib
 import secrets
 import socket
 import sqlite3
+import time
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,29 @@ class McpConnection:
             sc = result.get("structuredContent") or {}
             return str(sc.get("error") or sc.get("code") or "error")
         return None
+
+
+def raw_http_status(port, body, header_lines, timeout=10):
+    lines = [
+        "POST /mcp HTTP/1.1", f"Host: 127.0.0.1:{port}",
+        f"Content-Length: {len(body)}", "Connection: close",
+    ] + list(header_lines)
+    wire = ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+        sock.settimeout(timeout)
+        sock.sendall(wire)
+        data = b""
+        deadline = time.monotonic() + timeout
+        while b"\r\n\r\n" not in data and time.monotonic() < deadline:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+    head = data.split(b"\r\n", 1)[0].decode("latin1")
+    try:
+        return int(head.split()[1]), data[:500]
+    except Exception:
+        return None, data[:500]
 
 
 def sql_one(ctx, statement, params=()):
@@ -505,6 +529,33 @@ def main():
                 return f"rejected {len(invalid)} invalid selectors without writes"
 
             observe("MCP selector rejects malformed/boundary profile names atomically with invalid_profile", mcp_selector_invalid_boundaries)
+
+            def mcp_header_validation():
+                before = sql_one(ctx, "SELECT count(*) FROM messages")
+                bad = McpConnection(ctx.port, owner_auth["token"], {"x-board-profile": "bad name"})
+                r = bad.call_tool("board_post", {
+                    "channel": channel, "text": "invalid mcp header", "idempotencyKey": f"gauge-badhdr-{nonce}",
+                })
+                assert r["http_status"] == 400, f"invalid x-board-profile header status={r['http_status']} raw={r['raw'][:180]}"
+                body = json.dumps({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/list",
+                    "params": {"_meta": META},
+                }, separators=(",", ":")).encode()
+                status, raw = raw_http_status(ctx.port, body, [
+                    "Content-Type: application/json",
+                    "Accept: application/json, text/event-stream",
+                    "MCP-Protocol-Version: 2026-07-28",
+                    "Mcp-Method: tools/list",
+                    "Authorization: Bearer " + owner_auth["token"],
+                    "x-board-profile: one",
+                    "x-board-profile: two",
+                ])
+                assert status == 400, f"duplicate x-board-profile header status={status} raw={raw[:180]!r}"
+                after = sql_one(ctx, "SELECT count(*) FROM messages")
+                assert after == before, "invalid/duplicate MCP header changed state"
+                return {"invalidStatus": r["http_status"], "duplicateStatus": status}
+
+            observe("MCP request rejects invalid or duplicate x-board-profile headers with 400 without writes", mcp_header_validation)
 
             def mcp_selector_valid_boundaries_collision():
                 valid = ["a" * 128, "gauge-nest/child_1", "Gauge-Case", "gauge-case", "gauge", "gauge/child",
