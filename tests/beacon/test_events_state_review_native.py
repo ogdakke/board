@@ -504,9 +504,21 @@ def run_backend(binary, old_binary, venv, revision, scratch, pg_native, backend,
                 team.edit(denied_msg["id"], vc2, 1)
                 allowed_msg = team.post(allowed_ch, "allowed current")
                 agent_vis_token = mcp_enroll(team, "visibility evidence", ["board:read", "events:read"], path=allowed_ch, mask=1)
+                replay_pages = []
                 replay = mcp_tool(team, agent_vis_token, "events_replay", {"start": "retained", "limit": 50})
-                replay_text = json.dumps(replay)
-                assert allowed_msg["id"] in replay_text or allowed_ch in replay_text, replay
+                replay_pages.append(replay)
+                seen_cursors = set()
+                for _ in range(24):
+                    if any(e.get("subject", {}).get("id") == allowed_msg["id"] for page in replay_pages for e in page.get("events", [])):
+                        break
+                    cur = replay.get("cursor")
+                    if cur in seen_cursors:
+                        break
+                    seen_cursors.add(cur)
+                    replay = mcp_tool(team, agent_vis_token, "events_replay", {"cursor": cur, "limit": 50})
+                    replay_pages.append(replay)
+                replay_text = json.dumps(replay_pages)
+                assert allowed_msg["id"] in replay_text, replay_pages
                 assert vc1 not in replay_text and vc2 not in replay_text and denied_msg["id"] not in replay_text, "delegated leak"
                 mcp_tool_error(team, agent_vis_token, "channel_messages", {"channel": "agent-deny-secret"}, "not_found")
                 mcp_tool_error(team, agent_vis_token, "thread_get", {"id": denied_msg["id"]}, "not_found")
@@ -523,7 +535,7 @@ def run_backend(binary, old_binary, venv, revision, scratch, pg_native, backend,
                 assert member_denied["events"] == [] and vc1 not in json.dumps(member_denied) and vc2 not in json.dumps(member_denied), member_denied
                 member_allowed = team.events(browser=member, channel=allowed_ch, last="50", all="true")
                 assert any(e.get("message") and e["message"]["id"] == allowed_msg["id"] for e in member_allowed["events"]), member_allowed
-                metrics["visibility_delegated_narrowed"] = {"allowed_events": len(replay.get("events", [])), "denied_events": 0}
+                metrics["visibility_delegated_narrowed"] = {"pages": len(replay_pages), "allowed_events_seen": True, "denied_events": 0}
 
                 # ---- 4. Size ----
                 old_text = "\x01" * 10000
