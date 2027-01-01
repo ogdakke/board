@@ -219,6 +219,14 @@ priv fn bmention_value(word: Option<str>)->bool {
     }
     false
 }
+priv fn bid_shape(s: str)->bool {
+    let bs:[u8]=s
+    if bs.len!=43u64 {return false}
+    for b in bs {
+        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==45u8||b==95u8) {return false}
+    }
+    true
+}
 priv fn bwith_mentions(args: Vec<str>)->Vec<str> {
     let out: Vec<str> = Vec.new()
     let i=0u64
@@ -253,6 +261,7 @@ priv fn bprobe_words(meta: std.json.Value, args: Vec<str>)->Vec<str> {
         let a=args[i].clone()
         if dash { words.push(a); i+=1u64; continue }
         if a=="--" { dash=true; i+=1u64; continue }
+        if bid_shape(a) { words.push(a); i+=1u64; continue }
         if std.text.starts_with(a, "--") {
             let raw=std.text.strip_prefix(a,"--") ?? ""
             if (try std.text.find(raw,"=")).ok().is_some() { i+=1u64; continue }
@@ -302,6 +311,7 @@ priv fn bexpand_shorts(meta: std.json.Value, argv: Vec<str>)->Vec<str> fails {BF
     for raw in argv {
         if after_dash { out.push(raw.clone()); continue }
         if raw=="--" { after_dash=true; out.push(raw.clone()); continue }
+        if bid_shape(raw.clone()) { out.push(raw.clone()); continue }
         if raw.len()>2u64 && std.text.starts_with(raw,"-") && !std.text.starts_with(raw,"--") {
             let bs:[u8]=raw
             let i=1u64
@@ -444,7 +454,7 @@ priv fn bparse(meta: std.json.Value, argv: Vec<str>)->(Vec<str>, BFlags) fails {
         total+=a.len()
         if total>1_048_576u64 || args.len()>4096u64 { fail bf_usage("The command line is too long.", "invalid_arguments") }
         if !stop && a=="--" { stop=true; pos+=1u64; continue }
-        if stop || a.len()==0u64 || !std.text.starts_with(a,"-") || a=="-" { positional.push(a); pos+=1u64; continue }
+        if stop || a.len()==0u64 || !std.text.starts_with(a,"-") || a=="-" || bid_shape(a.clone()) { positional.push(a); pos+=1u64; continue }
         let name=""; let inline: Option<str>=.None
         if std.text.starts_with(a,"--") {
             let raw=std.text.strip_prefix(a,"--") ?? ""

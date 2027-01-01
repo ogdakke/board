@@ -20,16 +20,40 @@ DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 ATTACHMENT = {"id": "test-attachment", "name": "sample.bin", "type": "application/octet-stream", "size": len(PAYLOAD)}
 
 
+FIELD_TYPES = {
+    "channel": "string", "label": "string", "limit": "integer", "cursor": "string",
+    "id": "string", "prefix": "string", "name": "string", "version": "integer",
+    "description": "string", "schema": "object", "text": "string",
+    "idempotencyKey": "string", "attachments": "array", "labels": "object",
+    "parent": "string", "after": "string", "mediaType": "string", "size": "integer",
+    "sha256": "string",
+}
+OUTPUT_TYPES = {
+    "workspace": "object", "channels": "array", "nextCursor": ["string", "null"],
+    "messages": "array", "root": "object", "replies": "array", "actors": "array",
+    "follows": "array", "task": "object", "schemas": "array", "schema": "object",
+    "created": "boolean", "message_id": "string", "replayed": "boolean",
+    "attachment_id": "string", "transfer": "object", "attachment": "object",
+    "sha256": "string",
+}
+
+
 def tool(name, fields, required, output, read_only, selector=False):
-    def schema(keys, needed):
-        return {"type": "object", "additionalProperties": False, "properties": dict.fromkeys(keys, {}), "required": needed}
+    def schema(keys, needed, types):
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {key: {"type": types[key]} for key in keys},
+            "required": needed,
+        }
 
     input_fields = list(fields) + (["as", "asUser"] if selector else [])
+    input_types = {**FIELD_TYPES, "as": "string", "asUser": "boolean"}
     return {
         "name": name,
         "annotations": {"readOnlyHint": read_only},
-        "inputSchema": schema(input_fields, required),
-        "outputSchema": schema(output, output),
+        "inputSchema": schema(input_fields, required, input_types),
+        "outputSchema": schema(output, output, OUTPUT_TYPES),
     }
 
 
@@ -112,6 +136,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "result": None, "reason": None, "version": 1, "revision": 1,
                 "created_ms": 1, "text": "Test task",
             }
+            attachment = dict(ATTACHMENT, id=message["params"]["arguments"].get("id", ATTACHMENT["id"]))
             structured = {
                 "board_task_get": {"task": task},
                 "board_actors_list": {
@@ -128,7 +153,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "board_workspace_get": {"workspace": {"id": "ws", "slug": "team", "name": "Team", "created_ms": 1}},
                 "board_post": {"message_id": "m", "replayed": False},
                 "board_attachment_upload_url": {"attachment_id": ATTACHMENT["id"], "transfer": transfer},
-                "board_attachment_download_url": {"attachment": ATTACHMENT, "sha256": DIGEST, "transfer": transfer},
+                "board_attachment_download_url": {"attachment": attachment, "sha256": DIGEST, "transfer": transfer},
             }[name]
             result.update(isError=False, content=[{"type": "text", "text": "redacted"}], structuredContent=structured)
         self.json({"jsonrpc": "2.0", "id": message["id"], "result": result})
@@ -214,13 +239,16 @@ class CliTest(unittest.TestCase):
         })
 
     def test_leading_dash_ids_follow_board_flag_rules(self):
-        self.cli("task", "show", "-test-task", code=64, error="usage")
+        self.cli("task", "show", "-x", code=64, error="usage")
         self.cli("task", "show", "--unknown", code=64, error="usage")
-        self.cli("task", "show", "--" + "a" * 41, code=64, error="usage")
         self.cli("task", "show", "--", "-test-task")
         self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "-test-task"})
-        output = self.root / "dash-download"
         old_id = "-" + "a" * 42
+        self.cli("task", "show", old_id)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": old_id})
+        self.cli("task", "show", "--" + "a" * 41)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "--" + "a" * 41})
+        output = self.root / "dash-download"
         self.cli("file", "get", old_id, "--output", output)
         self.assertEqual(output.read_bytes(), PAYLOAD)
 

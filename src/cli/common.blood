@@ -81,8 +81,7 @@ priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
     while pos<args.len() {
         let arg=args[pos].clone()
         if !stop && arg=="--" {stop=true;pos+=1u64;continue}
-        let download_id=words.len()==2u64 && words[0].clone()=="file" && words[1].clone()=="get" && token_shape(arg)
-        if stop || arg=="" || !std.text.starts_with(arg.clone(),"-") || arg=="-" || download_id {
+        if stop || arg=="" || !std.text.starts_with(arg.clone(),"-") || arg=="-" || token_shape(arg) {
             words.push(arg)
         } else if (try std.text.strip_prefix(arg,"--")).ok() is .Some(raw) {
             let key=raw.clone()
