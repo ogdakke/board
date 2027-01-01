@@ -693,6 +693,26 @@ priv fn bprofile_header(flags: BFlags)->str needs {std.sys.Env} fails {BFailure}
     }
     out
 }
+priv fn bbearer_command(name: str)->bool {
+    name=="whoami" || name=="inbox" || name=="grants" || name=="channels" || name=="schemas" || name=="actors" ||
+    name=="read" || name=="post" || name=="reply" || name=="edit" || name=="delete" || name=="react" || name=="label" ||
+    name=="tasks" || name=="tail" || name=="wait"
+}
+priv fn bmissing_command(name: str)->bool {
+    name=="list" || name=="schedule" || name=="schedules" || name=="typing" || name=="sync" || name=="syncs" ||
+    name=="sources" || name=="download" || name=="conformance" || name=="hooks" || name=="hook"
+}
+priv fn bunavailable_reason(name: str)->str {
+    if bbearer_command(name) { "authenticated Board commands need bearer-route support, which is not approved or enabled in this build yet" }
+    else if bmissing_command(name) { "not implemented in this build yet" }
+    else { "" }
+}
+priv fn bbearer_unavailable()->BFailure {
+    bf_class("platform","bearer_routes_unavailable","Board bearer commands aren't available in this build yet: whoami, read, post, tasks and other authenticated commands need bearer-route support approved and enabled before they can run. Nothing was sent to the board.")
+}
+priv fn bnot_available(cmd: str)->BFailure {
+    bf_class("usage","not_available","plasma ${cmd} isn't implemented in this build yet.")
+}
 priv fn bconnect(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails {BFailure} {
     let json=bflag_bool(flags,"json")
     let profile=bprofile_header(flags)?
@@ -734,7 +754,9 @@ priv fn bconnect(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails
     if token=="" {
         fail bf_class("auth", "token_unavailable", "No token to reach the board: set BOARD_TOKEN.")
     }
-    BCtx{json, typed:typed.clone(), flags:flags.clone(), url:.Some(url2.clone()), token, profile, source, warnings:flags.warnings.clone()}
+    let ctx=BCtx{json, typed:typed.clone(), flags:flags.clone(), url:.Some(url2.clone()), token, profile, source, warnings:flags.warnings.clone()}
+    if ctx.token!="" { fail bbearer_unavailable() }
+    ctx
 }
 
 // ---------- help and failures ----------
@@ -803,21 +825,54 @@ priv fn bhelp_text(meta: std.json.Value, key: str)->Option<str> {
         .None=>.None,
     }
 }
+priv fn broot_help(meta: std.json.Value)->Option<str> {
+    let .Some(text)=bhelp_text(meta,"root") else { return .None }
+    let out: Vec<str>=Vec.new()
+    let skipping=false
+    for line in std.text.split(text,"\n") {
+        let bs:[u8]=line
+        let is_cmd=bs.len>2u64 && bs[0]==32u8 && bs[1]==32u8 && bs[2]!=32u8
+        if is_cmd {
+            let rest=std.text.from_utf8_slice(bs[2..])??""
+            let parts=std.text.split(rest," ")
+            let word=if parts.len()>0u64 { parts[0].clone() } else { "" }
+            let cmd=bcommand_canon(meta,word)
+            skipping=bunavailable_reason(cmd)!=""
+            if skipping { continue }
+        } else if skipping {
+            if bs.len==0u64 { skipping=false }
+            else if bs.len>=3u64 && bs[0]==32u8 && bs[1]==32u8 && bs[2]==32u8 { continue }
+            else { skipping=false }
+        }
+        out.push(line.clone())
+    }
+    let joined=std.text.trim_end(std.text.join(out,"\n"))
+    let listing="not available in this build yet:\n  bearer routes not approved: whoami, inbox, grants, channels, schemas, actors, read, post, reply, edit, delete, react, label, tasks, tail, wait\n  not implemented: list, schedule, schedules, typing, sync, syncs, sources, download, conformance, hooks, hook"
+    .Some("${joined}\n\n${listing}")
+}
 priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {
-    if words.len()==0u64 { return bhelp_text(meta,"root") }
+    if words.len()==0u64 { return broot_help(meta) }
     let cmd_name=bcommand_canon(meta,words[0].clone())
     let cmd=bcommand(meta,cmd_name.clone())
     if cmd is .None { return .None }
+    let reason=bunavailable_reason(cmd_name.clone())
     if words.len()>1u64 {
         if cmd is .Some(c) {
             let sub=bsub_canon(c,words[1].clone())
             if bsubcommand(c,sub.clone()) is .Some(_) {
                 let key="${cmd_name} ${sub}"
-                if bhelp_text(meta,key) is .Some(s) { return .Some(s) }
+                if bhelp_text(meta,key) is .Some(s) {
+                    if reason=="" { return .Some(s) }
+                    return .Some("${s}\n\nnot available in this build yet: ${reason}.")
+                }
             }
         }
     }
-    bhelp_text(meta,cmd_name)
+    if bhelp_text(meta,cmd_name) is .Some(s) {
+        if reason=="" { return .Some(s) }
+        return .Some("${s}\n\nnot available in this build yet: ${reason}.")
+    }
+    .None
 }
 
 // ---------- shared formatting ----------
@@ -898,13 +953,13 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
     }
     let cmd=if words.len()>0u64 { words[0].clone() } else { "" }
     if cmd=="" {
-        match bhelp_text(meta,"root") { .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 }, .None=>return 1u8 }
+        match broot_help(meta) { .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 }, .None=>return 1u8 }
     }
     if cmd=="help" {
         let target: Vec<str>=Vec.new()
         for k in 1u64..words.len() { target.push(words[k].clone()) }
         if target.len()==0u64 {
-            match bhelp_text(meta,"root") { .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 }, .None=>return 1u8 }
+            match broot_help(meta) { .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 }, .None=>return 1u8 }
         }
         match bhelp_page(meta,target) {
             .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 },
@@ -944,6 +999,7 @@ priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags
     if cmd=="inbox" { return bcmd_inbox(words,typed,flags)? }
     if cmd=="grants" { return bcmd_grants(words,typed,flags)? }
     if cmd=="help" { return 0u8 }
+    if bmissing_command(cmd) { fail bnot_available(cmd) }
     fail bf_usage("Unknown command ${cmd} for plasma.", "unknown_command")
 }
 

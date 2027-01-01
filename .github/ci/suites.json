@@ -826,26 +826,17 @@
           "{binary}",
           "--scratch",
           "{scratch}"
-        ]
-      ],
-      "postgres": [
-        [
-          "{python}",
-          "tests/atlas/native_cli_profile.py",
-          "--binary",
-          "{binary}",
-          "--scratch",
-          "{scratch}"
         ],
         [
           "{python}",
-          "tests/atlas/cli_local_parity.py",
+          "tests/atlas/cli_entrypoints.py",
           "--binary",
           "{binary}",
           "--scratch",
           "{scratch}"
         ]
-      ]
+      ],
+      "postgres": []
     }
   ],
   "fixtures": [

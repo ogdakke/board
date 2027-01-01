@@ -188,3 +188,32 @@ of Vercel CLI. Existing `plasma client` (MCP entry) remains a separate entry.
    native`, `tests/coordinator/lint_gate.py`, `tests/coordinator/native_cli.py`,
    `u4_cli.py` (SQLite/PostgreSQL), `tests/parity/run.py` official Board CLI
    conformance + pinned Vercel CLI adapter check.
+
+## CI coverage and current slice status
+
+The `atlas-cli` suite in `.github/ci/suites.json` runs only
+`tests/atlas/native_cli_profile.py` (`plasma client` profile transport) and
+the offline top-level scripts `tests/atlas/cli_local_parity.py` and
+`tests/atlas/cli_entrypoints.py` on the SQLite lane. The PostgreSQL lane has
+no `atlas-cli` commands because those three scripts do not touch a database;
+running them there would be duplicate work, not PostgreSQL coverage.
+
+The following live/fixture files exist for later integration evidence but are
+**not run in CI** and must not be counted as passing: `tests/atlas/board_cli_sdk.py`,
+`tests/atlas/cli_access_live.py`, `tests/atlas/cli_agent_swarm_live.py`,
+`tests/atlas/native_cli_profile_live.py`, and
+`tests/atlas/task_event_history_live.py`.
+
+Until Keyring's bearer routes are approved and enabled, authenticated top-level
+Board commands (`whoami`, `inbox`, `grants`, `channels`, `schemas`, `actors`,
+`read`, `post`, `reply`, `edit`, `delete`, `react`, `label`, `tasks`, `tail`,
+`wait`) fail fast with one `bearer_routes_unavailable` message and exit 1
+without sending a request. Help hides unavailable commands from the working
+command listing and labels them as waiting for bearer-route support or not
+implemented.
+
+Entrypoint checks: `deploy/oci/plasma-entrypoint.sh` executes
+`/usr/local/bin/plasma "$@"`, and the OCI Dockerfile default is `CMD ["serve"]`;
+neither relies on `--help` or `--version`. The repository references
+`plasmactl` only as a consumer of the OCI artifact in `docs/ci/jobs.md`; no
+in-repo plasmactl step invokes `plasma --help` or `plasma --version`.

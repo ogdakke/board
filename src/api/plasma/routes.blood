@@ -41,7 +41,6 @@ priv const TYPING_START: u32 = 22037u32
 priv const TYPING_LIST: u32 = 22038u32
 priv const EVENTS_ROUTE: u32 = 22039u32
 priv const INBOX_EVENTS_ROUTE: u32 = 22040u32
-priv const DISCOVERY_ROUTE: u32 = 22121u32
 priv const ME_ROUTE: u32 = 22122u32
 
 priv const LIST_BOARD_GRANTS: u32 = 22111u32
@@ -56,11 +55,10 @@ priv const GET_SCHEMA: u32 = 22118u32
 priv const CREATE_SCHEMA: u32 = 22119u32
 
 pub fn owns(route_id: u32) -> bool {
-    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||route_id==EVENTS_ROUTE||route_id==INBOX_EVENTS_ROUTE||route_id==DISCOVERY_ROUTE||route_id==ME_ROUTE||(route_id>=LIST_BOARD_GRANTS&&route_id<=EXPLAIN_BOARD_GRANT)||(route_id>=LIST_SCHEMAS&&route_id<=CREATE_SCHEMA)
+    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||route_id==EVENTS_ROUTE||route_id==INBOX_EVENTS_ROUTE||route_id==ME_ROUTE||(route_id>=LIST_BOARD_GRANTS&&route_id<=EXPLAIN_BOARD_GRANT)||(route_id>=LIST_SCHEMAS&&route_id<=CREATE_SCHEMA)
 }
 
 pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
-    add_route(mut b,.Get,"/workspaces/{workspace}",DISCOVERY_ROUTE,0u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/me",ME_ROUTE,0u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/grants/explain",EXPLAIN_BOARD_GRANT,0u64)?
     add_route(mut b,.Post,"/workspaces/{workspace}/grants/batch",BATCH_BOARD_GRANTS,262144u64)?

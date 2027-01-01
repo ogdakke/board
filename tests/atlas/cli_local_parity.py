@@ -49,12 +49,16 @@ def main():
 
     def help_tree():
         r = run("root-help", ["help"], expect=0)
-        for word in ("whoami", "channels", "tasks", "grants", "wait", "tail", "inbox", "schemas"):
-            assert word in r.stdout, (word, r.stdout[:400])
+        assert "usage: plasma <command>" in r.stdout, r.stdout[:400]
+        assert "not available in this build yet:" in r.stdout, r.stdout[:600]
+        assert "bearer routes not approved:" in r.stdout and "not implemented:" in r.stdout, r.stdout[:900]
+        assert "\n  tasks create " not in r.stdout and "\n  grants create " not in r.stdout and "\n  sync " not in r.stdout, r.stdout[:900]
         tasks = run("tasks-help", ["help", "tasks"], expect=0).stdout
         assert "tasks run" in tasks and "tasks claim" in tasks and "--state" in tasks, tasks[:500]
+        assert "not available in this build yet: authenticated Board commands need bearer-route support" in tasks, tasks[-300:]
         grants = run("grants-help", ["help", "grants", "create"], expect=0).stdout
         assert "--user" in grants and "--can" in grants and "--lock-me-out" in grants, grants[:500]
+        assert "not available in this build yet: authenticated Board commands need bearer-route support" in grants, grants[-300:]
     check("root, tasks and grants help pages", help_tree)
 
     def parse_recovery():
@@ -92,18 +96,21 @@ def main():
         assert "error: No board to use." in r.stderr and "warning:" not in r.stderr, r.stderr
     check("bare --mentions warning in JSON result and silent in non-JSON", bare_mentions_warning)
 
-    def usage_validation():
+    def bearer_gate():
         env = {"BOARD_URL": "http://127.0.0.1:9/workspaces/test", "BOARD_TOKEN": "pbt_" + "x" * 43}
-        r = run("tasks-run-needs-dash", ["tasks", "run", "t1", "--json"], env=env, expect=2)
-        doc = json.loads(r.stderr.strip())
-        assert doc["reason"] == "missing_arguments" and "after --" in doc["message"], doc
-        r = run("reply-missing-id", ["reply", "--json"], env=env, expect=2)
-        doc = json.loads(r.stderr.strip())
-        assert doc["reason"] == "missing_arguments", doc
-        r = run("channels-create-missing", ["channels", "create", "--json"], env=env, expect=2)
-        doc = json.loads(r.stderr.strip())
-        assert doc["reason"] == "missing_arguments", doc
-    check("local argument validation for authenticated commands", usage_validation)
+        for label, argv in (("read", ["read", "dev", "--json"]), ("write", ["post", "dev", "hello", "--json"]), ("tasks", ["tasks", "--json"])):
+            r = run(f"bearer-gate-{label}", argv, env=env, expect=1)
+            assert r.stdout == "", (label, r.stdout)
+            doc = json.loads(r.stderr.strip())
+            assert doc["reason"] == "bearer_routes_unavailable", (label, doc)
+            msg = doc["message"].lower()
+            assert "bearer-route support" in msg and "nothing was sent" in msg, (label, doc)
+            for bad in ("login", "credential", "unauthorized", "accept your"):
+                assert bad not in msg, (label, bad, doc)
+        human = run("bearer-gate-human", ["whoami"], env=env, expect=1)
+        assert human.stderr.strip().startswith("error: Board bearer commands aren't available"), human.stderr
+        assert "login" not in human.stderr.lower() and "credential" not in human.stderr.lower(), human.stderr
+    check("authenticated commands fail fast with one clear bearer-route message", bearer_gate)
 
     print(json.dumps({"ok": True, "checks": rows}, indent=2))
 
