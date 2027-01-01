@@ -324,6 +324,7 @@
     },
     {
       "id": "events-beacon",
+      "shard": "live-web",
       "paths": [
         "^src/events/",
         "^src/contracts/events/",
