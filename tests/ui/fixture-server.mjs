@@ -22,7 +22,7 @@ const replies={r1:[
 const longReplies=Array.from({length:130},(_,i)=>msg("long-"+(i+1),"engineering","Long reply "+(i+1),{re:"long-thread",thread:"long-thread",author:agent,by:{actor:"agent-1"}}));
 const secondary=[msg("other-1","research","Private second workspace fixture",{author:agent,by:{actor:"agent-1"}})]
 const summary=(m)=>({message:m,replies:(replies[m.id]??[]).length,last:(replies[m.id]??[]).at(-1)??null});
-const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask"];
+const operations=["channels","threads","searchThreads","message","tasks","inboxItems","actors","posted","post","edit","delete","label","markInboxItem","snoozeInboxItem","removeInboxItem","follow","unfollow","follows","attachment","uploadAttachment","createTask","claimTask","renewTask","releaseTask","completeTask","failTask","blockTask","unblockTask","reopenTask","assignTask","setTaskNeeds","cancelTask"];
 let inbox={unread:2,snoozed:null,removed:false},uploads=0;const following=new Set(),uploaded=new Map();
 let signed=true,inject=true,sessionOverride=null,delayWorkspace=false;
 const recorded=[];
@@ -40,9 +40,46 @@ function reply(res,data,status=200){res.writeHead(status,{"Content-Type":"applic
 function failure(res,status,code){reply(res,{error:{code,message:"Fixture refusal"}},status)}
 export async function makeFixture(){
   let staleChannelCursor=false,staleChannelRejected=false;
+  let typing=[],typingPosts=[],typingFailure=null;
+  const sockets=new Set();
+  let boardGrants=[{id:"default",principals:[{kind:"all-users"},{kind:"all-apps"}],can:{"*":"all"},capped:false,by:null,at:null}],grantSeq=0;
+  const grantView=(g)=>({...g,principals:g.principals.map(p=>p.kind==="user"?{kind:"user",userId:p.userId,email:null}:p.kind==="app"?{kind:"app",clientId:p.clientId,name:null}:p)});
+  const grantInput=(p)=>p.kind==="user"?{kind:"user",userId:p.userId}:p.kind==="app"?{kind:"app",clientId:p.app??p.clientId,name:null}:{kind:p.kind};
+  const sameGrantPrincipal=(a,b)=>a.kind===b.kind&&(a.kind==="user"?a.userId===b.userId:a.kind==="app"?a.clientId===b.clientId:true);
   const server=createServer(async(req,res)=>{
     const u=new URL(req.url,"http://127.0.0.1"),pathname=u.pathname;
-    recorded.push({path:pathname,method:req.method,query:u.search});
+    recorded.push({path:pathname,method:req.method,query:u.search,at:Date.now()});
+    if(pathname==="/fixture/w1/grants"||pathname.startsWith("/fixture/w1/grants/")||pathname.startsWith("/fixture/w2/grants")){
+      if(!signed)return failure(res,401,"unauthorized");
+      if(pathname.startsWith("/fixture/w2/"))return failure(res,403,"forbidden");
+      if(req.method==="GET"&&pathname==="/fixture/w1/grants")return reply(res,{grants:boardGrants.map(grantView)});
+      if(req.method==="GET"&&pathname==="/fixture/w1/grants/explain"){
+        const channel=u.searchParams.get("channel")??"";const matched=boardGrants.filter(g=>Object.keys(g.can).some(p=>p==="*"||p===channel||p.endsWith("/")&&(channel.startsWith(p)||channel+"/"===p)));
+        const can=new Set();for(const g of matched)for(const [p,v] of Object.entries(g.can)){if(p==="*"||p===channel||p.endsWith("/")&&(channel.startsWith(p)||channel+"/"===p)){const verbs=v==="all"?["read","post","react","label","sync","manage"]:v;for(const x of verbs)can.add(x)}}
+        return reply(res,{channel,pattern:matched.length?Object.keys(matched[0].can)[0]:null,over:matched.length?["*"]:[],level:matched.length?"group":null,grants:matched.map(grantView),capped:false,can:[...can]});
+      }
+      if(req.method==="POST"){
+        if(req.headers["x-board-csrf"]!=="fixture-only-csrf")return failure(res,403,"forbidden");
+        let b="";for await(const chunk of req)b+=chunk;let body;try{body=JSON.parse(b)}catch{return failure(res,400,"invalid_request")}
+        if(pathname==="/fixture/w1/grants"){
+          if(!Array.isArray(body.principals)||!body.principals.length||typeof body.can!=="object"||!body.can||!Object.keys(body.can).length)return failure(res,400,"invalid_grant");
+          const made={id:"grant-"+(++grantSeq),principals:body.principals.map(grantInput),can:body.can,capped:false,by:actor.id,at:stamp};boardGrants.push(made);return reply(res,{grant:grantView(made)});
+        }
+        const m=pathname.match(/^\/fixture\/w1\/grants\/([^/]+)\/(update|revoke)$/);if(!m)return failure(res,404,"not_found");
+        const g=boardGrants.find(x=>x.id===decodeURIComponent(m[1]));if(!g)return failure(res,404,"grant_not_found");
+        if(m[2]==="revoke"){if(body.lockMeOut!==true&&(g.id==="default"||g.can["*"]==="all"&&g.principals.some(p=>p.kind==="all-users")))return failure(res,409,"grant_lockout");boardGrants=boardGrants.filter(x=>x!==g);return reply(res,{revoked:true})}
+        if(m[2]==="update"&&body.lockMeOut!==true){
+          const nextCan=body.can??g.can;
+          const givesManage=Object.entries(nextCan).some(([,v])=>v==="all"||Array.isArray(v)&&v.includes("manage"));
+          if(g.id==="default"&&!givesManage)return failure(res,409,"grant_lockout");
+        }
+        if(body.can){if(typeof body.can!=="object"||!body.can||!Object.keys(body.can).length)return failure(res,400,"invalid_grant");g.can=body.can}
+        if(Array.isArray(body.remove)){g.principals=g.principals.filter(p=>!body.remove.some(r=>sameGrantPrincipal(p,grantInput(r))));if(!g.principals.length)return failure(res,400,"grant_empty")}
+        if(Array.isArray(body.add)){for(const r of body.add){const p=grantInput(r);if(!g.principals.some(x=>sameGrantPrincipal(x,p)))g.principals.push(p)}}
+        g.by=actor.id;g.at=stamp;return reply(res,{grant:grantView(g)});
+      }
+      return failure(res,404,"not_found");
+    }
     if(pathname==="/fixture/session"){return reply(res,sessionOverride??(signed?{state:"signedIn",actor,workspaces:[{id:"w1",name:"Studio",apiBase:"/fixture/w1",operations},{id:"w2",name:"Research",apiBase:"/fixture/w2",operations:["channels","threads","message"]}],csrf:"fixture-only-csrf",signOutUrl:"/fixture/sign-out"}:{state:"signedOut",providers:[{id:"google",issuer:"https://accounts.google.com",signInUrl:"/fixture/sign-in"}],signInUrl:"/fixture/sign-in",csrf:"fixture-only-csrf"}))}
     if(pathname==="/fixture/sign-in"){
       if(req.method!=="POST"||req.headers["x-board-csrf"]!=="fixture-only-csrf")return failure(res,403,"forbidden")
@@ -65,12 +102,16 @@ export async function makeFixture(){
           const file={id:"upload-"+(++uploads),name,type:req.headers["content-type"],size};uploaded.set(file.id,file);return reply(res,file)
         }
         let b="";for await(const chunk of req)b+=chunk;let body;try{body=JSON.parse(b)}catch{return failure(res,400,"invalid_request")}
+        const typingMatch=resource.match(/^\/messages\/([^/]+)\/typing$/)
+        if(typingMatch){typingPosts.push({id:decodeURIComponent(typingMatch[1]),body});return reply(res,{targets:[]})}
+        const labelMatch=resource.match(/^\/messages\/([^/]+)\/labels$/)
+        if(labelMatch){const m=[...data,...Object.values(replies).flat()].find(x=>x.id===decodeURIComponent(labelMatch[1]));if(!m)return failure(res,404,"message_not_found");for(const [k,want] of Object.entries(body.if??{})){const had=(m.labels??{})[k];if(want===null?had!==undefined:had!==want)return failure(res,409,"label_conflict")}for(const k of body.unset??[]){if(typeof k!=="string")return failure(res,400,"invalid_request");delete (m.labels??={})[k]}for(const [k,v] of Object.entries(body.set??{})){if(typeof v!=="string")return failure(res,400,"invalid_request");(m.labels??={})[k]=v}return reply(res,{ok:true})}
         const attachments=(body.attachments??[]).map(id=>uploaded.get(id));if(attachments.includes(undefined))return failure(res,404,"attachment_not_found")
         if(resource==="/messages"){
           // The creation key is the message ID: a repeated key returns what was already written.
           const seen=[...data,...Object.values(replies).flat()].find(m=>m.id===body.id);if(seen)return reply(res,{message:seen});
-          if(body.channel&&(body.text||attachments.length)){data.unshift(msg(body.id,body.channel,body.text,{attachments}));return reply(res,{message:data[0]})}
-          if(body.re&&(body.text||attachments.length)){const root=data.find(r=>r.id===body.re)||data.find(r=>replies[r.id]?.some(x=>x.id===body.re));if(!root)return failure(res,404,"not_found");const r=msg(body.id,root.channel,body.text,{attachments,thread:root.thread,re:root.id,replyTo:body.re===root.id?null:body.re});(replies[root.id]??=[]).push(r);return reply(res,{message:r})}return failure(res,400,"invalid_request")}
+          if(body.channel&&(body.text||attachments.length)){data.unshift(msg(body.id,body.channel,body.text,{attachments,labels:body.labels??{}}));return reply(res,{message:data[0]})}
+          if(body.re&&(body.text||attachments.length)){const root=data.find(r=>r.id===body.re)||data.find(r=>replies[r.id]?.some(x=>x.id===body.re));if(!root)return failure(res,404,"not_found");const r=msg(body.id,root.channel,body.text,{attachments,labels:body.labels??{},thread:root.thread,re:root.id,replyTo:body.re===root.id?null:body.re});(replies[root.id]??=[]).push(r);return reply(res,{message:r})}return failure(res,400,"invalid_request")}
         if(resource.startsWith("/me/inbox/")){
           const action=resource.slice(10),target=body.thread??body.channel
           if(action==="follow"){following.add(target);return reply(res,{follow:body})}
@@ -85,15 +126,68 @@ export async function makeFixture(){
         if(resource==="/tasks"){
           const created=msg(body.id,body.channel,body.text,{task:{state:"ready",epoch:0,owner:actor.id,for:null,needs:[],claim:null}});data.push(created);return reply(res,{message:created})
         }
-        const taskMatch=resource.match(/^\/tasks\/([^/]+)\/(claim|renew|complete|release)$/)
+        const taskMatch=resource.match(/^\/tasks\/([^/]+)\/(claim|renew|complete|release|fail|block|assign|needs|cancel|reopen|unblock)$/)
         if(taskMatch){const root=data.find(r=>r.id===taskMatch[1]);if(!root?.task)return failure(res,404,"not_found");const action=taskMatch[2];
+          const changed=()=>reply(res,{task:root,message:root});
           if(action==="claim"){const until=new Date(Date.now()+900000).toISOString();root.task={...root.task,state:"claimed",epoch:root.task.epoch+1,claim:{actor:actor.id,until}};return reply(res,{claim:{epoch:root.task.epoch,token:"fixture-secret-claim-proof",until}})}
+          if(action==="assign"){
+            if(!Object.prototype.hasOwnProperty.call(body??{},"for"))return failure(res,400,"invalid_request");
+            if(body.for!==null&&(typeof body.for!=="string"||!body.for.trim()))return failure(res,400,"invalid_request");
+            if(!["waiting","ready","claimed","blocked"].includes(root.task.state))return failure(res,409,"task_finished");
+            root.task={...root.task,for:body.for??null};return changed();
+          }
+          if(action==="needs"){
+            if(!Array.isArray(body?.needs)||!body.needs.every(x=>typeof x==="string"&&x.trim()))return failure(res,400,"invalid_request");
+            if(root.task.state==="claimed")return failure(res,409,"task_claimed");
+            if(!["waiting","ready","blocked"].includes(root.task.state))return failure(res,409,"task_finished");
+            const waiting=body.needs.some(dep=>data.find(r=>r.id===dep)?.task?.state!=="completed");
+            root.task={...root.task,needs:[...new Set(body.needs)],...(root.task.state==="blocked"?{}:{state:waiting?"waiting":"ready"})};return changed();
+          }
+          if(action==="cancel"){
+            if(typeof body?.reason!=="string"||!body.reason.trim())return failure(res,400,"invalid_request");
+            if(["completed","canceled"].includes(root.task.state))return failure(res,409,"task_finished");
+            root.task={...root.task,state:"canceled",reason:body.reason,claim:null};return changed();
+          }
+          if(action==="reopen"){
+            if(root.task.state!=="failed")return failure(res,409,"task_finished");
+            root.task={...root.task,state:"ready",reason:null,claim:null};return changed();
+          }
+          if(action==="unblock"){
+            if(root.task.state!=="blocked")return failure(res,409,"task_finished");
+            root.task={...root.task,state:root.task.needs?.length?"waiting":"ready",reason:null,blocked:null};return changed();
+          }
+          if(action==="block"&&(body?.epoch===undefined&&body?.token===undefined)){
+            if(typeof body?.reason!=="string"||!body.reason.trim())return failure(res,400,"invalid_request");
+            if(root.task.state==="claimed")return failure(res,409,"task_claimed");
+            if(root.task.state==="blocked")return failure(res,409,"task_blocked");
+            if(!["waiting","ready"].includes(root.task.state))return failure(res,409,"task_finished");
+            root.task={...root.task,state:"blocked",reason:body.reason,claim:null,blocked:{kind:body.kind??null}};return changed();
+          }
+          if(action!=="renew"&&action!=="complete"&&action!=="release"&&action!=="fail"&&action!=="block")return failure(res,400,"invalid_request");
           if(body.token!=="fixture-secret-claim-proof"||body.epoch!==root.task.epoch)return failure(res,409,"claim_lost");
           if(action==="renew")root.task={...root.task,claim:{...root.task.claim,until:new Date(Date.parse(root.task.claim.until)+900000).toISOString()}};
           if(action==="complete"||action==="release")root.task={...root.task,state:action==="complete"?"completed":"ready",claim:null,result:body.result??null};
-          return reply(res,{message:root})
+          if(action==="fail"){
+            if(typeof body?.reason!=="string"||!body.reason.trim())return failure(res,400,"invalid_request");
+            root.task={...root.task,state:"failed",reason:body.reason,claim:null};
+          }
+          if(action==="block"){
+            if(typeof body?.reason!=="string"||!body.reason.trim())return failure(res,400,"invalid_request");
+            root.task={...root.task,state:"blocked",reason:body.reason,claim:null,blocked:{kind:body.kind??null}};
+          }
+          return changed();
         }
         return failure(res,501,"unsupported_feature")
+      }
+      if(resource==="/typing"){
+        if(typingFailure){
+          const headers={"Content-Type":"application/json","Cache-Control":"no-store"};
+          if(typingFailure.retryAfter!==undefined)headers["Retry-After"]=String(typingFailure.retryAfter);
+          res.writeHead(typingFailure.status??503,headers);
+          res.end(JSON.stringify({error:{code:typingFailure.code??"unavailable",message:"Fixture refusal"}}));
+          return;
+        }
+        const channel=u.searchParams.get("channel")??"";const rows=typing.filter(e=>!channel||e.channel===channel||(channel.endsWith("/")&&e.channel.startsWith(channel)));return reply(res,{typing:rows,cursor:JSON.stringify(rows)})
       }
       if(resource==="/actors"){const channel=u.searchParams.get("channel");if(w!=="w1"||!["engineering","general","product/design","ops"].includes(channel))return failure(res,404,"channel_not_found");const prefix=(u.searchParams.get("prefix")??"").toLowerCase(),id=u.searchParams.get("id");const list=[{id:"person-1",name:"Alex Morgan",handle:"alex",kind:"person",verified:true},{id:"agent-1",name:"Build worker",handle:"build",kind:"agent",verified:true}];return reply(res,{actors:list.filter(a=>(!id||id===a.id)&&(!prefix||a.name.toLowerCase().includes(prefix)||a.handle.includes(prefix))),next:null})}
       if(resource.startsWith("/posts/")){const key=decodeURIComponent(resource.slice(7)),m=[...data,...data.flatMap(r=>replies[r.id]??[])].find(r=>r.id===key&&r.by?.actor===actor.id);return m?reply(res,{message:m}):failure(res,404,"post_not_found")}
@@ -102,10 +196,9 @@ export async function makeFixture(){
         const next=w==="w1"&&staleChannelCursor&&!staleChannelRejected?"stale-cursor":null
         return reply(res,{channels:w==="w1"?[{path:"engineering"},{path:"general"},{path:"product/design"},{path:"ops"}]:[{path:"research"}],cursor:"cursor",next})
       }
-      if(resource==="/threads"){if(w==="w1"&&delayWorkspace)await new Promise(r=>setTimeout(r,300));const filtered=data.filter(x=>(!u.searchParams.get("channel")||x.channel===u.searchParams.get("channel"))&&(!u.searchParams.get("text")||x.text.toLowerCase().includes(u.searchParams.get("text").toLowerCase())));return reply(res,{threads:filtered.map(summary),cursor:"cursor",older:null})}
-      if(resource==="/tasks"){const s=u.searchParams.get("state");return reply(res,{tasks:data.filter(r=>r.task&&(s==="all"||s==="open"&&["ready","waiting","claimed","blocked"].includes(r.task.state)||s===r.task.state)).map(summary),cursor:"cursor"})}
-      if(resource==="/me/inbox/follows"){const target=u.searchParams.get("thread")??u.searchParams.get("channel");return reply(res,{follows:following.has(target)?[{channel:target}]:[],older:null})}
-      if(resource==="/me/inbox"){
+      if(resource==="/threads"){if(w==="w1"&&delayWorkspace)await new Promise(r=>setTimeout(r,300));const labelExprs=u.searchParams.getAll("label");const matchesLabel=(x)=>labelExprs.every(expr=>{const [k,rest]=expr.split("=");const labels=x.labels??{};if(rest===undefined)return Object.prototype.hasOwnProperty.call(labels,k);return rest.split("|").includes(labels[k])});const filtered=data.filter(x=>(!u.searchParams.get("channel")||x.channel===u.searchParams.get("channel"))&&(!u.searchParams.get("text")||x.text.toLowerCase().includes(u.searchParams.get("text").toLowerCase()))&&matchesLabel(x));return reply(res,{threads:filtered.map(summary),cursor:"cursor",older:null})}
+      if(resource==="/tasks"){const s=u.searchParams.get("state");const labelExprs=u.searchParams.getAll("label"),ch=u.searchParams.get("channel"),owner=u.searchParams.get("owner"),forWho=u.searchParams.get("for");const matchesLabel=(x)=>labelExprs.every(expr=>{const [k,rest]=expr.split("=");const labels=x.labels??{};if(rest===undefined)return Object.prototype.hasOwnProperty.call(labels,k);return rest.split("|").includes(labels[k])});return reply(res,{tasks:data.filter(r=>r.task&&(s==="all"||s==="open"&&["ready","waiting","claimed","blocked"].includes(r.task.state)||s===r.task.state)&&(!ch||r.channel===ch)&&(!owner||r.task.owner===owner)&&(!forWho||r.task.for===forWho)&&matchesLabel(r)).map(summary),cursor:"cursor"})}
+      if(resource==="/me/inbox/follows"){const target=u.searchParams.get("thread")??u.searchParams.get("channel");if(u.searchParams.get("limit")||u.searchParams.get("before")){if(target)return failure(res,400,"invalid_request");const list=[...following].map(t=>data.some(m=>m.id===t)?{kind:"thread",thread:t,by:"asked",at:stamp}:{kind:t.endsWith("/")?"subtree":"channel",channel:t,by:"asked",at:stamp});return reply(res,{follows:u.searchParams.get("before")?[]:list,older:null})}const isThread=data.some(m=>m.id===target);return reply(res,{follows:following.has(target)?[{kind:isThread?"thread":"channel",...(isThread?{thread:target}:{channel:target}),by:"asked",at:stamp}]:[],older:null})}      if(resource==="/me/inbox"){
         const shown=!inbox.removed&&(u.searchParams.get("snoozed")==="true"?!!inbox.snoozed:!inbox.snoozed&&(u.searchParams.get("unread")!=="true"||inbox.unread>0))
         return reply(res,{items:shown?[{thread:"r1",message:null,first:roots.find(r=>r.id==="r1"),last:replies.r1.at(-1),unread:inbox.unread,unreadTask:null,reasons:["mention","thread"],snoozed:inbox.snoozed,at:stamp}]:[],unread:!inbox.removed&&!inbox.snoozed&&inbox.unread?1:0,older:null})
       }
@@ -118,6 +211,7 @@ export async function makeFixture(){
     try{let bytes=await readFile(path.join(dist,file));if(file==="index.html"&&inject)bytes=bytes.toString().replace("</head>",'<meta name="board-session-endpoint" content="/fixture/session"></head>');
       res.writeHead(200,{"Content-Type":MIME[path.extname(file)]??"application/octet-stream","Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(bytes)
     }catch{res.writeHead(404).end()}
-  });await new Promise(r=>server.listen(0,"127.0.0.1",r));
-  return {origin:"http://127.0.0.1:"+server.address().port,setStaleChannelCursor:v=>{staleChannelCursor=v;staleChannelRejected=false},changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}
-}
+  });
+  server.on("connection",socket=>{sockets.add(socket);socket.on("close",()=>sockets.delete(socket))});
+  await new Promise(r=>server.listen(0,"127.0.0.1",r));
+  return {origin:"http://127.0.0.1:"+server.address().port,setStaleChannelCursor:v=>{staleChannelCursor=v;staleChannelRejected=false},setTypingFailure:v=>{typingFailure=v},connections:()=>sockets.size,setTyping:v=>{typing=v},typingPosts:()=>typingPosts,changeMessage:(id,patch)=>{const t=[...roots,...Object.values(replies).flat()].find(x=>x.id===id);Object.assign(t,patch);t.revision+=1},recorded,addRoot:(id,channel,text,opts)=>roots.push(msg(id,channel,text,opts)),setSnooze:until=>{inbox={unread:0,snoozed:until,removed:false}},stream:{count:()=>streamIds.length,lastIds:()=>[...streamIds],send:text=>{for(const r of streams)r.write(text)},end:()=>{for(const r of streams.splice(0))r.end()},refuse:status=>{streamRefusal=status}},close:()=>new Promise(r=>server.close(r)),setSigned:v=>signed=v,setInject:v=>inject=v,setSession:v=>sessionOverride=v,setDelay:v=>delayWorkspace=v}}

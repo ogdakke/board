@@ -21,12 +21,10 @@ def main():
     require(sha(a.binary)==a.sha256,'binary mismatch')
     sys.path.insert(0,str(a.repo/'tests/perf'));import bench
     # Keep this diagnostic about public auth admission (not the transport
-    # connection ceiling). A 100 MiB request envelope reserves only five
-    # connections under the 512 MiB aggregate budget; the six independent
-    # TCP workers below would otherwise exercise transport resets instead of
-    # the 429 category controls. Auth requests need only a small envelope.
-    # This explicit fixture setting gives 16 connections / 8 operations;
-    # the production 100 MiB default and its separate overload tests remain.
+    # connection ceiling). The connection pool is 16 for any valid request
+    # envelope; auth requests need only a small body envelope. This explicit
+    # fixture setting keeps the diagnostic focused on 429 category controls,
+    # with transport/body overload covered by attachment_conn.py.
     request_bytes=32*1024*1024;burst_workers=6
     report={'candidate':a.revision,'binarySha256':a.sha256,'status':'inconclusive','fixtureRequestBytes':request_bytes,'burstWorkers':burst_workers,'observations':[]}
     def save():a.out.write_text(json.dumps(report,indent=2)+'\n')

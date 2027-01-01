@@ -203,13 +203,15 @@ priv fn handle_inbox(c:Config,req:http.Request,p:plasma.auth.accounts.Principal,
             reply(200u16,"{\"ok\":true}")
         },
         CREATE_TASK_BATCH=>{
-            let v=body(req,["channel","tasks","id"],["request"],1048576u64)?
+            let v=body(req,["channel","tasks","id","request"],[],1048576u64)?
+            let request=optional(v,"request")?
+            if request is .Some(r) {if !valid_key(r,128u64) {fail Error.InvalidRequest}}
             let x=(try v.get("tasks")).ok() ?? fail Error.InvalidRequest
             let .List{items}=x else {fail Error.InvalidRequest}
             if items.len()>plasma.tasks.BATCH_MAX {fail plasma.tasks.Error.BatchTooLarge}
             let tasks:Vec<plasma.tasks.BatchTask>=[]
             for it in items.view_of() {tasks.push(batch_task(it)?)}
-            let made=plasma.tasks.create_batch(who,rid,ws,required(v,"channel")?,tasks,idem(req,v)?)?
+            let made=plasma.tasks.create_batch(who,rid,ws,required(v,"channel")?,tasks,idem(req,v)?,request)?
             w.begin_object();w.key("tasks");w.begin_array()
             let said:Vec<plasma.interactions.Mentioned>=[]
             let i=0u64

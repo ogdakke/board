@@ -2,11 +2,17 @@ namespace plasma.runtime.limits
 
 // Shared checked derivation for check-config and the real startup path.
 // Limit *decoded request body reservations*, not the whole process RSS.
+// Keep a browser-usable pool of connections regardless of the body cap. The
+// aggregate decoded request body budget is enforced per request at head time
+// in plasma.runtime.http.Control, not by rejecting idle/long-poll sockets.
+// Agreed listener budget with the SSE branch: 16 request connections here;
+// its 16 stream connections and 8 headroom slots make 40 native slots total,
+// fitting the 768 MiB production container beside a 512 MiB body budget.
+pub const REQUEST_CONNECTIONS: u64 = 16u64;
+
 pub fn connections_for(max_request_bytes: u64) -> Option<u64> {
     if max_request_bytes < 1024u64 || max_request_bytes > 104_857_600u64 { return .None }
-    let count = 536_870_912u64 / max_request_bytes
-    if count == 0u64 { return .None }
-    .Some(if count < 16u64 { count } else { 16u64 })
+    .Some(REQUEST_CONNECTIONS)
 }
 
 pub fn for_server(s: plasma.runtime.config.ServerConfig) -> Option<plasma.runtime.http.Limits> {
@@ -25,16 +31,16 @@ pub fn for_server(s: plasma.runtime.config.ServerConfig) -> Option<plasma.runtim
     if l.valid() { .Some(l) } else { .None }
 }
 
-test "aggregate decoded request budget caps 100 MiB file body at five connections" {
+test "connection pool stays at least sixteen within request body budget" {
     assert connections_for(33_554_432u64) == .Some(16u64)
-    assert connections_for(67_108_864u64) == .Some(8u64)
-    assert connections_for(33_554_433u64) == .Some(15u64)
+    assert connections_for(67_108_864u64) == .Some(16u64)
+    assert connections_for(33_554_433u64) == .Some(16u64)
     assert connections_for(1024u64) == .Some(16u64)
     assert connections_for(1023u64) == .None
-    assert connections_for(104_857_600u64) == .Some(5u64)
+    assert connections_for(104_857_600u64) == .Some(16u64)
     assert connections_for(104_857_601u64) == .None
-    let bad = plasma.runtime.http.Limits { max_request_bytes: 104_857_600u64, max_connections: 6u64, max_operations: 5u64 }
+    let bad = plasma.runtime.http.Limits { max_request_bytes: 104_857_600u64, max_connections: 257u64, max_operations: 5u64 }
     assert !bad.valid()
-    let good = plasma.runtime.http.Limits { max_request_bytes: 104_857_600u64, max_connections: 5u64, max_operations: 5u64 }
+    let good = plasma.runtime.http.Limits { max_request_bytes: 104_857_600u64, max_connections: 16u64, max_operations: 8u64 }
     assert good.valid()
 }
