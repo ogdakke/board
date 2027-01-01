@@ -105,8 +105,9 @@ A root can carry at most 64 labels (`MAX_LABELS` in
 does not truncate per root, so a root with more labels than an arbitrary
 per-row read limit cannot be misjudged.
 
-Verification evidence for candidate 2a (merged main `852bce7`, working tree
-with the 2a review fixes below):
+Verification evidence for candidate 2a (intake artifact/tests built after
+merging main `852bce7` and the review fixes; the final branch also merges
+main `1461e05` normally before the local preflight and push):
 
 - Snooze-limit test proof: `test_board_inbox_snooze_beyond_two_years` now
   uses 1100 days (beyond the old 730-day cap). Against the exact main
@@ -124,5 +125,12 @@ with the 2a review fixes below):
   plus Relay's updated channel/post status test.
 - SQLite H1: 7/7 passed (18.0s).
 - PostgreSQL 18.7 TLS/SCRAM `tests/intake/pg_native.py`: 8/8 passed (43.1s).
+- Bulk root-label page cost (501 labelled rows, filter matches none so the
+  500-row look returns `{items: [], older: non-null}` without item-view
+  rendering; 5 runs each, median/max ms): SQLite before (per-row label query,
+  artifact `21d97e1e98a05448d8bb2bb0a54b34f19df11766339ef1ff7b25dc948d853373`)
+  137.1/147.9 -> after (bulk query, artifact `a2579e17c5694d903950dc1f61bb88691dacd7e8d0c35dd47244bce5163e1789`)
+  97.8/102.4; PostgreSQL 18.7 before 282.1/293.5 -> after 200.4/213.4.
+  `tests/intake/inbox_label_cost.py` is the measurement script.
 - No `src/api/plasma/plasma.blood` or `src/mcp/tools/tools.blood` change and no
   route pin update are part of 2a.
