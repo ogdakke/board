@@ -549,6 +549,138 @@ class QueueBase(base):
             self.assertEqual(claimed["task"]["id"], tid)
             cancel_member(tid)
 
+    def test_task_adoption_label_permission_and_codes(self):
+        h, ws, g, ch, other = self.setup_m4()
+        inv = self.invite(h, ws, email="member@example.invalid")
+        member = self.finish(self.begin("invite", inv["token"], ws), "member")
+
+        def message(who, **kw):
+            return self.assert_ok(self.admin("fixture_message", who, ws, **kw))["message_id"]
+
+        def adopt(who, root, **kw):
+            return self.admin("fixture_adopt", who, ws, task_id=root, **kw)
+
+        def task_counts():
+            return tuple(self.sql(f"SELECT count(*) FROM {t}")[0][0]
+                         for t in ("tasks", "task_dependencies", "events"))
+
+        def task_rows(root):
+            return self.sql("SELECT count(*) FROM tasks WHERE root_message_id=?", (root,))[0][0]
+
+        # A member with channel label converts another member's root; the task
+        # belongs to the caller and the root message keeps its author and text.
+        root = message(h, operation="post", path="general", text="owner root for member")
+        adopted = self.assert_ok(adopt(member, root))["oauth"]
+        self.assertEqual((adopted["task"]["id"], adopted["task"]["owner"],
+                          adopted["task"]["by"], adopted["task"]["state"]),
+                         (root, member["actor"], member["actor"], "ready"))
+        self.assertEqual(self.sql("SELECT actor_id,text,deleted FROM messages WHERE message_id=?", (root,)),
+                         [(h["actor"], "owner root for member", False)])
+
+        # Only label is needed (no post permission) once the extra task.create
+        # consume is not applied to adoption.
+        label_only_root = message(h, operation="post", path="general", text="label only root")
+        label_only = self.assert_ok(adopt(member, label_only_root, can="general=label"))["oauth"]
+        self.assertEqual((label_only["task"]["id"], label_only["task"]["owner"]),
+                         (label_only_root, member["actor"]))
+
+        # The same conversion with a claim in the same write.
+        claim_root = message(h, operation="post", path="general", text="claimed adopt root")
+        claimed = self.assert_ok(adopt(member, claim_root, claim=True, ttl=60000))["oauth"]
+        self.assertEqual((claimed["task"]["id"], claimed["task"]["owner"],
+                          claimed["task"]["state"], claimed["task"]["claim"]["actor"]),
+                         (claim_root, member["actor"], "claimed", member["actor"]))
+        self.assertIsNotNone(claimed["claim"])
+        self.assertEqual(len(claimed["claim"]["token"]), 43)
+        self.assertEqual(claimed["claim"]["task"]["id"], claim_root)
+
+        # A same-write claim cannot wait on unfinished needs and cannot assign
+        # another of the caller's own profiles: both roll back to a plain root.
+        prerequisite = self.assert_ok(self.admin(
+            "profile_task_create", h, ws, profile=None, path="general", text="unfinished prerequisite"))["oauth"]
+        waiting_root = message(h, operation="post", path="general", text="waiting adopt root")
+        before = task_counts()
+        r = adopt(member, waiting_root, claim=True, needs_ids=[prerequisite["id"]])
+        self.assertEqual(r["error"], "task_waiting")
+        self.assertEqual(task_counts(), before)
+        self.assertEqual(task_rows(waiting_root), 0)
+        other_profile = member["actor"] + "+other"
+        assigned_root = message(h, operation="post", path="general", text="assigned adopt root")
+        before = task_counts()
+        r = adopt(member, assigned_root, claim=True, assigned=other_profile)
+        self.assertEqual(r["error"], "task_assigned")
+        self.assertEqual(task_counts(), before)
+        self.assertEqual(task_rows(assigned_root), 0)
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?", (other_profile,))[0][0], 0)
+
+        # Without label forbids even the caller's own message and writes nothing.
+        no_label_root = message(h, operation="post", path="general", text="no label root")
+        before = task_counts()
+        r = adopt(member, no_label_root, can="general=read,post,react")
+        self.assertEqual(r["error"], "forbidden")
+        self.assertEqual(task_counts(), before)
+        self.assertEqual(task_rows(no_label_root), 0)
+        own_root = message(member, operation="post", path="general", text="member own root")
+        before = task_counts()
+        r = adopt(member, own_root, can="general=read,post,react")
+        self.assertEqual(r["error"], "forbidden")
+        self.assertEqual(task_counts(), before)
+        self.assertEqual(task_rows(own_root), 0)
+
+        # A channel the member cannot see answers 404 and writes nothing.
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?", (ws, other))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)", (ws, other, h["actor"]))
+        hidden_root = message(h, operation="post", path="hidden", text="hidden adopt root")
+        before = task_counts()
+        r = adopt(member, hidden_root)
+        self.assertEqual(r["error"], "message_not_found")
+        self.assertEqual(task_counts(), before)
+        self.assertEqual(task_rows(hidden_root), 0)
+        before = task_counts()
+        r = adopt(member, "missing-root-message")
+        self.assertEqual(r["error"], "message_not_found")
+        self.assertEqual(task_counts(), before)
+
+        # Reply, deleted message and an existing task use Board's codes.
+        reply = message(h, operation="reply", task_id=no_label_root, text="a reply is not a task root")
+        before = task_counts()
+        r = adopt(member, reply)
+        self.assertEqual(r["error"], "invalid_request")
+        self.assertEqual(task_counts(), before)
+        self.assertEqual(task_rows(reply), 0)
+        doomed = message(h, operation="post", path="general", text="deleted adopt root")
+        self.assert_ok(self.admin("fixture_message", h, ws, operation="delete", task_id=doomed))
+        before = task_counts()
+        r = adopt(member, doomed)
+        self.assertEqual(r["error"], "message_deleted")
+        self.assertEqual(task_counts(), before)
+        self.assertEqual(task_rows(doomed), 0)
+        existing_root = message(h, operation="post", path="general", text="existing task root")
+        self.assert_ok(adopt(member, existing_root))
+        before = task_counts()
+        r = adopt(member, existing_root)
+        self.assertEqual(r["error"], "already_a_task")
+        self.assertEqual(task_counts(), before)
+        self.assertEqual(task_rows(existing_root), 1)
+
+        # New-root task idempotent replay stays intact.
+        tok = self.issue_scope(h, ws, g, m4.SCOPES)
+        replay_args = {"channel": "general", "text": "replay root", "idempotencyKey": "adopt-replay-root"}
+        first = self.ok(tok, "task_create", replay_args)
+        again = self.ok(tok, "task_create", replay_args)
+        self.assertFalse(first["replayed"])
+        self.assertTrue(again["replayed"])
+        self.assertEqual(first["task"]["id"], again["task"]["id"])
+
+        # The converter owns the task, not the original root message.
+        r = self.admin("fixture_message", member, ws, operation="edit", task_id=root, text="hijacked")
+        self.assertEqual(r["error"], "forbidden")
+        r = self.admin("fixture_message", member, ws, operation="delete", task_id=root)
+        self.assertEqual(r["error"], "forbidden")
+        self.assertEqual(self.sql("SELECT actor_id,text,deleted FROM messages WHERE message_id=?", (root,)),
+                         [(h["actor"], "owner root for member", False)])
+
+
 class QueueSqlite(QueueBase, unittest.TestCase):
     pass
 

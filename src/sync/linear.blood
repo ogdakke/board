@@ -1,0 +1,118 @@
+namespace plasma.sync
+
+// Pure Linear webhook signature verification, replay window and payload field
+// parsing. No network, database, route or runtime wiring lives in this file.
+
+priv fn parse_i64(s:str) -> Option<i64> {
+    let t=std.text.trim(s.clone())
+    if t.len==0u64 || t.len>20u64 {return .None}
+    let bs:[u8]=t
+    let i=0u64
+    let neg=false
+    if bs[0u64]==45u8 {neg=true;i=1u64}
+    if i>=bs.len {return .None}
+    let n=0i64
+    while i<bs.len {
+        let d=bs[i].to_u32()
+        if d<48u32 || d>57u32 {return .None}
+        if n > 922337203685477580i64 {return .None}
+        n=n*10i64+(d-48u32).to_i64()
+        i+=1u64
+    }
+    .Some(if neg {-n} else {n})
+}
+
+// Linear's HMAC covers the raw body, including its webhookTimestamp (Unix
+// milliseconds), but not the separate linear-timestamp header. Pinned
+// @linear/sdk 76.0.0 LinearWebhookClient prefers that header over body
+// webhookTimestamp and rejects |now - chosen timestamp| > 60,000 ms
+// (dist/webhooks-Bbhy0Mv8.mjs:142-145,175-190). Because the unsigned header
+// could let a captured delivery be replayed with a fresh header, we are
+// deliberately stricter: require a fresh webhookTimestamp from the signed body
+// always, and if a header is present require it to be fresh as well.
+pub fn linear_body_timestamp(body:str) -> Option<i64> {
+    let parsed=(try std.json.Value.parse(body.clone())).ok()
+    let .Some(v)=parsed else {return .None}
+    match cfield(v,"webhookTimestamp") {.Some(x)=>x.as_i64(),.None=>.None}
+}
+
+pub fn linear_timestamp_fresh(timestamp_ms:Option<i64>,now_ms:i64) -> bool {
+    let .Some(ts)=timestamp_ms else {return false}
+    let diff=if now_ms>=ts {now_ms-ts} else {ts-now_ms}
+    diff<=60000i64
+}
+
+pub fn linear_webhook_fresh(header_raw:Option<str>,body:str,now_ms:i64) -> bool {
+    let .Some(body_ts)=linear_body_timestamp(body) else {return false}
+    if !linear_timestamp_fresh(.Some(body_ts),now_ms) {return false}
+    match header_raw {
+        .None=>true,
+        .Some(h)=>linear_timestamp_fresh(parse_i64(h),now_ms),
+    }
+}
+
+// Linear sends lowercase hex HMAC-SHA256 of the raw body in Linear-Signature;
+// accepting uppercase hex as well is deliberate (hex digits are
+// case-insensitive and all providers share the same constant-time verifier).
+pub fn linear_signature_check(cfg:LinearConfig,sig_raw:Option<str>,timestamp_raw:Option<str>,body:str,now_ms:i64) -> bool needs {Native} {
+    let .Some(sig)=sig_raw else {return false}
+    if sig.len!=64u64 {return false}
+    if !hmac_ok(cfg.webhook_secret,body.clone(),sig) {return false}
+    linear_webhook_fresh(timestamp_raw,body,now_ms)
+}
+
+// Pinned Board passes a raw Linear comment body through unchanged
+// (sync/linear.ts:170-175; issue description at :138-143), so a literal
+// `@[actor]` would become an exact board mention (contract/mentions.ts:16,37-63).
+pub fn linear_board_text(raw:str) -> str {
+    let trimmed=std.text.trim(raw.clone()).clone()
+    neutralize_mentions(trimmed)
+}
+
+pub fn linear_find_team(cfg:LinearConfig,team:str) -> Option<ChannelPair> {
+    let want=std.text.lower(team)
+    for pair in cfg.teams {
+        let ext=pair.external.clone()
+        if std.text.starts_with(ext,"#") {continue}
+        if std.text.lower(ext)==want {return .Some(pair.clone())}
+    }
+    .None
+}
+
+pub fn linear_author(user:std.json.Value) -> PlatformAuthor {
+    let id=str_from(user.clone(),"id")
+    let name=str_from(user.clone(),"name")
+    let display=str_from(user.clone(),"displayName")
+    let url=str_from(user.clone(),"url")
+    let handle=if (try std.text.find(url.clone(),"/profiles/")).ok() is .Some(at) {
+        let bs:[u8]=url
+        (try std.text.from_utf8_slice(bs[at+10u64..])).ok()??""
+    } else if display!="" {display.clone()} else if name!="" {name.clone()} else {"unknown"}
+    let shown=if name!="" {name.clone()} else if display!="" {display.clone()} else {handle.clone()}
+    let avatar0=str_from(user.clone(),"avatarUrl")
+    let avatar:Option<str>=if valid_https_url(avatar0.clone()) {.Some(avatar0)} else {.None}
+    let ty=str_from(user.clone(),"type")
+    let is_bot=ty!="" && ty!="user"
+    let uid=if id!="" {id.clone()} else if handle!="" {handle.clone()} else {"unknown"}
+    PlatformAuthor{id:"linear:user:${uid}",handle:handle.clone(),name:shown,avatar:avatar,is_bot:is_bot,person:.None}
+}
+
+pub fn linear_team_from_identifier(identifier:str) -> str {
+    let bs:[u8]=identifier
+    for i in 0u64..bs.len {
+        if bs[i]==45u8 {
+            return (try std.text.from_utf8_slice(bs[..i])).ok()??""
+        }
+    }
+    ""
+}
+
+pub fn linear_team_of_url(u:str) -> str {
+    let needle="/issue/"
+    if (try std.text.find(u.clone(),needle)).ok() is .Some(at) {
+        let bs:[u8]=u
+        let rest=(try std.text.from_utf8_slice(bs[at+needle.len..])).ok()??""
+        return linear_team_from_identifier(rest.clone())
+    }
+    ""
+}

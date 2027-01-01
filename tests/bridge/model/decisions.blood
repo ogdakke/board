@@ -1,0 +1,182 @@
+namespace plasma.sync.model
+
+priv fn entries()->Vec<Entry> {[Entry{key:"slack",platform:"slack"},Entry{key:"git",platform:"github"}]}
+priv fn author(id:str,person:Option<str>)->Author fails {Error} {author_for("project-a",entries(),.Some("slack"),id,person,false)?}
+priv fn origin()->Origin {Origin{channel:.Some("slack:C"),thread:"slack:C:t",message:"m1"}}
+priv fn joined()->Target {Target{id:"slack:C:t",kind:.Thread,external:.Some("slack:C:t")}}
+priv fn destination()->Target {Target{id:"slack:D",kind:.Channel}}
+priv fn external()->ExternalMessage {ExternalMessage{thread:"slack:D:t",message:"m2"}}
+
+test "external identity is scoped to the importer, not displayed person" {
+    records_access(true,false)?
+    assert (try {records_access(true,true)?}).err()==.Some(Error.Narrowed)
+    assert (try {records_access(false,false)?}).err()==.Some(Error.Forbidden)
+    let a=author("slack:user:alice",.Some("local:person"))?
+    assert a.actor=="project-a+slack:user:alice"&&a.principal=="project-a"&&a.profile=="slack:user:alice"&&a.platform=="slack"
+    assert a.person==.Some("local:person")&&a.actor!="local:person"&&a.principal!="local:person"
+    let current=author("slack:user:alice",.None)?
+    assert current.person.is_none()&&same_author(a,current)
+    let other=author_for("project-b",entries(),.None,"slack:user:alice",.Some("local:person"),false)?
+    assert !same_author(a,other)&&other.actor=="project-b+slack:user:alice"
+    let another=author_for("project-a",entries(),.None,"git:user:alice",.None,false)?
+    assert another.platform=="github"&&!same_author(a,another)
+}
+test "sync cannot impersonate authenticated people or unrelated keys" {
+    let all:Vec<Entry>=[Entry{key:"vercel",platform:"test"},Entry{key:"oidc",platform:"test"},Entry{key:"local",platform:"test"},Entry{key:"board",platform:"test"},Entry{key:"github",platform:"test"},Entry{key:"slack",platform:"slack"}]
+    for id in ["vercel:user:alice","oidc:x","local:x","board:x","github:repo:secret"] {
+        assert (try {author_for("project-a",all,.None,id,.None,false)?}).err()==.Some(Error.BadAuthor)
+    }
+    assert (try {author_for("project-a",entries(),.None,"slack:existing-signed-user",.None,true)?}).err()==.Some(Error.BadAuthor)
+    assert (try {author("slack2:user:alice",.None)?}).err()==.Some(Error.Forbidden)
+    assert (try {author("git:user:alice",.None)?}).err()==.Some(Error.Forbidden)
+    assert (try {author_for("project-a",[],.None,"slack:user:alice",.None,false)?}).err()==.Some(Error.Forbidden)
+    assert (try {author("slack:user:alice",.Some("local:person+profile"))?}).err()==.Some(Error.BadPerson)
+    assert (try {author("slack:user:alice",.Some(""))?}).err()==.Some(Error.BadPerson)
+}
+test "imported closed exact prose mentions use owner and preserve length fallback" {
+    assert imported_mention("project-a",entries(),"slack:user:bob")==.Some("@[project-a+slack:user:bob]")
+    assert imported_mention("project-a",entries(),"git:user:bob")==.Some("@[project-a+git:user:bob]")
+    assert imported_mention("project-a",entries(),"slack2:user:bob").is_none()
+    assert imported_mention("project-a",entries(),"local:user:bob").is_none()
+    let long="";for i in 0u64..5000u64 {long.push("😀")}
+    assert units(long)==10000u64
+    assert mention_text("old",long)==long&&mention_text("old","${long}x")=="old"
+}
+test "import replay is own exact author and authorized location, not new text or origin" {
+    let a=author("slack:user:alice",.Some("local:person"))?
+    let root=Place{channel:"general"}
+    let old=Landed{id:"m1",author:a.clone(),place:root.clone()}
+    let updated=author("slack:user:alice",.None)?
+    assert replay(.Some(old.clone()),updated,root)?==.Some("m1")
+    assert replay(.None,a,root)?==.None
+    assert (try {replay(.Some(old.clone()),a,Place{channel:"other"})?}).err()==.Some(Error.DuplicateId)
+    assert (try {replay(.Some(old.clone()),a,Place{channel:"general",re:.Some("root")})?}).err()==.Some(Error.DuplicateId)
+    let nested=Place{channel:"general",re:.Some("root"),reply_to:.Some("reply-a")}
+    let old_reply=Landed{id:"m2",author:a.clone(),place:nested.clone()}
+    assert replay(.Some(old_reply.clone()),a,nested)?==.Some("m2")
+    assert (try {replay(.Some(old_reply),a,Place{channel:"general",re:.Some("root"),reply_to:.Some("reply-b")})?}).err()==.Some(Error.DuplicateId)
+    let other=author("slack:user:bob",.Some("local:person"))?
+    assert (try {replay(.Some(old),other,root)?}).err()==.Some(Error.DuplicateId)
+}
+test "origin claims are exact root or authorized reply and never transfer owners" {
+    let o=origin()
+    let root=claim_origin("project-a",.Some("slack"),o,"board-thread",.None,.None,.None)?
+    assert root.thread_claim==.Some(o.thread.clone())&&root.copy.owner=="project-a"&&root.copy.target==o.thread
+    assert root.locations==[ExternalMessage{thread:o.thread.clone(),message:o.message.clone()}]
+    let reply=claim_origin("project-a",.Some("slack"),o,"board-thread",.Some("board-thread"),.Some("board-thread"),.None)?
+    assert reply.thread_claim.is_none()
+    assert (try {claim_origin("project-a",.Some("slack"),o,"new",.None,.Some("board-thread"),.None)?}).err()==.Some(Error.AlreadySynced)
+    assert (try {claim_origin("project-a",.Some("slack"),o,"other",.Some("other"),.Some("board-thread"),.None)?}).err()==.Some(Error.AlreadySynced)
+    assert (try {claim_origin("project-a",.Some("slack"),o,"board-thread",.Some("board-thread"),.None,.None)?}).err()==.Some(Error.NotSynced)
+    assert (try {claim_origin("project-a",.Some("slack"),o,"board-thread",.Some("board-thread"),.Some("board-thread"),.Some("existing"))?}).err()==.Some(Error.AlreadySynced)
+    assert (try {claim_origin("project-a",.None,o,"new",.None,.None,.None)?}).err()==.Some(Error.BadOrigin)
+}
+test "precise subthread claims additionally project the grouped lookup alias" {
+    let o=origin();o.subthread=.Some("slack:C:t:review")
+    let p=claim_origin("project-a",.Some("slack"),o,"board-thread",.Some("board-thread"),.Some("board-thread"),.None)?
+    assert p.copy.location.thread=="slack:C:t:review"&&p.copy.target=="slack:C:t"
+    assert p.locations==[ExternalMessage{thread:"slack:C:t:review",message:"m1"},ExternalMessage{thread:"slack:C:t",message:"m1"}]
+    o.subthread=.Some("slack:C:other:review")
+    assert (try {claim_origin("project-a",.Some("slack"),o,"t",.None,.None,.None)?}).err()==.Some(Error.BadOrigin)
+    o.subthread=.Some("slack2:C:t:review")
+    assert (try {claim_origin("project-a",.Some("slack"),o,"t",.None,.None,.None)?}).err()==.Some(Error.BadOrigin)
+    o=origin();o.channel=.Some("git:C")
+    assert (try {claim_origin("project-a",.Some("slack"),o,"t",.None,.None,.None)?}).err()==.Some(Error.BadOrigin)
+}
+test "thread receipt joins one root; channel destination may serve many roots" {
+    let j=joined();let d=destination()
+    assert attach_target(j,"first",false,.None)?
+    assert !attach_target(j,"first",true,.Some("first"))?
+    assert (try {attach_target(j,"second",false,.Some("first"))?}).err()==.Some(Error.AlreadySynced)
+    assert attach_target(d,"second",false,.Some("first"))?
+    assert !backfill_target(j.kind)&&backfill_target(d.kind)
+}
+test "delivery receipt associates resolved root, exact copy and owner" {
+    let d=destination();let ext=external()
+    let root=delivery_receipt("project-a",entries(),"t1","m1",true,d,true,ext,.None,.None)?
+    assert root.thread_claim==.Some(ext.thread.clone())&&root.copy.owner=="project-a"&&root.copy.target==d.id
+    assert root.locations==[ext.clone()]
+    d.external=.Some("slack:D:t")
+    let sub=ExternalMessage{thread:"slack:D:t:review",message:"comment"}
+    let p=delivery_receipt("project-a",entries(),"t1","reply",false,d,true,sub,.Some("t1"),.None)?
+    assert p.thread_claim.is_none()&&p.locations==[sub.clone(),ExternalMessage{thread:"slack:D:t",message:"comment"}]
+    let retry=delivery_receipt("project-a",entries(),"t1","reply",false,d,true,sub,.Some("t1"),.Some("reply"))?
+    assert retry==p
+    assert (try {delivery_receipt("project-a",entries(),"t1","reply",false,d,true,sub,.Some("other"),.None)?}).err()==.Some(Error.AlreadySynced)
+    assert (try {delivery_receipt("project-a",entries(),"t1","reply",false,d,true,sub,.None,.Some("other-message"))?}).err()==.Some(Error.AlreadySynced)
+    assert (try {delivery_receipt("project-a",entries(),"t1","reply",false,d,false,sub,.None,.None)?}).err()==.Some(Error.NotTarget)
+    assert (try {delivery_receipt("project-a",[],"t1","reply",false,d,true,sub,.None,.None)?}).err()==.Some(Error.Forbidden)
+    assert (try {delivery_receipt("project-a",entries(),"t1","reply",false,d,true,ExternalMessage{thread:"slack2:D:t",message:"m"},.None,.None)?}).err()==.Some(Error.BadOrigin)
+    assert copy_visible(p.copy,"project-a",true)&&!copy_visible(p.copy,"project-b",true)&&!copy_visible(p.copy,"project-a",false)
+    assert p.copy.files==.Unknown
+    assert copy_files(p.copy,"project-b",.Some(["file"]))?==p.copy
+    let filed=copy_files(p.copy,"project-a",.Some(["file"]))?
+    assert filed.files==.Stored(["file"])
+    assert copy_files(filed,"project-a",.None)?.files==.Refused
+    assert copy_files(filed,"project-a",.Some([]))?.files==.Stored([])
+    assert (try {copy_files(filed,"project-a",.Some([""]))?}).err()==.Some(Error.BadAttachment)
+}
+test "noSync stored flag is independent of root and outbound suppressed by live root and source" {
+    assert !no_sync(.None)&&!no_sync(.Some(false))&&no_sync(.Some(true))
+    let target=joined()
+    for root_deleted in [false,true] {for root_flag in [false,true] {for deleted in [false,true] {for flag in [false,true] {
+        assert deliver_post(root_deleted,root_flag,deleted,flag,.None,.None,target)==(!root_deleted&&!root_flag&&!deleted&&!flag)
+    }}}}
+    assert !deliver_post(false,false,false,false,.Some("slack"),.None,target)
+    assert !deliver_post(false,false,false,false,.None,.Some(target.id.clone()),target)
+    assert deliver_post(false,false,false,false,.Some("slack2"),.None,target)
+    assert deliver_post(false,false,false,false,.Some("git"),.None,target)
+    assert deliver_post(false,false,false,false,.Some("slack:C"),.None,target)
+}
+test "external inbox dedup and FIFO lanes are scoped to workspace owner key and thread" {
+    let (a,lane)=inbox_identity("ws1","project-a","slack","event","slack:C","slack:C:t",.None)?
+    let (retry,new_lane)=inbox_identity("ws1","project-a","slack","event","slack:C","slack:C:t",.None)?
+    assert retry==a&&new_lane==lane
+    let (next,same_lane)=inbox_identity("ws1","project-a","slack","event2","slack:C","slack:C:t",.None)?
+    assert next!=a&&same_lane==lane
+    let (other,other_lane)=inbox_identity("ws1","project-a","slack","event3","slack:C","slack:C:other",.None)?
+    assert other!=a&&other_lane!=lane
+    let (tenant,tenant_lane)=inbox_identity("ws2","project-a","slack","event","slack:C","slack:C:t",.None)?
+    let (owner,owner_lane)=inbox_identity("ws1","project-b","slack","event","slack:C","slack:C:t",.None)?
+    let (key,key_lane)=inbox_identity("ws1","project-a","git","event","git:C","git:C:t",.None)?
+    assert tenant!=a&&tenant_lane!=lane&&owner!=a&&owner_lane!=lane&&key!=a&&key_lane!=lane
+    let max="";for i in 0u64..150u64 {max.push("😀")}
+    assert units(max)==300u64
+    let (ok,_)=inbox_identity("ws1","project-a","slack",max,"slack:C","slack:C:t",.Some("slack:C:t:sub"))?
+    assert ok.id==max
+    assert (try {inbox_identity("ws1","project-a","slack","${max}x","slack:C","slack:C:t",.None)?}).err()==.Some(Error.BadInbox)
+    assert (try {inbox_identity("ws1","project-a","slack","","slack:C","slack:C:t",.None)?}).err()==.Some(Error.BadInbox)
+    assert (try {inbox_identity("ws1","project-a","slack","id","slack2:C","slack:C:t",.None)?}).err()==.Some(Error.BadInbox)
+    assert (try {inbox_identity("ws1","project-a","slack","id","slack:C","slack:C:t",.Some("git:C:t:sub"))?}).err()==.Some(Error.BadInbox)
+}
+test "link file association cap counts distinct copied files and already carried files" {
+    assert copied_files(8u64,["copy1","copy1","copy2"])?==["copy1","copy2"]
+    assert (try {copied_files(9u64,["copy1","copy1","copy2"])?}).err()==.Some(Error.BadAttachment)
+    assert (try {copied_files(11u64,[])?}).err()==.Some(Error.BadAttachment)
+    assert copied_files(10u64,[])?==[]
+}
+
+test "sync registration follows ordinary watcher registry permissions and limits" {
+    register_entries(entries(),[],true,true,false)?
+    register_entries([],[],true,false,false)?
+    assert (try {register_entries(entries(),[],true,false,false)?}).err()==.Some(Error.Forbidden)
+    assert (try {register_entries([],[],false,true,false)?}).err()==.Some(Error.Forbidden)
+    assert (try {register_entries(entries(),[],true,true,true)?}).err()==.Some(Error.Narrowed)
+    assert (try {register_entries(entries(),["git"],true,true,false)?}).err()==.Some(Error.KeyTaken)
+    assert (try {register_entries([Entry{key:"",platform:"slack"}],[],true,true,false)?}).err()==.Some(Error.BadKey)
+    assert (try {register_entries([Entry{key:"slack",platform:""}],[],true,true,false)?}).err()==.Some(Error.BadKey)
+    let many:Vec<Entry>=[];for i in 0u64..32u64 {many.push(Entry{key:"k${i}",platform:"test"})}
+    register_entries(many,[],true,true,false)?
+    many.push(Entry{key:"overflow",platform:"test"})
+    assert (try {register_entries(many,[],true,true,false)?}).err()==.Some(Error.BadKey)
+}
+
+test "special sync watcher receives exactly upstream message changes and new targets" {
+    for k in ["message.posted","message.edited","message.deleted","reaction.added","reaction.removed","labels.changed","thread.synced"] {
+        assert sync_match(k,true,true,true)
+        assert !sync_match(k,false,true,true)&&!sync_match(k,true,false,true)&&!sync_match(k,true,true,false)
+    }
+    for k in ["message.synced","message.files_synced","message.sync_failed","task.created","task.ready","task.renewed","channel.renamed","inbox.changed","unknown"] {
+        assert !sync_match(k,true,true,true)
+    }
+}

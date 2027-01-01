@@ -334,6 +334,7 @@ def parse_suite_summary(output: str) -> dict:
 
 
 TOOL_TIMEOUT = 10.0
+DEFAULT_PRIORITY = 5.0
 VENV_IMPORT_CHECK = "import cryptography, psycopg, requests, boto3"
 PRODUCT_PREFIXES = ("src/", "toolchain/", "skills/")
 
@@ -793,7 +794,8 @@ def main(argv=None) -> int:
     parser.add_argument("--chromium", type=pathlib.Path)
     parser.add_argument("--blood-cache", type=pathlib.Path, default=pathlib.Path.home() / ".cache/blood")
     parser.add_argument("--npm-cache", type=pathlib.Path, default=pathlib.Path.home() / ".npm")
-    parser.add_argument("--priority", type=float, default=0.0, help="shared heavy queue priority")
+    parser.add_argument("--priority", type=float, default=DEFAULT_PRIORITY,
+                        help="shared heavy queue priority (default 5; 10 only for the named release lane)")
     parser.add_argument("--from-suite", "--resume-from", dest="from_suite",
                         help="resume from a named selected suite; only cached passes from the same commit and binary hash are reused")
     parser.add_argument("--no-heavy", action="store_true", help="skip shared heavy admission (unit tests only)")

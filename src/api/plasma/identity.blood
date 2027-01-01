@@ -1,20 +1,5 @@
 namespace plasma.api.plasma
 
-// Who the caller is and where the board is, as Vercel Board's client asks.
-priv fn discovery(c:Config,req:http.Request,ws:str)->http.Response fails {Error} {
-    let _=query(req,[],[])?
-    let url="${c.admin.google.public_origin}/workspaces/${ws}"
-    let w=std.json.Writer.new()
-    w.begin_object()
-    w.field_str("version",WIRE_VERSION);w.field_str("url",url);w.field_str("audience",url)
-    w.field_null("team_id");w.field_null("project_id")
-    w.key("sync");w.begin_array();w.end_array()
-    w.end_object()
-    reply(200u16,w.finish())
-}
-// The Vercel Board release whose HTTP protocol these routes follow.
-priv const WIRE_VERSION:str="0.89.0"
-
 priv fn me(p:plasma.auth.accounts.Principal,rid:str,ws:str)->http.Response needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.db.sqlite.Error,sql.Error} {
     let who=plasma.workspaces.identity(p,rid,ws)?
     let w=std.json.Writer.new()

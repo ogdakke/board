@@ -191,14 +191,32 @@ priv fn pg_verify_history(id:u64,plan:Vec<Migration>) -> u64 needs {sql.Db,Nativ
     }
     if exists!=1 {fail Error.SchemaMismatch}
     let rr=try {pg_rows(id,"SELECT version,driver,left(checksum,65),applied_ms FROM public.schema_migrations ORDER BY version LIMIT 129",[])?} catch {_=>fail Error.SchemaMismatch}
-    if rr.items.len()>plan.len() {fail Error.NewerAt {current:rr.items.len().to_i64(),app:plan.len().to_i64()}}
-    if rr.items.len()==0u64 {fail Error.SchemaMismatch}
-    for i in 0u64..rr.items.len() {
+    let count=rr.items.len()
+    if count==0u64 {fail Error.SchemaMismatch}
+    let matched=if count<plan.len() {count} else {plan.len()}
+    for i in 0u64..matched {
         let r=rr.items[i]
         if r.vals.len()!=4u64 || pg_val<i64>(r.vals[0])?!=plan[i].version || pg_val<str>(r.vals[1])?!="postgres" || pg_val<str>(r.vals[2])?!=plan[i].checksum || pg_val<i64>(r.vals[3])?<0 {fail Error.SchemaMismatch}
     }
-    if catalog.0!=plan[rr.items.len()-1].catalog_hash {fail Error.SchemaMismatch}
-    rr.items.len()
+    let expected=if count<=plan.len() {plan[count-1u64].catalog_hash.clone()} else {
+        // Only named additive versions with their exact recorded checksum and
+        // final catalog fingerprint are compatible; never an arbitrary newer.
+        for i in plan.len()..count {
+            let r=rr.items[i]
+            let version=if r.vals.len()==4u64 {pg_val<i64>(r.vals[0])?} else {fail Error.SchemaMismatch}
+            if r.vals.len()!=4u64 || version!=i.to_i64()+1i64 || pg_val<str>(r.vals[1])?!="postgres" {fail Error.SchemaMismatch}
+            let checksum=pg_val<str>(r.vals[2])?
+            if pg_val<i64>(r.vals[3])?<0 {fail Error.SchemaMismatch}
+            let .Some(f)=forward_postgres(version) else {fail Error.NewerAt {current:count.to_i64(),app:forward_max_postgres()}}
+            if checksum!=f.checksum {fail Error.SchemaMismatch}
+        }
+        let last=rr.items[count-1u64]
+        let version=if last.vals.len()==4u64 {pg_val<i64>(last.vals[0])?} else {fail Error.SchemaMismatch}
+        let .Some(f)=forward_postgres(version) else {fail Error.NewerAt {current:count.to_i64(),app:forward_max_postgres()}}
+        f.catalog_hash.clone()
+    }
+    if catalog.0!=expected {fail Error.SchemaMismatch}
+    count
 }
 
 priv fn pg_run(mode:Mode,plan:Vec<Migration>) -> ResultInfo needs {sql.Db,Native,Observer} fails {sql.Error,Error} {
@@ -212,23 +230,27 @@ priv fn pg_run(mode:Mode,plan:Vec<Migration>) -> ResultInfo needs {sql.Db,Native
     pg_verify_connection(id,mode==.Check)?
     Observer.phase("postgres history")
     let prefix=pg_verify_history(id,plan)?
-    if mode==.Check && prefix!=plan.len() {fail Error.PendingAt {current:prefix.to_i64(),target:plan.len().to_i64()}}
-    for i in prefix..plan.len() {
-        let m=plan[i]
-        let n=0u64
-        for st in m.statements {Observer.phase("postgres statement ${n}");let _=pg_exec(id,st,[])?;n+=1}
-        if m.version==8 {Observer.phase("native literal search backfill");plasma.db.searchnorm.backfill(id)?}
-        let ms=pg_scalar<i64>(id,"SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint",[])?
-        if ms<0 {fail Error.MigrationFailed}
-        if pg_exec(id,"INSERT INTO public.schema_migrations(version,driver,checksum,applied_ms) VALUES($1,'postgres',$2,$3)",[sql.Val.Int(m.version),sql.Val.Text(m.checksum.clone()),sql.Val.Int(ms)])?!=1 {fail Error.MigrationFailed}
-        let current=pg_catalog(id)?
-        Observer.phase("postgres catalog sha256 ${current.0}")
-        if current.0!=m.catalog_hash {fail Error.SchemaMismatch}
+    if mode==.Check && prefix<plan.len() {fail Error.PendingAt {current:prefix.to_i64(),target:plan.len().to_i64()}}
+    if prefix<plan.len() {
+        for i in prefix..plan.len() {
+            let m=plan[i]
+            let n=0u64
+            for st in m.statements {Observer.phase("postgres statement ${n}");let _=pg_exec(id,st,[])?;n+=1}
+            if m.version==8 {Observer.phase("native literal search backfill");plasma.db.searchnorm.backfill(id)?}
+            let ms=pg_scalar<i64>(id,"SELECT floor(extract(epoch from clock_timestamp())*1000)::bigint",[])?
+            if ms<0 {fail Error.MigrationFailed}
+            if pg_exec(id,"INSERT INTO public.schema_migrations(version,driver,checksum,applied_ms) VALUES($1,'postgres',$2,$3)",[sql.Val.Int(m.version),sql.Val.Text(m.checksum.clone()),sql.Val.Int(ms)])?!=1 {fail Error.MigrationFailed}
+            let current=pg_catalog(id)?
+            Observer.phase("postgres catalog sha256 ${current.0}")
+            if current.0!=m.catalog_hash {fail Error.SchemaMismatch}
+        }
     }
     Observer.before_commit()
     if (try sql.Db.commit(id)).is_err() {fail Error.CommitUnknown}
     closed=true
-    ResultInfo {previous_version:prefix.to_i64(),current_version:plan.len().to_i64(),applied:(plan.len()-prefix).to_i64()}
+    let applied_base=if prefix<plan.len() {prefix} else {plan.len()}
+    let current=if prefix>plan.len() {prefix} else {plan.len()}
+    ResultInfo {previous_version:prefix.to_i64(),current_version:current.to_i64(),applied:(plan.len()-applied_base).to_i64()}
 }
 priv fn pg_backend() -> i64 needs {sql.Db} fails {sql.Error} {sql.scalar<i64>("SELECT pg_backend_pid()::bigint",[])?}
 priv fn pg_shared_present() -> bool needs {sql.Db} fails {sql.Error} {

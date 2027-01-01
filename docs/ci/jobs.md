@@ -163,17 +163,27 @@ data-safety changes both SQLite and PostgreSQL jobs run in parallel.
 Candidate hosted runs start only through the two local helpers; do not run
 `gh workflow run ci.yml` directly on a candidate branch.
 
-1. `scripts/ci-preflight` runs through the shared heavy admission wrapper,
-   requires a clean tree, and evaluates `ci_plan.py` for the exact `HEAD`. It
-   runs the pinned toolchain/typecheck/lint/build in the heavy build image,
-   then native unit tests and every selected suite on each applicable backend
-   (SQLite and, when selected, PostgreSQL with a local PG fixture). The build
-   binary, web `dist`, and fixtures are reused for the same commit/tree/input
-   hashes; no duplicate build is made. It writes a small record with commit,
-   tree, plan, build digest, per-stage results and suite totals under
-   `$HEAVY_ROOT/out/<lane>/preflight/records/<commit>.json` (default lane is
-   derived from `swarm/candidate-<name>`). A failed stage records a red record
-   and exits non-zero; fix the failure before dispatching.
+1. Run `scripts/ci-preflight --priority 5` from a clean checkout. Priority 5
+   is the default for all lanes; use `--priority 10` only for the single
+   release lane named for promotion (currently Keyring `mcp-as`, then Bridge
+   `batch-1`, then Queue `batch-2`). Jobs that only run an existing binary
+   reserve `2048m` for SQLite suites and `1536m` for PostgreSQL suites, never
+   `4096m`. `scripts/ci-preflight` runs through the shared heavy admission
+   wrapper, requires a clean tree, checks docker/pinned Blood/node/Python venv
+   before any build or suite, and evaluates `ci_plan.py` for the exact `HEAD`.
+   It runs the pinned toolchain/typecheck/lint/build in the heavy build image,
+   then native unit tests and selected suites on each applicable backend
+   (SQLite and, when selected, PostgreSQL with a local PG fixture). The native
+   build is reused only when its input hash and `plasma-agent-build` image ID
+   match; passing suites are cached by suite inputs and host environment, so
+   test-only changes rerun only affected suites while product source changes
+   invalidate all selected suites. Use `--from-suite <suite-id>` to resume a
+   same-commit/same-binary run after an environment failure; suites that failed
+   on the product always rerun in full. It writes a small record with commit,
+   tree, plan, build digest, per-stage results and suite ran/cached details
+   under `$HEAVY_ROOT/out/<lane>/preflight/records/<commit>.json` (default lane
+   is derived from `swarm/candidate-<name>`). A failed stage records a red
+   record and exits non-zero; fix the failure before dispatching.
 2. `scripts/ci-dispatch --branch swarm/candidate-<name>` refuses a dirty tree,
    a missing/red/stale-structure record (including a record not produced via
    heavy admission), a remote branch head that differs from local `HEAD`, or a
@@ -197,7 +207,10 @@ automatic deploy inputs/behavior are unchanged.
 ## Outer matrix and old job coverage
 
 Old `ci.yml` jobs that leave the push/PR fast path remain in `outer.yml`
-(workflow `Plasma outer checks`; hourly `17 * * * *` + deliberate dispatch):
+(workflow `Plasma outer checks`; hourly `17 * * * *` is dispatched by the tiny
+`outer-schedule.yml` workflow using the built-in `GITHUB_TOKEN`, with only
+`actions: write`; `outer.yml` stays red when red and still publishes the
+`[ci-triage]` issue; deliberate dispatch remains available):
 
 | Old job(s) | Where it runs now |
 |---|---|

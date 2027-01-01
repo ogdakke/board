@@ -56,7 +56,15 @@ priv fn add_fields(mut target:std.json.ObjectBuilder,source:std.json.Value) {
 }
 
 priv struct Arguments { words:Vec<str>, options:Map<str,Vec<str>> }
-priv fn globals()->Vec<str> {["local-development","server","credential-file","workspace","json"]}
+priv fn globals()->Vec<str> {["local-development","server","credential-file","workspace","json","as","avatar"]}
+priv fn token_shape(s:str)->bool {
+    let bs:[u8]=s
+    if bs.len!=43u64 {return false}
+    for b in bs {
+        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==45u8||b==95u8) {return false}
+    }
+    true
+}
 priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
     let args:Vec<str>=[];let i=1u64;let total=0u64
     while std.sys.Env.arg_bytes(i) is .Some(bytes) {
@@ -69,20 +77,35 @@ priv fn read_args()->Arguments needs {std.sys.Env} fails {Failure} {
     if args==["--help"] {return Arguments{words:["help"],options:Map.new<str,Vec<str>>()}}
     let options=Map.new<str,Vec<str>>();let words:Vec<str>=[];let pos=0u64
     let allowed:Vec<str>=["revision","emoji","attach","name","type","output","version","start","assigned","needs","client-id","redirect-uri","scope","channel","root","parent","after","text","file-text","id","limit","cursor","before","lease-seconds","result","reason","kind","state","query","timeout","proof-file","label","labels","set","unset","if","until","thread","file-tasks","by","mentions","from","re","schema","description","owner","for","latest","unread","read","snoozed"]
+    let stop=false
     while pos<args.len() {
         let arg=args[pos].clone()
-        if (try std.text.strip_prefix(arg,"--")).ok() is .Some(key) {
+        if !stop && arg=="--" {stop=true;pos+=1u64;continue}
+        if stop || arg=="" || !std.text.starts_with(arg,"-") || arg=="-" || token_shape(arg) {
+            words.push(arg)
+        } else if (try std.text.strip_prefix(arg,"--")).ok() is .Some(raw) {
+            let key=raw.clone()
+            let inline:Option<str>=.None
+            if (try std.text.find(raw,"=")).ok() is .Some(at) {
+                let bs:[u8]=raw
+                key=(try std.text.from_utf8_slice(bs[..at])).ok()??fail usage()
+                inline=.Some((try std.text.from_utf8_slice(bs[at+1u64..])).ok()??fail usage())
+            }
             if !has(globals(),key) && !has(allowed,key) {fail usage()}
             let values=options.get_cloned_str(key)??[]
             if values.len()>0u64 && key!="label" && key!="from" {fail usage()}
-            if has(["json","local-development","latest","unread","read","snoozed"],key) {values.push("true")}
-            else {
+            if has(["json","local-development","latest","unread","read","snoozed"],key) {
+                if inline.is_some() {fail usage()}
+                values.push("true")
+            } else if inline is .Some(value) {
+                values.push(value)
+            } else {
                 pos+=1u64
                 if pos>=args.len() {fail usage()}
                 values.push(args[pos].clone())
             }
             options.insert(key,values)
-        } else {words.push(arg)}
+        } else {fail usage()}
         pos+=1u64
     }
     let command=std.text.join(words," ")
@@ -96,6 +119,55 @@ priv fn opt(a:Arguments,key:str)->Option<str> {
     if values.len()==0u64 {.None} else {.Some(values[0].clone())}
 }
 priv fn value(a:Arguments,key:str)->str {opt(a,key)??""}
+priv fn env_text(name:str)->str needs {std.sys.Env} {
+    for entry in std.sys.Env.vars_bytes() {
+        let key=std.text.from_utf8_slice(entry.key.view_of()) ?? ""
+        if key==name {return std.text.from_utf8_slice(entry.value.view_of()) ?? ""}
+    }
+    ""
+}
+// RFC 8941 header characters we send must stay printable and single-line.
+priv fn header_safe(s:str,max:u64)->bool {
+    if s.len==0u64 || s.len>max {return false}
+    let bytes:[u8]=s
+    for b in bytes {if b<32u8 || b>126u8 {return false}}
+    true
+}
+// Exact upstream CLI/SDK selection: --as/--avatar, else BOARD_PROFILE/BOARD_AVATAR.
+// --avatar without --as is misuse. Returns the x-board-profile header value, or "".
+priv fn profile_value(name:str,avatar:Option<str>)->str fails {Failure} {
+    if !header_safe(name,256u64) {fail usage()}
+    let out=name.clone()
+    if avatar is .Some(url) {
+        if !header_safe(url,2048u64) {fail usage()}
+        out.push(";avatar=\"")
+        let bytes:[u8]=url
+        for i in 0u64..bytes.len {
+            let b=bytes[i]
+            if b==34u8 || b==92u8 {out.push("\\")}
+            out.push(std.text.from_utf8_slice(bytes[i..i+1u64]) ?? fail usage())
+        }
+        out.push("\"")
+    }
+    out
+}
+priv fn profile_header(a:Arguments)->str needs {std.sys.Env} fails {Failure} {
+    let avatar=opt(a,"avatar")
+    match opt(a,"as") {
+        .Some(name)=>{
+            if name=="" {return ""}
+            return profile_value(name,avatar)?
+        },
+        .None=>{
+            if avatar.is_some() {fail usage()}
+            let name=env_text("BOARD_PROFILE")
+            if name=="" {return ""}
+            let env_avatar=env_text("BOARD_AVATAR")
+            let chosen:Option<str>=if env_avatar=="" {.None} else {.Some(env_avatar)}
+            return profile_value(name,chosen)?
+        },
+    }
+}
 priv fn options(a:Arguments,allowed:[str]) fails {Failure} {
     for (k,_) in a.options.entries() {
         if !has(globals(),k) && !has(allowed,k) {fail usage()}

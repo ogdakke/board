@@ -27,6 +27,7 @@ class NativeMcp(m4.NativeTools):
         f=a5.fixture
         args=dict(config=f.CONFIG,action="listen",port=self.port,cursor_key=m4.CURSOR,mcp_helper=a5.HELPER)
         if hasattr(self,"pg"):args["pg"]=self.pg
+        if hasattr(self,"files_root"):args["files_root"]=str(self.files_root)
         self.proc=subprocess.Popen([f.BIN,str(self.db),f.PYTHON,f.HELPER],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         self.addCleanup(self.stop_listener)
         self.proc.stdin.write(json.dumps(args).encode());self.proc.stdin.close()

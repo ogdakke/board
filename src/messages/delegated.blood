@@ -350,7 +350,10 @@ pub fn typing_start_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str
     let ws=plasma.auth.agents.verified_workspace(v)
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->plasma.typing.Entry {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
-        let m=find_message(scope,id)?;let root=root_of(scope,m)?
+        let m=find_message(scope,id)?
+        // A tombstoned target is not found, as upstream.
+        if m.deleted {fail Error.MessageNotFound}
+        let root=root_of(scope,m)?
         // root_of verified the parent belongs to exactly this thread/channel.
         let target=delegated_target(scope,ctx,root)?
         let actor=plasma.workspaces.consume(ctx,"typing.write",target)?

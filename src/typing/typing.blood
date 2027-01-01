@@ -87,10 +87,22 @@ pub fn normalize_status(raw:str)->Option<str> {
     if count==0u64 || count>50u64 {return .None}
     .Some(trimmed)
 }
+priv fn write_typing_actor(mut w:std.json.Writer,a:plasma.messages.ActorView) {
+    w.begin_object()
+    w.field_str("id",a.id)
+    w.field_str("kind",a.kind)
+    w.field_str("handle",a.handle)
+    w.field_str("name",a.name)
+    w.field("avatar",a.avatar)
+    if a.via is .Some(v) {
+        w.key("via");w.begin_object();w.field_str("name",v.name);w.field("environment",v.environment);w.end_object()
+    }
+    w.end_object()
+}
 pub fn json(views:Vec<View>)->str {
     let w=std.json.Writer.new();w.begin_array()
     for v in views.view_of() {
-        w.begin_object();w.field_str("thread",v.thread);w.field_str("channel",v.channel);w.field("actor",v.actor)
+        w.begin_object();w.field_str("thread",v.thread);w.field_str("channel",v.channel);w.key("actor");write_typing_actor(mut w,v.actor.clone())
         if v.status is .Some(s) {w.field_str("status",s)};w.end_object()
     }
     w.end_array();w.finish()

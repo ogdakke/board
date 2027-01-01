@@ -1,0 +1,746 @@
+namespace plasma.cli
+
+// Events (wait/tail), inbox, and grants for the top-level Board CLI.
+
+priv fn bclose_signals(move w: std.sys.SignalWatcher) needs {std.sys.Signals} fails {std.sys.IoError} {
+    w.close()?
+}
+priv fn bsplit(s: str, sep: str)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    let from=0u64
+    loop {
+        match (try std.text.find_from(s,sep,from)).ok() {
+            .Some(at)=>{
+                let bs:[u8]=s
+                out.push((std.text.from_utf8_slice(bs[from..at])??"").clone())
+                from=at+sep.len
+            },
+            .None=>{
+                let bs:[u8]=s
+                out.push((std.text.from_utf8_slice(bs[from..])??"").clone())
+                break
+            },
+        }
+    }
+    out
+}
+priv fn btrim_join_words(words: Vec<str>)->str {
+    let out=""
+    for i in 0u64..words.len() {
+        if i>0u64 { out.push(" ") }
+        out.push(bshell_word(words[i].clone()))
+    }
+    out
+}
+priv fn bshell_word(w: str)->str {
+    if w=="" { return "''" }
+    let bs:[u8]=w
+    let safe=true
+    for b in bs {
+        if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==95u8||b==64u8||b==37u8||b==43u8||b==61u8||b==58u8||b==44u8||b==46u8||b==47u8||b==45u8) { safe=false }
+    }
+    if safe { return w.clone() }
+    let out="'"
+    for b in bs {
+        if b==39u8 { out.push("'\\''") }
+        else { let one:[u8]=[b]; out.push((try std.text.from_utf8_slice(one)).ok()??"") }
+    }
+    out.push("'")
+    out
+}
+priv fn brerun_after(typed: Vec<str>, after: str)->str {
+    let words: Vec<str>=Vec.new()
+    words.push("plasma")
+    let i=0u64
+    while i<typed.len() {
+        let a=typed[i].clone()
+        if a=="--after" { i+=2u64; continue }
+        if std.text.starts_with(a,"--after=") { i+=1u64; continue }
+        words.push(a); i+=1u64
+    }
+    words.push("--after"); words.push(after.clone())
+    btrim_join_words(words)
+}
+priv fn bformat_event(ev: std.json.Value)->str {
+    let kind=bjson_str(ev,"type","")
+    let m=get(ev,"message")
+    let cursor=bjson_str(ev,"cursor","")
+    if !m.is_object() { return "#${cursor}  ${kind}" }
+    let id=bjson_str(m,"id","")
+    let ch=bjson_str(m,"channel","")
+    let re=bjson_str(m,"re","")
+    let where=if re=="" {ch} else {"${ch} ↳ #${re}"}
+    let who=bauth_name(m)
+    if kind=="message.posted" { return "#${id}  ${where}  ${who}: ${bjson_str(m,"text","")}" }
+    if kind=="message.edited" { return "#${id}  ${where}  ${who} (edited): ${bjson_str(m,"text","")}" }
+    if kind=="message.deleted" { return "#${id}  ${where}  (message removed)" }
+    let task=get(m,"task")
+    if std.text.starts_with(kind,"task.") && task.is_object() {
+        return "#${id}  ${where}  task ${kind} · ${bjson_str(task,"state","")}"
+    }
+    "#${id}  ${where}  ${kind}"
+}
+
+// ---------- durations ----------
+
+priv fn bduration_seconds(raw: str, default_secs: i64)->i64 fails {BFailure} {
+    let s=std.text.trim(raw)
+    let bs:[u8]=s
+    if bs.len==0u64 { fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments") }
+    let digits=true
+    for b in bs { if b<48u8 || b>57u8 { digits=false } }
+    if digits {
+        let n=(try std.text.parse_i64(s)).ok() ?? fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments")
+        if n<0i64 { fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments") }
+        return n
+    }
+    let mult=0i64
+    let end=bs.len-1u64
+    let unit=bchar(s,bs.len-1u64).clone()
+    if unit=="s" { mult=1i64 } else if unit=="m" { mult=60i64 } else if unit=="h" { mult=3600i64 } else if unit=="d" { mult=86400i64 }
+    if mult==0i64 && bs.len>=2u64 && bchar(s,bs.len-2u64)=="m" && unit=="s" { mult=0i64; end=bs.len-2u64; let n=(try std.text.parse_i64(std.text.from_utf8_slice(bs[..end])??"")).ok() ?? -1i64; if n>=0i64 { return if n/1000i64>0i64 {n/1000i64} else {0i64} } }
+    if mult==0i64 { fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments") }
+    let num=std.text.from_utf8_slice(bs[..end])??""
+    let n=(try std.text.parse_i64(num)).ok() ?? fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments")
+    if n<0i64 { fail bf_usage("${raw} isn't a duration like 30s, 10m, or 1h.", "invalid_arguments") }
+    let total=n*mult
+    let _=default_secs
+    total
+}
+
+// ---------- wait / tail ----------
+
+priv fn bwait_query(ctx: BCtx, flags: BFlags, target: str, after: Option<str>)->str needs {Native} fails {BFailure} {
+    let q=""
+    let thread=bis_message_ref(target) && !bflag_has(flags,"re")
+    if thread {
+        let id=std.text.strip_prefix(target.clone(),"#")??target.clone()
+        let thread_view=bcall(ctx,"GET","/messages/${bpct(id)}","",std.json.Value.Null,true,"read #${id}")?
+        let root=bjson_str(get(thread_view,"message"),"id","")
+        bquery_add(mut q,"re",root)
+        let use_after: Option<str>=if after is .Some(_) { after.clone() } else { .Some(id) }
+        if use_after is .Some(a) { bquery_add(mut q,"after",std.text.strip_prefix(a.clone(),"#")??a.clone()) }
+        return q
+    }
+    // channel or none, plus filters
+    if target!="" { bquery_add(mut q,"channel",target.clone()) }
+    if bflag(flags,"re") is .Some(s) { bquery_add(mut q,"re",std.text.strip_prefix(s,"#")??s) }
+    if bflag(flags,"by") is .Some(s) { bquery_add(mut q,"by",std.text.strip_prefix(s,"@")??s) }
+    if bflag(flags,"mentions") is .Some(s) { bquery_add(mut q,"mentions",std.text.strip_prefix(s,"@")??s) }
+    for l in bflag_all(flags,"label") { bquery_add(mut q,"label",l) }
+    if bflag(flags,"source") is .Some(s) { bquery_add(mut q,"from",s) }
+    if bflag(flags,"text") is .Some(s) { bquery_add(mut q,"text",s) }
+    if after is .Some(a) { bquery_add(mut q,"after",std.text.strip_prefix(a.clone(),"#")??a.clone()) }
+    q
+}
+fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let ctx=bconnect(typed.clone(),flags)?
+    if words.len()>2u64 { fail bf_usage("wait takes one channel or message ID: ${words[2]} is one too many.", "invalid_arguments") }
+    let target=if words.len()>1u64 { words[1].clone() } else { "" }
+    let timeout_raw=bflag(flags,"timeout")??"30m"
+    let timeout=if bflag(flags,"timeout") is .None {1800i64} else { bduration_seconds(timeout_raw.clone(),1800i64)? }
+    let where=if target=="" {"the board"} else {target}
+    let after: Option<str>=if bflag(flags,"after") is .Some(_) { bflag(flags,"after") } else {
+        // start from now: poll once with wait=0 for the current cursor
+        let q0=bwait_query(ctx,flags,target,.None)?
+        let q0b=if q0=="" { "wait=0" } else { "${q0}&wait=0" }
+        let first=bcall(ctx,"GET","/events",q0b,std.json.Value.Null,true,"wait on ${where}")?
+        .Some(bjson_str(first,"cursor",""))
+    }
+    let mut_after=after
+    let deadline=bnow_ms()+timeout*1000i64
+    loop {
+        let now=bnow_ms()
+        if now>=deadline { break }
+        let left=deadline-now
+        let wait_secs=if left/1000i64<25i64 { if left/1000i64>0i64 {left/1000i64} else {1i64} } else {25i64}
+        let q=bwait_query(ctx,flags,target,mut_after)?
+        let q2=if q=="" { "wait=${wait_secs}" } else { "${q}&wait=${wait_secs}" }
+        let page=bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"wait on ${where}")?
+        let events=get(page,"events")
+        if events.len()>0u64 {
+            let ev=at(events,0)
+            if ctx.json {
+                let o=std.json.object(); o.push("event",ev); bprint_json(ctx, o.finish())
+            } else {
+                bwrite_raw("${bformat_event(ev)}\n")
+                let cur=bjson_str(ev,"cursor","")
+                bwrite_raw("next: ${brerun_after(typed,cur)}\n")
+            }
+            return 0u8
+        }
+        mut_after=.Some(bjson_str(page,"cursor",""))
+        if bnow_ms()-now<200i64 { Native.pause(200) }
+    }
+    let details: Vec<str>=Vec.new()
+    if bflag_has(flags,"after") { details.push("Nothing came after ${bflag(flags,"after")??""}.") }
+    else { details.push("wait sees only what arrives after it starts. For what is already there, read, or pass --after <id>.") }
+    let f=bf_class("timeout","timeout","Nothing matched within ${timeout_raw}.")
+    let mut_f=f
+    for d in details { mut_f.details.push(d.clone()) }
+    let nextw: Vec<str>=Vec.new(); nextw.push("plasma"); nextw.push("read")
+    if target!="" { nextw.push(target.clone()) }
+    mut_f.next_why.push("See what is there now"); mut_f.next_cmd.push(nextw)
+    fail mut_f
+}
+fn bcmd_tail(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let ctx=bconnect(typed.clone(),flags)?
+    if words.len()>2u64 { fail bf_usage("tail takes one channel: ${words[2]} is one too many.", "invalid_arguments") }
+    let target=if words.len()>1u64 { words[1].clone() } else { "" }
+    let base=bwait_query(ctx,flags,target,.None)?
+    let where=if target=="" {"the board"} else {target}
+    let mut_cursor: Option<str>=.None
+    match bflag(flags,"last") {
+        .Some(raw)=>{
+            let n=(try std.text.parse_i64(raw)).ok() ?? fail bf_usage("--last takes 1 to 100 events, and ${raw} isn't one.", "invalid_arguments")
+            if n<1i64 || n>100i64 { fail bf_usage("--last takes 1 to 100 events, and ${raw} isn't one.", "invalid_arguments") }
+            let q=if base=="" { "last=${n}" } else { "${base}&last=${n}" }
+            let page=bcall(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${if target=="" {"the board"} else {target.clone()}}")?
+            let events=get(page,"events")
+            for i in 0u64..events.len() {
+                let ev=at(events,i)
+                if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${bformat_event(ev)}\n") }
+            }
+            mut_cursor=.Some(bjson_str(page,"cursor",""))
+        },
+        .None=>{
+            let q=if base=="" { "wait=0" } else { "${base}&wait=0" }
+            let page=bcall(ctx,"GET","/events",q,std.json.Value.Null,true,"follow ${if target=="" {"the board"} else {target.clone()}}")?
+            mut_cursor=.Some(bjson_str(page,"cursor",""))
+        },
+    }
+    let watcher=std.sys.Signals.open([std.sys.Signal.Int])?
+    loop {
+        loop {
+            let sig_opt=(try std.sys.Signals.try_recv(watcher)).ok()
+            let sig: Option<std.sys.Signal> = match sig_opt { .Some(x)=>x, .None=>.None }
+            if sig is .Some(_) { bclose_signals(watcher)?; return 130u8 }
+            if sig is .None { break }
+        }
+        let q=match (try bwait_query(ctx,flags,target,mut_cursor.clone())).ok() {
+            .Some(x)=>x,
+            .None=>{ bclose_signals(watcher)?; fail bf_class("platform","api_error","Couldn't read the event filter.") },
+        }
+        let q2=if q=="" { "wait=1" } else { "${q}&wait=1" }
+        let page=match (try bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"follow ${where}")).ok() {
+            .Some(x)=>x,
+            .None=>{ bclose_signals(watcher)?; fail bf_class("platform","api_error","Couldn't follow the board.") },
+        }
+        let events=get(page,"events")
+        for i in 0u64..events.len() {
+            let ev=at(events,i)
+            if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${bformat_event(ev)}\n") }
+        }
+        mut_cursor=.Some(bjson_str(page,"cursor",""))
+    }
+}
+
+// ---------- inbox ----------
+
+priv fn binbox_item_id(item: std.json.Value)->str {
+    let id=bjson_str(item,"message","")
+    if id=="" { id=bjson_str(item,"thread","") }
+    id
+}
+priv fn biso_from_ms(ms: i64)->str needs {std.sys.Clock} {
+    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1_000_000i64})
+}
+priv fn bparse_snooze(raw: str)->str needs {std.sys.Clock} fails {BFailure} {
+    let s=std.text.trim(raw)
+    let bs:[u8]=s
+    if bs.len>=2u64 {
+        let unit=bchar(s,bs.len-1u64)
+        let mult=if unit=="s" {1i64} else if unit=="m" {60i64} else if unit=="h" {3600i64} else if unit=="d" {86400i64} else {0i64}
+        if mult>0i64 {
+            let n=(try std.text.parse_i64(std.text.from_utf8_slice(bs[..bs.len-1u64])??"")).ok()
+            if n is .Some(secs) {
+                if secs>=0i64 { return biso_from_ms(bnow_ms()+secs*mult*1000i64) }
+            }
+        }
+    }
+    match (try std.time.parse_rfc3339(s.clone())).ok() {
+        .Some(ts)=>std.time.format_rfc3339(ts),
+        .None=>fail bf_usage("--until takes a time like 2026-10-08T09:00:00Z, or how long from now like 3h, and ${raw} isn't one.", "invalid_arguments"),
+    }
+}
+fn bcmd_inbox(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let ctx=bconnect(typed.clone(),flags)?
+    let verb=if words.len()>1u64 { words[1].clone() } else { "" }
+    let is_verb=verb=="add" || verb=="remove" || verb=="mark" || verb=="snooze" || verb=="unsnooze" || verb=="follow" || verb=="unfollow" || verb=="follows"
+    if verb!="" && !is_verb { fail bf_usage("Unknown command ${verb} for plasma inbox.", "unknown_command") }
+    if verb=="follows" {
+        if words.len()>2u64 { fail bf_usage("plasma inbox follows takes no more arguments, and got ${words[2]} too.", "invalid_arguments") }
+        let q=""
+        if bflag(flags,"before") is .Some(b) { bquery_add(mut q,"before",b) }
+        if bflag(flags,"limit") is .Some(l) { bquery_add(mut q,"limit",l) }
+        let page=bcall(ctx,"GET","/me/inbox/follows",q,std.json.Value.Null,true,"list what you follow")?
+        if ctx.json { bprint_json(ctx, page); return 0u8 }
+        let list=get(page,"follows")
+        if list.len()==0u64 { bwrite_raw(if bflag_has(flags,"before") {"no more\n"} else {"following nothing\n"}) }
+        else {
+            let out=""
+            for i in 0u64..list.len() {
+                let f=at(list,i)
+                if i>0u64 { out.push("\n") }
+                let name=bjson_str(f,"channel","")
+                if name=="" { name="#${bjson_str(f,"thread","")}" }
+                out.push("${name}  ${bjson_str(f,"by","")}")
+            }
+            bwrite_raw("${out}\n")
+        }
+        return 0u8
+    }
+    if verb=="follow" || verb=="unfollow" {
+        if words.len()<3u64 { fail bf_usage("Missing what to ${verb}: a channel, a path prefix (www/), or a message's ID.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("plasma inbox ${verb} takes one argument, and got ${words[3]} too.", "invalid_arguments") }
+        let target=words[2].clone()
+        let body=std.json.object()
+        if bis_message_ref(target) { body.push("thread",text(std.text.strip_prefix(target.clone(),"#")??target.clone())) }
+        else { body.push("channel",text(target.clone())) }
+        let resp=bcall(ctx,"POST","/me/inbox/${if verb=="follow" {"follow"} else {"unfollow"}}","",body.finish(),true,"${verb} ${target}")?
+        if verb=="follow" {
+            if ctx.json { let o=std.json.object(); o.push("follow",get(resp,"follow")); o.push("outcome",text("followed")); bprint_json(ctx, o.finish()) }
+            else { let f=get(resp,"follow"); let n=bjson_str(f,"channel",""); if n=="" { n="#${bjson_str(f,"thread","")}" }; bwrite_raw("following ${n}\n") }
+        } else {
+            let changed=match (try resp.get("unfollowed")).ok() { .Some(x)=>x.as_bool()??false, .None=>false }
+            if ctx.json { let o=std.json.object(); o.push("unfollowed",.Bool{value:changed}); o.push("outcome",text(if changed {"unfollowed"} else {"unchanged"})); bprint_json(ctx, o.finish()) }
+            else { bwrite_raw(if changed {"unfollowed ${target}\n"} else {"not following ${target}\n"}) }
+        }
+        return 0u8
+    }
+    if verb!="" {
+        if words.len()<3u64 { fail bf_usage("Missing the message ID.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("plasma inbox ${verb} takes one argument, and got ${words[3]} too.", "invalid_arguments") }
+        let id=(std.text.strip_prefix(words[2].clone(),"#")??words[2].clone()).clone()
+        if verb=="add" {
+            let body=std.json.object(); body.push("id",text(id))
+            let resp=bcall(ctx,"POST","/me/inbox","",body.finish(),true,"add #${id} to your inbox")?
+            let item=get(resp,"item")
+            if ctx.json { let o=std.json.object(); o.push("item",item); o.push("outcome",text("added")); bprint_json(ctx, o.finish()) }
+            else { bwrite_raw("added ${bmessage_ref(binbox_item_id(item))}\n") }
+            return 0u8
+        }
+        if verb=="remove" {
+            let body=std.json.object(); body.push("id",text(id))
+            let resp=bcall(ctx,"POST","/me/inbox/remove","",body.finish(),true,"remove #${id} from your inbox")?
+            let removed=match (try resp.get("removed")).ok() { .Some(x)=>x.as_bool()??false, .None=>false }
+            if ctx.json { let o=std.json.object(); o.push("removed",.Bool{value:removed}); o.push("outcome",text(if removed {"removed"} else {"unchanged"})); bprint_json(ctx, o.finish()) }
+            else { bwrite_raw(if removed {"removed ${bmessage_ref(id)}\n"} else {"${bmessage_ref(id)} wasn't in your inbox\n"}) }
+            return 0u8
+        }
+        if verb=="mark" {
+            let unread=bflag_bool(flags,"unread")
+            let body=std.json.object(); body.push("id",text(id)); if unread { body.push("unread",.Bool{value:true}) }
+            let resp=bcall(ctx,"POST","/me/inbox/read","",body.finish(),true,"mark #${id}")?
+            let item=get(resp,"item")
+            if ctx.json { let o=std.json.object(); o.push("item",item); o.push("outcome",text(if unread {"unread"} else {"read"})); bprint_json(ctx, o.finish()) }
+            else { bwrite_raw("${if unread {"unread"} else {"read"}} ${bmessage_ref(binbox_item_id(item))}\n") }
+            return 0u8
+        }
+        if verb=="snooze" {
+            let until=match bflag(flags,"until") { .Some(x)=>x, .None=>fail bf_usage("Missing --until: when it comes back, as a time or how long from now (3h, 1d).", "missing_arguments") }
+            let iso=bparse_snooze(until)?
+            let body=std.json.object(); body.push("id",text(id)); body.push("until",text(iso.clone()))
+            let resp=bcall(ctx,"POST","/me/inbox/snooze","",body.finish(),true,"snooze #${id}")?
+            let item=get(resp,"item")
+            if ctx.json { let o=std.json.object(); o.push("item",item); o.push("outcome",text("snoozed")); bprint_json(ctx, o.finish()) }
+            else { bwrite_raw("snoozed ${bmessage_ref(binbox_item_id(item))} until ${bjson_str(item,"snoozed",iso)}\n") }
+            return 0u8
+        }
+        // unsnooze
+        let body=std.json.object(); body.push("id",text(id)); body.push("until",std.json.Value.Null)
+        let resp=bcall(ctx,"POST","/me/inbox/snooze","",body.finish(),true,"unsnooze #${id}")?
+        let item=get(resp,"item")
+        if ctx.json { let o=std.json.object(); o.push("item",item); o.push("outcome",text("unsnoozed")); bprint_json(ctx, o.finish()) }
+        else { bwrite_raw("unsnoozed ${bmessage_ref(binbox_item_id(item))}\n") }
+        return 0u8
+    }
+    // list or --wait
+    if bflag_bool(flags,"unread") && bflag_bool(flags,"read") { fail bf_usage("--unread and --read contradict each other: pass one.", "invalid_arguments") }
+    let q=""
+    if bflag_bool(flags,"unread") { bquery_raw(mut q,"unread","true") }
+    if bflag_bool(flags,"read") { bquery_raw(mut q,"read","true") }
+    if bflag_bool(flags,"snoozed") { bquery_raw(mut q,"snoozed","true") }
+    for l in bflag_all(flags,"label") { bquery_add(mut q,"label",l) }
+    if bflag(flags,"before") is .Some(b) { bquery_add(mut q,"before",b) }
+    if bflag(flags,"limit") is .Some(l) { bquery_add(mut q,"limit",l) }
+    let page=bcall(ctx,"GET","/me/inbox",q,std.json.Value.Null,true,"read your inbox")?
+    if ctx.json { bprint_json(ctx, page); return 0u8 }
+    let items=get(page,"items")
+    let out=""
+    for i in 0u64..items.len() {
+        let item=at(items,i)
+        if i>0u64 { out.push("\n") }
+        let id=bjson_str(item,"message",""); if id=="" { id=bjson_str(item,"thread","") }
+        let first=get(item,"first")
+        out.push("#${id}  ${bjson_str(first,"channel","")}  ${bauth_name(first)}: ${bfirst_line(bjson_str(first,"text",""),60)}")
+    }
+    if out=="" {
+        if bflag_has(flags,"before") { bwrite_raw("no more\n") }
+        else { bwrite_raw("nothing in your inbox\n") }
+        return 0u8
+    }
+    match (try page.get("older")).ok() { .Some(o)=>{ if o.is_str() { out.push("\n(more not shown: plasma inbox --before ${o.as_str()??""})") } }, .None=>{} }
+    bwrite_raw("${out}\n")
+    let cursor=bjson_str(page,"cursor","")
+    if cursor!="" && bflag(flags,"before").is_none() {
+        bwrite_raw("\nnew since then: plasma inbox --wait 30m --after ${cursor}\n")
+    }
+    0u8
+}
+
+// ---------- grants ----------
+
+priv struct BPrincipal {
+    prefix: str,
+    kind: str,
+    value: str,
+    environments: Vec<str>,
+    workflow: str,
+    branch: str,
+    event: str,
+    claims: Vec<(str,str)>,
+    audience: str,
+}
+priv fn bprincipal_empty(prefix: str, kind: str, value: str)->BPrincipal {
+    BPrincipal{prefix:prefix.clone(),kind:kind.clone(),value:value.clone(),environments:[],workflow:"",branch:"",event:"",claims:[],audience:""}
+}
+priv fn bprincipal_kind(s: str)->bool {
+    s=="user" || s=="project" || s=="github" || s=="oidc" || s=="app" || s=="all-users" || s=="all-projects" || s=="all-apps" || s=="everyone"
+}
+priv fn bprincipal_takes_value(kind: str)->bool {
+    kind=="user" || kind=="project" || kind=="github" || kind=="oidc" || kind=="app"
+}
+priv fn bgrant_misuse(msg: str)->BFailure { bf_usage(msg, "invalid_arguments") }
+priv fn bprincipal_add_modifier(mut cur: BPrincipal, name: str, value: str, removing: bool)->() fails {BFailure} {
+    if name=="environment" {
+        if cur.kind!="project" && cur.kind!="all-projects" { fail bgrant_misuse("--environment is for --project or --all-projects, not --${cur.kind}.") }
+        if removing { fail bgrant_misuse("--remove-${cur.kind} removes it whatever its environments, so it takes no --environment.") }
+        for env in bsplit(value,",") {
+            let trimmed=std.text.trim(env)
+            if trimmed=="" { fail bgrant_misuse("--environment takes environments, comma-separated, like production,preview.") }
+            if !bstr_has(cur.environments,trimmed.clone()) { cur.environments.push(trimmed.clone()) }
+        }
+        return
+    }
+    if name=="workflow" || name=="git-branch" || name=="event" {
+        if cur.kind!="github" { fail bgrant_misuse("--${name} is for --github, not --${cur.kind}.") }
+        if name=="workflow" {
+            if cur.workflow!="" { fail bgrant_misuse("--github takes one --workflow: name the repository again for another.") }
+            cur.workflow=value.clone()
+        } else if name=="git-branch" {
+            if cur.branch!="" { fail bgrant_misuse("--github takes one --git-branch: name the repository again for another.") }
+            cur.branch=value.clone()
+        } else {
+            if cur.event!="" { fail bgrant_misuse("--github takes one --event: name the repository again for another.") }
+            cur.event=value.clone()
+        }
+        return
+    }
+    if name=="claim" {
+        if cur.kind!="oidc" { fail bgrant_misuse("--claim is for --oidc, not --${cur.kind}.") }
+        let at=(try std.text.find(value,"=")).ok() ?? fail bgrant_misuse("--claim takes name=value, like project_id=42.")
+        if at==0u64 { fail bgrant_misuse("--claim takes name=value, like project_id=42.") }
+        let bs:[u8]=value
+        let k=std.text.from_utf8_slice(bs[..at])??""
+        let v=std.text.from_utf8_slice(bs[at+1u64..])??""
+        cur.claims.push((k,v))
+        return
+    }
+    if name=="audience" {
+        if cur.kind!="oidc" { fail bgrant_misuse("--audience is for --oidc, not --${cur.kind}.") }
+        if value=="" { fail bgrant_misuse("--audience takes what the issuer's tokens are made out to, like api://board.") }
+        if cur.audience!="" { fail bgrant_misuse("--oidc takes one --audience: name the issuer again for another.") }
+        cur.audience=value.clone()
+        return
+    }
+}
+
+priv fn bprincipals(flags: BFlags, update: bool)->Vec<BPrincipal> fails {BFailure} {
+    let started: Vec<BPrincipal>=Vec.new()
+    let current: Option<BPrincipal>=.None
+    for (name,value) in flags.ordered {
+        let has_prefix=false
+        let is_add=false
+        let kind: str=""
+        if update {
+            let a=std.text.strip_prefix(name,"add-") ?? ""
+            let r=std.text.strip_prefix(name,"remove-") ?? ""
+            if a!="" && bprincipal_kind(a) { has_prefix=true; is_add=true; kind="${a}" }
+            else if r!="" && bprincipal_kind(r) { has_prefix=true; is_add=false; kind="${r}" }
+        } else if bprincipal_kind(name) { has_prefix=true; kind="${name}" }
+        if has_prefix {
+            match current.clone() { .Some(c)=>started.push(c), .None=>{} }
+            let prefix=if update { if is_add {"add-"} else {"remove-"} } else {""}
+            if bprincipal_takes_value(kind) {
+                if value=="" || value=="true" { fail bgrant_misuse("--${name} needs a value.") }
+                if kind=="github" {
+                    let parts=bsplit(value,"/")
+                    let digits=true
+                    let bs:[u8]=value
+                    for b in bs { if b<48u8 || b>57u8 { digits=false } }
+                    let ok=if digits {true} else { parts.len()==2u64 && parts[0]!="" && parts[1]!="" && !std.text.contains(value," ") }
+                    if !ok { fail bgrant_misuse("--${name} takes owner/repo or the repository's ID, like acme/web or 700001: got ${value}.") }
+                }
+                current=.Some(bprincipal_empty(prefix,kind,value))
+            } else {
+                current=.Some(bprincipal_empty(prefix,kind,""))
+            }
+            continue
+        }
+        if name=="environment" || name=="workflow" || name=="git-branch" || name=="event" || name=="claim" || name=="audience" {
+            let c=match current.clone() { .Some(x)=>x, .None=>fail bgrant_misuse("--${name} goes after the --user, --project, --github, --oidc, --app, --all-users, --all-projects, --all-apps, or --everyone it's for.") }
+            let removing=std.text.starts_with(c.prefix.clone(),"remove-")
+            bprincipal_add_modifier(mut c,name.clone(),value.clone(),removing)?
+            current=.Some(c)
+        }
+    }
+    match current.clone() { .Some(c)=>started.push(c), .None=>{} }
+    started
+}
+priv fn bprincipals_json(list: Vec<BPrincipal>)->Vec<std.json.Value> {
+    let out: Vec<std.json.Value>=Vec.new()
+    for p in list {
+        let o=std.json.object()
+        o.push("kind",text(p.kind.clone()))
+        if p.kind=="user" {
+            if std.text.contains(p.value,"@") { o.push("email",text(p.value.clone())) } else { o.push("userId",text(p.value.clone())) }
+        } else if p.kind=="project" {
+            o.push("project",text(p.value.clone()))
+            if p.environments.len()>0u64 { o.push("environments",bstr_list(p.environments.clone())) }
+        } else if p.kind=="github" {
+            o.push("repository",text(p.value.clone()))
+            if p.workflow!="" { o.push("workflow",text(p.workflow.clone())) }
+            if p.branch!="" { o.push("branch",text(p.branch.clone())) }
+            if p.event!="" { o.push("event",text(p.event.clone())) }
+        } else if p.kind=="oidc" {
+            o.push("issuer",text(p.value.clone()))
+            let claims=std.json.object()
+            let keys: Vec<str>=Vec.new()
+            for pair in p.claims.view_of() {
+                let k=pair.0
+                let found=false
+                for have in keys.view_of() { if have==k { found=true } }
+                if !found { keys.push("${k}") }
+            }
+            for k in keys {
+                let vals: Vec<str>=Vec.new()
+                for pair in p.claims.view_of() { if pair.0==k { vals.push("${pair.1}") } }
+                if vals.len()==1u64 { claims.push(k,text(vals[0].clone())) }
+                else { claims.push(k,bstr_list(vals)) }
+            }
+            o.push("claims",claims.finish())
+            if p.audience!="" { o.push("audience",text(p.audience.clone())) }
+        } else if p.kind=="app" {
+            o.push("app",text(p.value.clone()))
+        } else if p.kind=="all-projects" {
+            if p.environments.len()>0u64 { o.push("environments",bstr_list(p.environments.clone())) }
+        }
+        out.push(o.finish())
+    }
+    out
+}
+priv fn bstr_list(xs: Vec<str>)->std.json.Value {
+    let arr: Vec<std.json.Value>=Vec.new()
+    for x in xs { arr.push(text(x.clone())) }
+    blist(arr)
+}
+priv fn bgrant_can(values: Vec<str>)->std.json.Value fails {BFailure} {
+    let o=std.json.object()
+    let seen: Vec<str>=Vec.new()
+    for value in values {
+        for entry in bsplit(value,";") {
+            let one=std.text.trim(entry)
+            if one=="" { continue }
+            let at=(try std.text.find(one,"=")).ok() ?? fail bgrant_misuse("--can takes pattern=permissions, like ci/=read,post: got \"${one}\".")
+            if at==0u64 { fail bgrant_misuse("--can takes pattern=permissions, like ci/=read,post: got \"${one}\".") }
+            let bs:[u8]=one
+            let pattern=std.text.trim(std.text.from_utf8_slice(bs[..at])??"")
+            if bstr_has(seen,pattern.clone()) { fail bgrant_misuse("--can names ${pattern} twice: say it once, with every permission it gives.") }
+            seen.push(pattern.clone())
+            let words: Vec<str>=Vec.new()
+            for w in bsplit(std.text.from_utf8_slice(bs[at+1u64..])??"",",") {
+                let t=std.text.trim(w)
+                if t!="" { words.push(t) }
+            }
+            let allowed=["read","post","react","label","sync","manage","all","none"]
+            for w in words.clone() {
+                if !bstr_has(allowed.to_vec(),w.clone()) { fail bgrant_misuse("--can: ${w} isn't a permission. Permissions are read, post, react, label, sync, manage, or all or none.") }
+            }
+            if (bstr_has(words.clone(),"all") || bstr_has(words.clone(),"none")) && words.len()>1u64 { fail bgrant_misuse("--can: all or none is every or no permission, so it goes alone: ${pattern}=all.") }
+            if words.len()==0u64 { fail bgrant_misuse("--can: ${pattern} has no permissions; say none for none.") }
+            if words[0]=="all" { o.push(pattern,text("all")) }
+            else if words[0]=="none" { let empty: Vec<std.json.Value>=Vec.new(); o.push(pattern,blist(empty)) }
+            else { o.push(pattern,bstr_list(words)) }
+        }
+    }
+    o.finish()
+}
+priv fn bgrant_wire(grant: std.json.Value)->std.json.Value {
+    let out=std.json.object()
+    let ps: Vec<std.json.Value>=Vec.new()
+    let principals=get(grant,"principals")
+    if principals.is_array() {
+        for i in 0u64..principals.len() {
+            let p=at(principals,i)
+            if p.is_object() {
+                let kind=bjson_str(p,"kind","")
+                if (kind=="project" || kind=="all-projects") && (try p.get("environments")).ok().is_none() {
+                    let np=std.json.object()
+                    if p is .Object{keys:ks, values:vs} { for j in 0u64..ks.len() { np.push(ks.get(j).clone(),vs.get(j).clone()) } }
+                    np.push("environments",array([text("production")]))
+                    ps.push(np.finish())
+                    continue
+                }
+            }
+            ps.push(p.clone())
+        }
+    }
+    out.push("principals",blist(ps))
+    let can=get(grant,"can")
+    if can.is_object() {
+        let nc=std.json.object()
+        if can is .Object{keys:ks, values:vs} {
+            for j in 0u64..ks.len() {
+                let v=vs.get(j)
+                if v.is_str() && v.as_str()==.Some("none") {
+                    let empty: Vec<std.json.Value>=Vec.new(); nc.push(ks.get(j).clone(),blist(empty))
+                } else { nc.push(ks.get(j).clone(),v.clone()) }
+            }
+        }
+        out.push("can",nc.finish())
+    } else { out.push("can",can.clone()) }
+    out.finish()
+}
+fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let ctx=bconnect(typed.clone(),flags)?
+    let verb=if words.len()>1u64 { words[1].clone() } else { "list" }
+    if verb=="list" {
+        if words.len()>2u64 { fail bf_usage("grants list takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
+        let resp=bcall(ctx,"GET","/grants","",std.json.Value.Null,true,"list grants")?
+        if ctx.json { bprint_json(ctx, resp); return 0u8 }
+        let list=get(resp,"grants")
+        if list.len()==0u64 { bwrite_raw("no grants\n"); return 0u8 }
+        let out=""
+        for i in 0u64..list.len() {
+            let g=at(list,i)
+            if i>0u64 { out.push("\n") }
+            out.push("${bjson_str(g,"id","")}  ${std.json.encode(get(g,"principals"))}  ${std.json.encode(get(g,"can"))}")
+        }
+        bwrite_raw("${out}\n")
+        return 0u8
+    }
+    if verb=="create" {
+        if words.len()>2u64 { fail bf_usage("grants create takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
+        let lock=bflag_bool(flags,"lock-me-out")
+        if bflag(flags,"file") is .Some(path) {
+            let src=if path=="-" { bstdin()? } else {
+                let bytes=try { std.sys.Fs.read_regular_bounded(path.clone(),1_048_576u64)? } catch { std.sys.IoError {kind:_,path:_}=>{ fail bf_usage("Can't read ${path}. There's no such file.", "file_not_found") } }
+                std.text.from_utf8_lossy(bytes.view_of())
+            }
+            let parsed=(try std.json.Value.parse(src)).ok() ?? fail bf_usage("${if path=="-" {"stdin"} else {path.clone()}} isn't JSON.", "invalid_arguments")
+            if !parsed.is_array() || parsed.len()==0u64 { fail bf_usage("${if path=="-" {"stdin"} else {path.clone()}} holds no grants. It's a JSON array of them: [{\"principals\": [{\"kind\": \"everyone\"}], \"can\": {\"ci/\": [\"read\"]}}].", "invalid_arguments") }
+            if parsed.len()>16u64 { fail bf_usage("${if path=="-" {"stdin"} else {path.clone()}} holds ${parsed.len()} grants, and one write makes 16 at most.", "invalid_arguments") }
+            let arr: Vec<std.json.Value>=Vec.new()
+            for i in 0u64..parsed.len() {
+                let g=at(parsed,i)
+                if !g.is_object() { fail bf_usage("${if path=="-" {"stdin"} else {path.clone()}} holds no grants.", "invalid_arguments") }
+                arr.push(bgrant_wire(g))
+            }
+            let body=std.json.object(); body.push("grants",blist(arr)); if lock { body.push("lockMeOut",.Bool{value:true}) }
+            let resp=bcall(ctx,"POST","/grants/batch","",body.finish(),true,"create the grants")?
+            let grants=get(resp,"grants")
+            if ctx.json { let o=std.json.object(); o.push("grants",grants); o.push("outcome",text("created")); bprint_json(ctx, o.finish()) }
+            else { let out=""; for i in 0u64..grants.len() { if i>0u64 { out.push("\n") }; out.push("created ${bjson_str(at(grants,i),"id","")}") }; bwrite_raw("${out}\n") }
+            return 0u8
+        }
+        let list=bprincipals(flags,false)?
+        if list.len()==0u64 { fail bf_usage("A grant names whom it lets in: --user, --project, --github, --oidc, --app, --all-users, --all-projects, --all-apps, or --everyone.", "missing_arguments") }
+        let can_values=bflag_all(flags,"can")
+        if can_values.len()==0u64 { fail bf_usage("A grant says what it lets them do: --can pattern=permissions, like --can 'ci/=read,post'.", "missing_arguments") }
+        let can=bgrant_can(can_values)?
+        let body=std.json.object()
+        body.push("principals",blist(bprincipals_json(list)))
+        body.push("can",can)
+        if lock { body.push("lockMeOut",.Bool{value:true}) }
+        let resp=bcall(ctx,"POST","/grants","",body.finish(),true,"create the grant")?
+        let grant=get(resp,"grant")
+        if ctx.json { let o=std.json.object(); o.push("grant",grant); o.push("outcome",text("created")); bprint_json(ctx, o.finish()) }
+        else { bwrite_raw("created ${bjson_str(grant,"id","")}\n") }
+        return 0u8
+    }
+    if verb=="update" {
+        if words.len()<3u64 { fail bf_usage("Missing the grant ID, like g3.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("grants update takes one grant: ${words[3]} is one too many.", "invalid_arguments") }
+        let id=words[2].clone()
+        if (try std.text.find(id,"/")).ok().is_some() { fail bf_usage("${id} isn't a grant ID like g3.", "invalid_arguments") }
+        let named=bprincipals(flags,true)?
+        let add: Vec<BPrincipal>=Vec.new(); let rem: Vec<BPrincipal>=Vec.new()
+        for p in named {
+            if p.prefix=="add-" { add.push(p.clone()) } else { rem.push(p.clone()) }
+        }
+        let has_can=bflag_has(flags,"can")
+        if add.len()==0u64 && rem.len()==0u64 && !has_can { fail bf_usage("grants update ${id} changes nothing: add or remove a principal, or give --can.", "missing_arguments") }
+        let body=std.json.object()
+        if add.len()>0u64 { body.push("add",blist(bprincipals_json(add))) }
+        if rem.len()>0u64 { body.push("remove",blist(bprincipals_json(rem))) }
+        if has_can { body.push("can",bgrant_can(bflag_all(flags,"can"))?) }
+        if bflag_bool(flags,"lock-me-out") { body.push("lockMeOut",.Bool{value:true}) }
+        let resp=bcall(ctx,"POST","/grants/${bpct(id)}/update","",body.finish(),true,"update grant ${id}")?
+        let grant=get(resp,"grant")
+        if ctx.json { let o=std.json.object(); o.push("grant",grant); o.push("outcome",text("updated")); bprint_json(ctx, o.finish()) }
+        else { bwrite_raw("updated ${bjson_str(grant,"id",id)}\n") }
+        return 0u8
+    }
+    if verb=="explain" {
+        if words.len()<3u64 { fail bf_usage("Missing the channel to explain, such as security/incidents.", "missing_arguments") }
+        if words.len()>3u64 { fail bf_usage("grants explain takes one channel: ${words[3]} is one too many.", "invalid_arguments") }
+        let channel=words[2].clone()
+        let named=bprincipals(flags,false)?
+        if named.len()>1u64 { fail bf_usage("explain asks about one principal at a time.", "invalid_arguments") }
+        let q=""
+        bquery_add(mut q,"channel",channel.clone())
+        if named.len()==1u64 {
+            let p=named[0].clone()
+            if p.kind=="user" { bquery_add(mut q,"user",p.value.clone()) }
+            else if p.kind=="project" {
+                if p.environments.len()>1u64 { fail bf_usage("explain asks about one environment at a time.", "invalid_arguments") }
+                bquery_add(mut q,"project",p.value.clone()); bquery_add(mut q,"environment",if p.environments.len()==1u64 {p.environments[0].clone()} else {"production"})
+            } else if p.kind=="github" {
+                bquery_add(mut q,"github",p.value.clone())
+                if p.workflow!="" { bquery_add(mut q,"workflow",p.workflow.clone()) }
+                if p.branch!="" { bquery_add(mut q,"branch",p.branch.clone()) }
+                if p.event!="" { bquery_add(mut q,"event",p.event.clone()) }
+            } else if p.kind=="oidc" {
+                bquery_add(mut q,"oidc",p.value.clone())
+                if p.audience!="" { bquery_add(mut q,"audience",p.audience.clone()) }
+                for (k,v) in p.claims.clone() { bquery_add(mut q,"claim","${k}=${v}") }
+            } else if p.kind=="app" { bquery_add(mut q,"app",p.value.clone()) }
+            else { fail bf_usage("explain asks about one principal at a time.", "invalid_arguments") }
+        }
+        let resp=bcall(ctx,"GET","/grants/explain",q,std.json.Value.Null,true,"explain ${channel}")?
+        if ctx.json {
+            let o=std.json.object(); o.push("explanation",resp); bprint_json(ctx, o.finish())
+        } else {
+            let can=bjoin_names(get(resp,"can"))
+            let pattern=bjson_str(resp,"pattern","")
+            let who=if named.len()==1u64 {"${named[0].kind} ${named[0].value}"} else {"you"}
+            if pattern=="" {
+                if can=="" { bwrite_raw("Nothing lets ${who} into ${channel}.\n") }
+                else { bwrite_raw("The board lets ${who} in itself, outside its grants: ${can}.\n") }
+            } else { bwrite_raw("${pattern} wins. Closest grant for ${who}: ${can}.\n") }
+        }
+        return 0u8
+    }
+    if verb=="revoke" {
+        if words.len()<3u64 { fail bf_usage("Missing the grant ID, like g3.", "missing_arguments") }
+        let id=words[2].clone()
+        let body=std.json.object(); if bflag_bool(flags,"lock-me-out") { body.push("lockMeOut",.Bool{value:true}) }
+        let resp=bcall(ctx,"POST","/grants/${bpct(id)}/revoke","",body.finish(),true,"revoke grant ${id}")?
+        let revoked=match (try resp.get("revoked")).ok() { .Some(x)=>x.as_bool()??false, .None=>false }
+        if ctx.json { let o=std.json.object(); o.push("grant",text(id)); o.push("outcome",text(if revoked {"revoked"} else {"unchanged"})); bprint_json(ctx, o.finish()) }
+        else { bwrite_raw(if revoked {"revoked ${id}\n"} else {"${id} is already gone\n"}) }
+        return 0u8
+    }
+    fail bf_usage("Unknown command ${verb} for plasma grants.", "unknown_command")
+}

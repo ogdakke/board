@@ -1,0 +1,15 @@
+namespace plasma.sync
+
+// Pure schema-free native primitive: constant-time webhook HMAC verification.
+// No network, environment, clock, sleep, filesystem or database access is
+// exposed here.
+shareable extern service Native {
+    fn hmac_verify(key:[u8],msg:[u8],sig:[u8])->i32 = "plasma_sync_hmac_verify"
+}
+
+pub fn hmac_ok(key:str,msg:str,hex_sig:str) -> bool needs { Native } {
+    let kb:[u8]=key
+    let mb:[u8]=msg
+    let sb:[u8]=hex_sig
+    Native.hmac_verify(kb,mb,sb)==1
+}

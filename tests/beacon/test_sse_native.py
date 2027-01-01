@@ -199,7 +199,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 def db_query(sql, params=()):
                     with sqlite3.connect(sqlite_path, timeout=5) as c:
                         return c.execute(sql, params).fetchall()
-            with bench.process([binary, "serve"], root, env, port, 60, grace=25) as (proc, *_):
+            with bench.serve(binary, root, env, port, 60, grace=25) as (proc, *_, port, origin):
                 owner = bench.Browser(port)
                 base, _ = owner.login(proof, 60)
                 ws = base.rsplit("/", 1)[1]

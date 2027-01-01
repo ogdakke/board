@@ -266,30 +266,42 @@ def _table_for(root: pathlib.Path) -> tuple[dict, str]:
     return table, _sha256(raw)
 
 
-def _find_job(jobs: list, caller_name: str, reusable: bool = False) -> dict:
-    if reusable:
-        matches = [
-            j for j in jobs
-            if isinstance(j, dict) and j.get("name") in (caller_name, f"{caller_name} / run")
-        ]
-        if len(matches) == 0:
-            matches = [
-                j for j in jobs
-                if isinstance(j, dict) and isinstance(j.get("name"), str)
-                and j["name"].startswith(caller_name + " / ")
-            ]
-    else:
-        matches = [j for j in jobs if isinstance(j, dict) and j.get("name") == caller_name]
-    _require(len(matches) == 1, f"job {caller_name} missing or ambiguous")
-    job = matches[0]
-    _require(job.get("status") in (None, "completed"), f"job {caller_name} is not completed")
-    _require(job.get("conclusion") == "success", f"job {caller_name} did not succeed")
+def _api_job_base(job_name) -> str:
+    if isinstance(job_name, str) and " / " in job_name:
+        return job_name.split(" / ", 1)[0]
+    return job_name
+
+
+def _api_jobs_by_name(jobs: list) -> dict:
+    _require(isinstance(jobs, list), "run jobs API returned invalid data")
+    mapped = {}
+    for job in jobs:
+        _require(isinstance(job, dict) and isinstance(job.get("name"), str),
+                 "run jobs API contains a malformed job")
+        base = _api_job_base(job["name"])
+        _require(isinstance(base, str) and bool(base), "run jobs API job name is invalid")
+        _require(base not in mapped, f"run jobs API has duplicate job {base}")
+        mapped[base] = job
+    return mapped
+
+
+def _require_job_attempt_completed(job: dict, name: str, attempt: int) -> dict:
+    _require(job.get("status") == "completed", f"job {name} is not completed")
+    _require(job.get("run_attempt") == attempt,
+             f"job {name} run attempt is {job.get('run_attempt')}, require {attempt}")
+    return job
+
+
+def _require_job_success(job: dict, name: str, attempt: int) -> dict:
+    _require_job_attempt_completed(job, name, attempt)
+    _require(job.get("conclusion") == "success", f"job {name} did not succeed")
     return job
 
 
 def _verify_evidence(evidence: dict, plan: dict, table: dict, table_sha: str,
                      plan_sha: str, sha: str, rid: int, shard: str,
-                     backend: str, expected_table: dict) -> dict:
+                     backend: str, expected_table: dict,
+                     root: pathlib.Path) -> dict:
     _require(isinstance(evidence, dict), "suite evidence is not an object")
     _require(evidence.get("schemaVersion") == 1, "suite evidence schema mismatch")
     _require(evidence.get("candidate") == sha, "suite evidence candidate mismatch")
@@ -320,20 +332,33 @@ def _verify_evidence(evidence: dict, plan: dict, table: dict, table_sha: str,
     _require(evidence.get("failed") == 0, "suite evidence failed count is not zero")
     _require(evidence.get("failure") is None, "suite evidence records a failure")
     dedupes = 0
+    optional_skips = 0
     for suite_id, suite in expected.items():
         row = suites.get(suite_id)
         _require(isinstance(row, dict), f"suite evidence missing selected suite {suite_id}")
-        _require(row.get("status") == "pass", f"suite {suite_id} evidence status is not pass")
         commands = row.get("commands")
         expected_commands = suite.get(backend) or []
         _require(isinstance(commands, list) and len(commands) == len(expected_commands),
                  f"suite {suite_id} command evidence count mismatch")
         _require(len(expected_commands) > 0, f"suite {suite_id} has no commands")
+        suite_skips = 0
         for index, command in enumerate(commands, 1):
             _require(isinstance(command, dict) and command.get("index") == index,
                      f"suite {suite_id} command {index} evidence malformed")
             status = command.get("status")
             if status == "pass":
+                continue
+            if status == "skip":
+                spec = expected_commands[index - 1]
+                _require(isinstance(spec, dict) and isinstance(spec.get("if_file"), str)
+                         and bool(spec["if_file"]),
+                         f"suite {suite_id} command {index} was skipped without optional if_file")
+                _require(command.get("missing") == spec["if_file"],
+                         f"suite {suite_id} command {index} skip path mismatch")
+                _require(not (root / spec["if_file"]).is_file(),
+                         f"suite {suite_id} command {index} skipped although {spec['if_file']} exists")
+                optional_skips += 1
+                suite_skips += 1
                 continue
             _require(status == "dedupe", f"suite {suite_id} command {index} was {status!r}, not pass")
             target = command.get("dedupedTo")
@@ -344,6 +369,8 @@ def _verify_evidence(evidence: dict, plan: dict, table: dict, table_sha: str,
                      f"suite {suite_id} dedupe target invalid")
             target_row = suites.get(target_suite)
             _require(isinstance(target_row, dict), f"dedupe target {target_suite} missing")
+            _require(target_row.get("status") in ("pass", "skip"),
+                     f"dedupe target {target_suite} evidence status is not pass")
             target_commands = target_row.get("commands")
             _require(isinstance(target_commands, list) and 1 <= target_index <= len(target_commands),
                      f"dedupe target {target_suite} index invalid")
@@ -351,12 +378,16 @@ def _verify_evidence(evidence: dict, plan: dict, table: dict, table_sha: str,
             _require(isinstance(target_command, dict) and target_command.get("status") == "pass",
                      f"dedupe target {target_suite}:{target_index} did not pass")
             dedupes += 1
+        expected_status = "skip" if suite_skips else "pass"
+        _require(row.get("status") == expected_status,
+                 f"suite {suite_id} evidence status is {row.get('status')!r}, expected {expected_status!r}")
     for suite_id, row in suites.items():
         if not isinstance(row, dict):
             raise ReuseRejected("suite evidence row malformed")
         if suite_id not in expected:
             _require(not row.get("commands"), f"unexpected suite evidence row {suite_id}")
-    _require(evidence.get("skipped") == dedupes, "suite evidence skipped count mismatch")
+    _require(evidence.get("skipped") == dedupes + optional_skips,
+             "suite evidence skipped count mismatch")
     return {"shard": shard, "backend": backend, "suites": sorted(expected)}
 
 
@@ -370,7 +401,7 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
     artifacts = api.list_run_artifacts(rid)
     jobs = api.list_run_jobs(rid)
     _require(isinstance(artifacts, list), "run artifacts API returned invalid data")
-    _require(isinstance(jobs, list), "run jobs API returned invalid data")
+    api_jobs = _api_jobs_by_name(jobs)
 
     plan_artifact_name = f"{PLAN_ARTIFACT_PREFIX}{rid}-{attempt}"
     candidate_plan, plan_sha, plan_meta = _artifact_json(
@@ -413,18 +444,33 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
              "candidate metrics binary sha256 missing or invalid")
     job_results = metrics.get("jobResults")
     _require(isinstance(job_results, dict), "candidate metrics job results missing")
+    for key, value in job_results.items():
+        _require(isinstance(key, str) and isinstance(value, str),
+                 "candidate metrics job results are malformed")
+    # fast-result writes this metrics artifact while that job is still running;
+    # its own status comes only from the jobs API (completed + success + attempt).
+    metric_other = {key: value for key, value in job_results.items() if key != "fast-result"}
+    expected_jobs = set(metric_other) | {"fast-result"}
+    missing_jobs = sorted(expected_jobs - set(api_jobs))
+    unexpected_jobs = sorted(set(api_jobs) - expected_jobs)
+    _require(not missing_jobs, f"jobs API missing expected jobs: {', '.join(missing_jobs)}")
+    _require(not unexpected_jobs, f"jobs API has unexpected jobs: {', '.join(unexpected_jobs)}")
+    _require_job_success(api_jobs["fast-result"], "fast-result", attempt)
+    for job_name, expected_value in sorted(metric_other.items()):
+        job = _require_job_attempt_completed(api_jobs[job_name], job_name, attempt)
+        _require(job.get("conclusion") == expected_value,
+                 f"job {job_name} API conclusion {job.get('conclusion')!r} "
+                 f"does not match candidate metrics {expected_value!r}")
 
-    required_jobs = ["plan", "native-root-build", "native-unit-tests", "fast-smoke", "fast-result"]
+    required_jobs = ["plan", "native-root-build", "native-unit-tests", "fast-smoke"]
     for job_name in required_jobs:
-        _find_job(jobs, job_name)
-        _require(job_results.get(job_name) == "success",
+        _require(metric_other.get(job_name) == "success",
                  f"candidate metrics job {job_name} is not success")
     for fixture_id in main_plan.get("fixtures") or []:
         _require(isinstance(fixture_id, str) and fixture_id in ("queue", "intake"),
                  f"invalid planned fixture {fixture_id!r}")
         job_name = f"fixture-{fixture_id}"
-        _find_job(jobs, job_name)
-        _require(job_results.get(job_name) == "success",
+        _require(metric_other.get(job_name) == "success",
                  f"candidate metrics job {job_name} is not success")
         manifest_name = f"{FIXTURE_MANIFEST_PREFIX}{fixture_id}-{rid}-{attempt}"
         manifest, _, _ = _artifact_json(api, artifacts, manifest_name, "manifest.json", rid)
@@ -447,8 +493,7 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
                  f"invalid planned risk job key {key!r}")
         shard, backend = key.split(":", 1)
         caller = f"{RISK_JOB_PREFIX}{shard}-{backend}"
-        _find_job(jobs, caller, reusable=True)
-        _require(job_results.get(caller) == "success",
+        _require(metric_other.get(caller) == "success",
                  f"candidate metrics job {caller} is not success")
         evidence_name = f"{EVIDENCE_ARTIFACT_PREFIX}{rid}-{attempt}-{shard}-{backend}"
         evidence, _, meta = _artifact_json(
@@ -456,7 +501,7 @@ def _verify_candidate(main_plan: dict, root: pathlib.Path, repo: str, workflow_i
         )
         _verify_evidence(
             evidence, main_plan, table, table_sha, plan_sha, sha, rid,
-            shard, backend, table_suites,
+            shard, backend, table_suites, root,
         )
         evidence_records.append({**meta, "shard": shard, "backend": backend})
 

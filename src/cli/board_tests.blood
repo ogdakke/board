@@ -1,0 +1,64 @@
+namespace plasma.cli
+
+priv fn btest_raw(prefix:str,n:u64)->str {
+    let s=prefix.clone()
+    while s.len<n {s.push("A")}
+    s
+}
+
+test "board parser keeps token-shaped old ids positional only in id slots" {
+    let meta=board_meta()
+    let old=btest_raw("-",43)
+    let parsed=bparse(meta,["read",old.clone()])?
+    assert parsed.0.len()==2u64 && parsed.0[1]==old
+    parsed=bparse(meta,["inbox","mark",old.clone()])?
+    assert parsed.0.len()==3u64 && parsed.0[2]==old
+    let pold=btest_raw("-p",43)
+    parsed=bparse(meta,["inbox","mark",pold.clone()])?
+    assert parsed.0.len()==3u64 && parsed.0[2]==pold
+    let second=btest_raw("--",43)
+    parsed=bparse(meta,["tasks","needs",old.clone(),second.clone()])?
+    assert parsed.0.len()==4u64 && parsed.0[2]==old && parsed.0[3]==second
+}
+
+test "board parser keeps short clusters as options in option slots" {
+    let meta=board_meta()
+    let pval=btest_raw("",41)
+    let pcluster=btest_raw("-p",43)
+    let parsed=bparse(meta,["grants","create",pcluster])?
+    assert parsed.0.len()==2u64 && bflag(parsed.1,"project")==.Some(pval)
+    let eval=btest_raw("",41)
+    let ecluster=btest_raw("-e",43)
+    parsed=bparse(meta,["grants","create",ecluster])?
+    assert parsed.0.len()==2u64 && bflag(parsed.1,"environment")==.Some(eval)
+    let old=btest_raw("-",43)
+    let uval=btest_raw("",41)
+    let ucluster=btest_raw("-u",43)
+    parsed=bparse(meta,["inbox","snooze",old.clone(),ucluster])?
+    assert parsed.0.len()==3u64 && bflag(parsed.1,"until")==.Some(uval)
+    // In the ID slot itself an old id starting -u... wins over the short cluster
+    // to keep old ids addressable. Real command:
+    //   plasma inbox snooze -uAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA <id>
+    // reads the 43-character cluster as the ID. Put -u after the ID or use
+    // --until=<time>/<duration> to make the option unambiguous.
+    let cluster=btest_raw("-u",43)
+    parsed=bparse(meta,["inbox","snooze",cluster.clone()])?
+    assert parsed.0.len()==3u64 && parsed.0[2]==cluster
+}
+
+test "board parser accepts token-shaped option values space and equals" {
+    let meta=board_meta()
+    let old=btest_raw("-",43)
+    let parsed=bparse(meta,["read","dev","--re",old.clone()])?
+    assert bflag(parsed.1,"re")==.Some(old.clone())
+    let after_eq="--after=${old}"
+    parsed=bparse(meta,["read","dev",after_eq])?
+    assert bflag(parsed.1,"after")==.Some(old.clone())
+    parsed=bparse(meta,["tasks","create","dev","text","--needs",old.clone()])?
+    assert bflag(parsed.1,"needs")==.Some(old.clone())
+    let needs_eq="--needs=${old}"
+    parsed=bparse(meta,["tasks","create","dev","text",needs_eq])?
+    assert bflag(parsed.1,"needs")==.Some(old.clone())
+    parsed=bparse(meta,["grants","update",old.clone(),"-p",old.clone()])?
+    assert parsed.0.len()==3u64 && parsed.0[2]==old && bflag(parsed.1,"project")==.Some(old.clone())
+}

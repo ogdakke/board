@@ -256,6 +256,50 @@ def run_checks(browser, port, base):
     status, body = browser_request("GET", base + "/grants", can="not a can")
     assert status == 400 and body["error"]["code"] == "invalid_scope", (status, body)
 
+    # Task adoption through the real HTTP route, as the browser sees it.
+    def task_error(label, status, body, expected):
+        assert status == expected[0], (label, status, body)
+        assert body.get("error", {}).get("code") == expected[1], (label, status, body)
+
+    status, made = browser_request(
+        "POST", base + "/messages",
+        {"channel": "general", "text": "http adopt root", "id": "http-adopt-root"},
+    )
+    assert status == 201, (status, made)
+    root = made["message"]["id"]
+
+    # Label narrowing is required; the failed attempt leaves a plain message.
+    status, body = browser_request("POST", base + "/tasks", {"re": root}, can="general=read,post,react")
+    task_error("no label adoption", status, body, (403, "forbidden"))
+    status, view = browser_request("GET", base + "/messages/" + root)
+    assert status == 200 and "task" not in view["message"], (status, view)
+
+    # Existing conversion is 200; message creation above was 201.
+    status, body = browser_request("POST", base + "/tasks", {"re": root})
+    assert status == 200 and body["task"]["id"] == root, (status, body)
+    assert body["task"]["task"]["state"] == "ready", body
+    status, body = browser_request("POST", base + "/tasks", {"re": root})
+    task_error("existing task adoption", status, body, (409, "already_a_task"))
+
+    status, reply = browser_request("POST", base + "/messages", {"re": root, "text": "http reply"})
+    assert status == 201, (status, reply)
+    status, body = browser_request("POST", base + "/tasks", {"re": reply["message"]["id"]})
+    task_error("reply adoption", status, body, (400, "invalid_request"))
+
+    status, doomed = browser_request(
+        "POST", base + "/messages",
+        {"channel": "general", "text": "http deleted root", "id": "http-deleted-root"},
+    )
+    assert status == 201, (status, doomed)
+    doomed_id = doomed["message"]["id"]
+    status, deleted = browser_request("POST", base + "/messages/" + doomed_id + "/delete", {})
+    assert status == 200 and deleted["message"]["deleted"] is True, (status, deleted)
+    status, body = browser_request("POST", base + "/tasks", {"re": doomed_id})
+    task_error("deleted adoption", status, body, (400, "message_deleted"))
+
+    status, body = browser_request("POST", base + "/tasks", {"re": "missing-http-root"})
+    task_error("missing message adoption", status, body, (404, "message_not_found"))
+
 
 if __name__ == "__main__":
     main()

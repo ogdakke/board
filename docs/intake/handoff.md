@@ -114,3 +114,100 @@ the final `origin/main` merge `cd13fe9`):
   accepted when no new filter field is sent. New rows add only optional fields
   and extra output fields; installed CLI tolerance of additive schema/result
   fields is Queue's separate change.
+
+# Intake candidate 2a — non-parking inbox slice
+
+Branch `swarm/candidate-intake-2a` is based on `origin/main` and merges Relay's
+main `eb1074a` normally before push (including message-post 201 status
+assertions). It keeps only the Board inbox parts that do not park rows:
+
+- **Page window and lookahead**: `inbox_browser` reuses
+  `inbox_rows_filtered` with an empty label list (limit 501 is allowed for
+  this raw lookahead), reads up to 500 raw items before applying thread-root
+  label filters, advances `older` to the last looked row even when the
+  filtered page is short or empty, and returns a 500-item unfiltered page
+  with `older` while more remain. Root labels for the at-most-500 page roots
+  are loaded together in one bounded `root_labels` query (not one query per
+  row); the per-root label cap is 64, so the query is exact and no label can
+  be missed. Pinned Board `4909290067f3c647939959e795be4f6fce93d401`
+  `packages/board/test/inbox.test.ts:1169` (and `src/server/inbox.ts` page
+  window; `docs/01-board/12-inbox.md:51-54`).
+- **Snooze limit**: removes the two-year maximum; future dates are accepted,
+  past dates still return `400 invalid_request`. Pinned Board
+  `packages/board/test/inbox.test.ts:1280` (`docs/01-board/12-inbox.md:105-114`).
+- `tests/intake/test_native.py` adds focused tests for both behaviors, and
+  `tests/intake/pg_native.py` adds the same bulk seeding helper for
+  PostgreSQL 18.7 so the page-window test runs on both databases.
+
+Assigned task author fields (`assignedBy`/`needsBy`) and `noSync` are dropped
+from this slice because Queue's `swarm/candidate-queue-2` owns both the
+message wire `noSync` and task wire author fields (`src/api/plasma/plasma.blood`,
+`src/api/plasma/inbox.blood`, `src/tasks/tasks.blood`).
+
+Parked hidden delivery is split to `swarm/candidate-intake-2b` and is not part
+of this branch.
+
+
+## Deferred to the next Intake slice: MCP/CLI inbox list alignment
+
+The browser HTTP `inbox_browser` path above now follows Board's `items()`
+window/`older` rule, but `inbox_delegated` / MCP `board_inbox_list` is not
+aligned and is explicitly the next slice, not claimed done here:
+
+- Pinned Board HTTP and CLI: `GET /me/inbox` accepts `limit` default 50, max
+  500 (`packages/board/src/api/routes.ts:810-830`), returns
+  `{ items, cursor, older, unread }` with `older` null only on the last page
+  (`routes.ts:1455-1459`; docs `04-reference/03-http.md:615-660`); repeated
+  root labels are ANDed and a narrowed page can be short/empty while `older`
+  remains non-null. Board CLI `vb inbox` exposes `--limit N` default 50
+  (`src/cli/commands.ts:220-230`, `docs/04-reference/01-cli.md:368,1037`),
+  passes it straight to `board.inbox.items(...)`, and prints `page.older` as
+  the next `--before` (`src/cli/main.ts:2548-2566`; tests
+  `packages/board/test/cli-inbox.test.ts:72,143,187,195,259`).
+- Pinned Board's own checkout has no MCP server implementation; its docs point
+  to hosted Vercel MCP board tools (`docs/03-guides/01-coding-agents.md:109-140`),
+  so the hosted MCP schema cannot be pinned from this checkout. No MCP parity
+  is claimed.
+- Plasma currently: MCP `board_inbox_list` schema uses `.Page` limit max 50
+  (`src/mcp/tools/tools.blood:47,121,244-246,538-543`);
+  `inbox_delegated` (`src/messages/inbox.blood`) still filters labels in SQL,
+  caps limit at 50, and returns only sealed `nextCursor` rather than Board's
+  `older`. Aligning the MCP/CLI path to the same 500-item look window,
+  root-label filtering and `older`/limit contract is the next slice.
+
+The bulk root-label query reads all labels for at most 500 page roots in one
+statement (`RootLabel` / `root_labels` in `src/db/sqlite/interactions.blood`).
+A root can carry at most 64 labels (`MAX_LABELS` in
+`src/messages/labels.blood:13`, enforced at `:59,94,129`), and `root_labels`
+does not truncate per root, so a root with more labels than an arbitrary
+per-row read limit cannot be misjudged.
+
+Verification evidence for candidate 2a (intake artifact/tests built after
+merging main `852bce7` and the review fixes; the final branch also merges
+main `1461e05` normally before the local preflight and push):
+
+- Snooze-limit test proof: `test_board_inbox_snooze_beyond_two_years` now
+  uses 1100 days (beyond the old 730-day cap). Against the exact main
+  `852bce7` intake fixture (artifact `ada9b7f3b91b4ab701c3025f63f25e8282caf048271941e89308f12893d1d532`,
+  downloaded from hosted run 53170634905), it fails at the snooze call with
+  `400 invalid_request`; it passes on this branch.
+- Locked heavy build through `/home/dw/plasma-build/heavy --lane intake --mem
+  4g`: `blood pkg fetch`, `blood --frozen check --all-errors`,
+  `python3 tests/coordinator/lint_gate.py` (`1` tracked unfinished integration
+  port, no other warnings/errors), and `tests/intake/run.sh` build passed.
+- Artifact `/home/dw/plasma-build/out/intake-cand2a/intake`, sha256
+  `a2579e17c5694d903950dc1f61bb88691dacd7e8d0c35dd47244bce5163e1789`.
+- SQLite `tests/intake/test_native.py`: 8/8 passed (24.0s), including
+  `test_board_inbox_page_window_and_lookahead` and the 1100-day snooze test
+  plus Relay's updated channel/post status test.
+- SQLite H1: 7/7 passed (18.0s).
+- PostgreSQL 18.7 TLS/SCRAM `tests/intake/pg_native.py`: 8/8 passed (43.1s).
+- Bulk root-label page cost (501 labelled rows, filter matches none so the
+  500-row look returns `{items: [], older: non-null}` without item-view
+  rendering; 5 runs each, median/max ms): SQLite before (per-row label query,
+  artifact `21d97e1e98a05448d8bb2bb0a54b34f19df11766339ef1ff7b25dc948d853373`)
+  137.1/147.9 -> after (bulk query, artifact `a2579e17c5694d903950dc1f61bb88691dacd7e8d0c35dd47244bce5163e1789`)
+  97.8/102.4; PostgreSQL 18.7 before 282.1/293.5 -> after 200.4/213.4.
+  `tests/intake/inbox_label_cost.py` is the measurement script.
+- No `src/api/plasma/plasma.blood` or `src/mcp/tools/tools.blood` change and no
+  route pin update are part of 2a.

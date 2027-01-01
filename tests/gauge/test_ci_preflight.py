@@ -45,6 +45,16 @@ def make_venv(root: pathlib.Path) -> pathlib.Path:
     return venv
 
 
+class SchedulingDefaultsTests(unittest.TestCase):
+    def test_preflight_default_priority_is_five_and_documented(self):
+        self.assertEqual(preflight.DEFAULT_PRIORITY, 5.0)
+        docs = (ROOT / "docs/ci/jobs.md").read_text(encoding="utf-8")
+        self.assertIn("scripts/ci-preflight --priority 5", docs)
+        self.assertIn("--priority 10", docs)
+        self.assertIn("2048m", docs)
+        self.assertIn("1536m", docs)
+
+
 class ToolCheckTests(unittest.TestCase):
     def setUp(self):
         self.tmp_obj = tempfile.TemporaryDirectory()

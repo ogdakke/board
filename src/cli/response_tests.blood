@@ -1,0 +1,10 @@
+namespace plasma.cli
+
+fn rj(text:str) -> std.json.Value fails {std.json.Bad} {std.json.decode<std.json.Value>(text)?}
+
+test "native CLI output validation ignores unknown extra fields" {
+    validate_output("board_post",rj("{\"message_id\":\"m\",\"replayed\":false,\"future\":true}")?)?
+    let incomplete=rj("{\"message_id\":\"m\"}")?
+    let missing=try {validate_output("board_post",incomplete)?;false} catch {Failure {code,..}=>code=="protocol"}
+    assert missing
+}

@@ -50,7 +50,7 @@ def main():
         }
         bench.operator(binary, "migrate", root, env, 60)
         proof = bench.operator(binary, "bootstrap-owner", root, env, 60).decode().strip()
-        with bench.process([binary, "serve"], root, env, port, 60, grace=25):
+        with bench.serve(binary, root, env, port, 60, grace=25) as (_proc, *_, port, origin):
             browser = bench.Browser(port)
             base, _ = browser.login(proof, 60)
             ws = base.rsplit("/", 1)[1]

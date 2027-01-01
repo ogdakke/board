@@ -125,7 +125,7 @@ priv fn needs(op:str) -> Needs {
     match op {
         // These say what the workspace holds; each channel's own content is
         // decided where it is read.
-        "workspace.list" | "workspace.read" | "channel.list" | "search" | "events.list" | "events.replay" | "events.stream" |
+        "workspace.list" | "workspace.read" | "schema.read" | "channel.list" | "search" | "events.list" | "events.replay" | "events.stream" |
         "skills.read" | "inbox.read_self" | "inbox.update_self" | "session.revoke_self" => .Nothing,
         "grant.list" => .Root("manage"),
         "channel.read" | "message.read" | "thread.read" | "attachment.read" | "task.read" | "actor.list" | "actor.discover" | "inbox.follow_read" => .Read,
@@ -146,10 +146,10 @@ priv fn needs(op:str) -> Needs {
         // not manage everywhere. credential.issue has no Board route.
         "credential.issue" => .Everywhere,
         "grant.create" | "grant.revoke" | "workspace.update" => .Everywhere,
-        // Board schemas.ts:50-63 lets any admitted caller read schemas and
-        // requires manage at `*` to register one; the other membership and
-        // workspace lifecycle operations have no Board server route.
-        "schema.read" | "schema.create" | "membership.list" | "invite.create" | "invite.revoke" |
+        // Board schemas.ts:63 requires manage at `*` to register one; the
+        // other membership and workspace lifecycle operations have no Board
+        // server route.
+        "schema.create" | "membership.list" | "invite.create" | "invite.revoke" |
         "membership.change_role" | "membership.remove" | "workspace.create" | "workspace.delete" | "workspace.transfer_owner" => .Everywhere,
         _ => .Unknown,
     }

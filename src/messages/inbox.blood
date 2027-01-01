@@ -27,8 +27,6 @@ pub struct FollowView {pub kind:str,pub channel:str,pub thread:Option<str>,pub f
 pub struct FollowPage {pub follows:Vec<FollowView>,pub next:Option<ThreadCursor>}
 pub struct InboxEntry {pub item:Notification,pub first:MessageView,pub last:MessageView}
 pub struct InboxView {pub items:Vec<InboxEntry>,pub unread:i64,pub next:Option<ThreadCursor>,pub at:InboxPosition}
-// Two years. A longer snooze is a mistake, or a removal.
-priv const MAX_SNOOZE_MS:i64=63072000000i64
 
 priv struct Reader {ctx:plasma.auth.policy.AuthContext,actor:str,viewer:plasma.db.sqlite.Viewer}
 priv fn reader(s:plasma.db.sqlite.Scope,who:plasma.events.delivery.Access,rid:str) -> Reader needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
@@ -292,6 +290,7 @@ priv fn root_matches_labels(labels:Vec<plasma.db.sqlite.RootLabel>,root:str,want
     }
     true
 }
+
 // The browser page also carries what it draws: the thread's first and last
 // message, or the one message that was added by itself.
 pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuery,before:Option<ThreadCursor>,limit:i64)->InboxView needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
@@ -309,17 +308,16 @@ pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuer
         let r=reader(s,.Browser(p.clone()),rid)?
         own_inbox(s,r,"inbox.read_self")?
         let k=before ?? ThreadCursor{ms:9223372036854775807,id:""}
-        let rows=plasma.db.sqlite.inbox_rows_filtered(s,r.viewer,r.actor,unread,read,snoozed,wants,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},if limit==500i64 {500i64} else {limit+1i64})?
+        let window=inbox_window(s,r,unread,read,snoozed,wants,ThreadCursor{ms:k.ms,id:k.id.clone()},limit)?
+        let notes=notifications(s,r,window.rows)?
         let items:Vec<InboxEntry>=[]
-        let next:Option<ThreadCursor>=.None
-        let more=false
         let remaining=reaction_budget()
-        for row in rows {
-            if items.len()>=limit.to_u64() {more=true;break}
-            let item=notification(s,r,row,"inbox.read_self")?
-            let first=visible_message(s,r,row.root_id)?
-            let last=if row.reply_id is .Some(id) {visible_message(s,r,id)?} else {
-                let latest=plasma.db.sqlite.latest_thread_messages(s,row.root_id,1i64)?
+        let i=0u64
+        for row in window.rows.view_of() {
+            let item=notes[i].clone()
+            let first=visible_message(s,r,row.root_id.clone())?
+            let last=if row.reply_id is .Some(id) {visible_message(s,r,id.clone())?} else {
+                let latest=plasma.db.sqlite.latest_thread_messages(s,row.root_id.clone(),1i64)?
                 if latest.len()!=1u64 {fail Error.Corrupt}
                 latest[0].clone()
             }
@@ -328,10 +326,9 @@ pub fn inbox_browser(p:plasma.auth.accounts.Principal,rid:str,ws:str,q:InboxQuer
             let b=view(s,p,rid,last,remaining)?
             remaining-=used_reaction_budget(b)
             items.push(InboxEntry{item,first:a,last:b})
-            next=.Some(ThreadCursor{ms:row.at_ms,id:row.item_id.clone()})
+            i+=1u64
         }
-        if !more && items.len()<500u64 {next=.None}
-        InboxView{items,unread:plasma.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,next,at:InboxPosition{seq:plasma.db.sqlite.head(s)?.last_seq,ms:plasma.db.sqlite.clock_ms(s)}}
+        InboxView{items,unread:plasma.db.sqlite.inbox_unread(s,r.viewer,r.actor)?,next:window.next,at:InboxPosition{seq:plasma.db.sqlite.head(s)?.last_seq,ms:plasma.db.sqlite.clock_ms(s)}}
     })?
 }
 pub fn acknowledge_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,version:i64)->Notification needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.workspaces.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
@@ -395,7 +392,7 @@ pub fn inbox_snooze(who:plasma.events.delivery.Access,rid:str,ws:str,id:str,unti
         let r=own_writer(s,who,rid)?
         let row=named_item(s,r,id)?
         let now=plasma.db.sqlite.clock_ms(s)
-        if until is .Some(ms) {if ms<=now || ms>now+MAX_SNOOZE_MS {fail Error.InvalidRequest}}
+        if until is .Some(ms) {if ms<=now {fail Error.InvalidRequest}}
         if row.snoozed_until_ms==until {return notification(s,r,row,"inbox.read_self")?}
         let next=row.clone()
         next.snoozed_until_ms=until

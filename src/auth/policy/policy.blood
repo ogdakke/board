@@ -369,61 +369,90 @@ fn object_required(op: str) -> bool {
 }
 
 struct Rule { scope: str, min_role: u8, delegates: bool }
+priv struct OpRule { op: str, scope: str, min_role: u8, delegates: bool }
+// The single operation table: policy rules, narrowing coverage and the
+// exhaustiveness test all read these rows.
+priv const OP_RULES:[OpRule;65]=[
+    OpRule{op:"actor.discover",scope:"actor:read",min_role:1u8,delegates:true},
+    OpRule{op:"actor.list",scope:"board:read",min_role:1u8,delegates:false},
+    OpRule{op:"attachment.delete_self",scope:"attachment:write",min_role:2u8,delegates:true},
+    OpRule{op:"attachment.read",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"attachment.upload",scope:"attachment:write",min_role:2u8,delegates:true},
+    OpRule{op:"attachment.upload_anywhere",scope:"attachment:write",min_role:2u8,delegates:true},
+    OpRule{op:"channel.access.update",scope:"membership:manage",min_role:3u8,delegates:false},
+    OpRule{op:"channel.create",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"channel.delete",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"channel.list",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"channel.read",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"channel.update",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"credential.issue",scope:"delegation:manage",min_role:2u8,delegates:false},
+    OpRule{op:"events.list",scope:"events:read",min_role:1u8,delegates:true},
+    OpRule{op:"events.replay",scope:"events:read",min_role:1u8,delegates:true},
+    OpRule{op:"events.stream",scope:"events:read",min_role:1u8,delegates:true},
+    OpRule{op:"grant.create",scope:"delegation:manage",min_role:2u8,delegates:false},
+    OpRule{op:"grant.list",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"grant.revoke",scope:"delegation:manage",min_role:2u8,delegates:false},
+    OpRule{op:"inbox.follow_read",scope:"inbox:read",min_role:1u8,delegates:true},
+    OpRule{op:"inbox.read_self",scope:"inbox:read",min_role:1u8,delegates:true},
+    OpRule{op:"inbox.update_self",scope:"inbox:write",min_role:1u8,delegates:true},
+    OpRule{op:"invite.create",scope:"membership:manage",min_role:3u8,delegates:false},
+    OpRule{op:"invite.revoke",scope:"membership:manage",min_role:3u8,delegates:false},
+    OpRule{op:"label.write",scope:"interaction:write",min_role:2u8,delegates:true},
+    OpRule{op:"membership.change_role",scope:"membership:manage",min_role:3u8,delegates:false},
+    OpRule{op:"membership.list",scope:"membership:manage",min_role:3u8,delegates:false},
+    OpRule{op:"membership.remove",scope:"membership:manage",min_role:3u8,delegates:false},
+    OpRule{op:"mention.write",scope:"interaction:write",min_role:2u8,delegates:true},
+    OpRule{op:"message.create",scope:"message:write",min_role:2u8,delegates:true},
+    OpRule{op:"message.delete_self",scope:"message:write",min_role:2u8,delegates:true},
+    OpRule{op:"message.edit_self",scope:"message:write",min_role:2u8,delegates:true},
+    OpRule{op:"message.moderate",scope:"workspace:manage",min_role:3u8,delegates:false},
+    OpRule{op:"message.read",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"message.reply",scope:"message:write",min_role:2u8,delegates:true},
+    OpRule{op:"reaction.write",scope:"interaction:write",min_role:2u8,delegates:true},
+    OpRule{op:"schema.create",scope:"workspace:manage",min_role:3u8,delegates:true},
+    OpRule{op:"schema.read",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"search",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"session.revoke_self",scope:"session:manage",min_role:1u8,delegates:false},
+    OpRule{op:"skills.read",scope:"skills:read",min_role:1u8,delegates:true},
+    OpRule{op:"task.assign",scope:"task:manage",min_role:2u8,delegates:true},
+    OpRule{op:"task.block",scope:"task:manage",min_role:2u8,delegates:false},
+    OpRule{op:"task.block_claimed",scope:"task:work",min_role:2u8,delegates:true},
+    OpRule{op:"task.cancel",scope:"task:manage",min_role:2u8,delegates:true},
+    OpRule{op:"task.claim",scope:"task:work",min_role:2u8,delegates:true},
+    OpRule{op:"task.complete",scope:"task:work",min_role:2u8,delegates:true},
+    OpRule{op:"task.create",scope:"task:manage",min_role:2u8,delegates:true},
+    OpRule{op:"task.dependency.edit",scope:"task:manage",min_role:2u8,delegates:true},
+    OpRule{op:"task.fail",scope:"task:work",min_role:2u8,delegates:true},
+    OpRule{op:"task.list",scope:"task:read",min_role:1u8,delegates:true},
+    OpRule{op:"task.observe_expiry",scope:"task:work",min_role:2u8,delegates:true},
+    OpRule{op:"task.read",scope:"task:read",min_role:1u8,delegates:true},
+    OpRule{op:"task.release",scope:"task:work",min_role:2u8,delegates:true},
+    OpRule{op:"task.renew",scope:"task:work",min_role:2u8,delegates:true},
+    OpRule{op:"task.reopen",scope:"task:manage",min_role:2u8,delegates:true},
+    OpRule{op:"task.unblock",scope:"task:manage",min_role:2u8,delegates:true},
+    OpRule{op:"thread.read",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"typing.write",scope:"message:write",min_role:2u8,delegates:true},
+    OpRule{op:"workspace.create",scope:"workspace:create",min_role:1u8,delegates:false},
+    OpRule{op:"workspace.delete",scope:"workspace:owner",min_role:4u8,delegates:false},
+    OpRule{op:"workspace.list",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"workspace.read",scope:"board:read",min_role:1u8,delegates:true},
+    OpRule{op:"workspace.transfer_owner",scope:"workspace:owner",min_role:4u8,delegates:false},
+    OpRule{op:"workspace.update",scope:"workspace:manage",min_role:3u8,delegates:false},
+]
 // Every operation rule() knows. Narrowing must classify each explicitly so a
 // new operation cannot silently fall through to the default refusal.
 priv fn operations() -> Vec<str> {
     let out:Vec<str>=[]
-    for op in [
-        "workspace.list", "workspace.read", "schema.read", "channel.list", "channel.read", "message.read",
-        "thread.read", "attachment.read", "inbox.follow_read", "actor.discover", "actor.list", "schema.create",
-        "workspace.create", "workspace.update", "grant.list", "channel.create", "channel.update", "channel.delete",
-        "message.moderate", "membership.list", "invite.create", "invite.revoke", "membership.remove", "membership.change_role",
-        "workspace.transfer_owner", "workspace.delete", "message.create", "message.reply", "typing.write", "message.edit_self",
-        "message.delete_self", "reaction.write", "mention.write", "label.write", "inbox.read_self", "inbox.update_self",
-        "task.read", "task.list", "task.create", "task.assign", "task.cancel", "task.unblock",
-        "task.reopen", "task.block", "task.claim", "task.renew", "task.release", "task.complete",
-        "task.fail", "task.block_claimed", "task.observe_expiry", "attachment.upload", "attachment.upload_anywhere", "attachment.delete_self", "events.list",
-        "events.replay", "events.stream", "skills.read", "grant.create", "grant.revoke", "credential.issue",
-        "session.revoke_self",
-    ] {out.push(op.clone())}
+    for row in OP_RULES {out.push(row.op.clone())}
     out
 }
 fn rule(op: str) -> Option<Rule> {
-    match op {
-        "workspace.list" | "workspace.read" | "schema.read" | "channel.list" | "channel.read" |
-        "message.read" | "thread.read" | "search" | "attachment.read" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:true }),
-        "inbox.follow_read" => .Some(Rule { scope:"inbox:read",min_role:1u8,delegates:true }),
-        "actor.discover" => .Some(Rule { scope:"actor:read",min_role:1u8,delegates:true }),
-        // Browser autocomplete retains its existing scope.
-        "actor.list" => .Some(Rule { scope:"board:read",min_role:1u8,delegates:false }),
-        "schema.create" => .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:true }),
-        "workspace.create" => .Some(Rule { scope:"workspace:create",min_role:1u8,delegates:false }),
-        "workspace.update" | "grant.list" | "channel.create" | "channel.update" | "channel.delete" | "message.moderate" =>
-            .Some(Rule { scope:"workspace:manage",min_role:3u8,delegates:false }),
-        "membership.list" | "invite.create" | "invite.revoke" | "membership.remove" | "channel.access.update" | "membership.change_role" =>
-            .Some(Rule { scope:"membership:manage",min_role:3u8,delegates:false }),
-        "workspace.transfer_owner" | "workspace.delete" => .Some(Rule { scope:"workspace:owner",min_role:4u8,delegates:false }),
-        "message.create" | "message.reply" | "typing.write" | "message.edit_self" | "message.delete_self" =>
-            .Some(Rule { scope:"message:write",min_role:2u8,delegates:true }),
-        "reaction.write" | "mention.write" | "label.write" => .Some(Rule { scope:"interaction:write",min_role:2u8,delegates:true }),
-        "inbox.read_self" => .Some(Rule { scope:"inbox:read",min_role:1u8,delegates:true }),
-        "inbox.update_self" => .Some(Rule { scope:"inbox:write",min_role:1u8,delegates:true }),
-        "task.read" | "task.list" => .Some(Rule { scope:"task:read",min_role:1u8,delegates:true }),
-        "task.create" | "task.assign" | "task.dependency.edit" | "task.cancel" | "task.unblock" | "task.reopen" =>
-            .Some(Rule { scope:"task:manage",min_role:2u8,delegates:true }),
-        "task.block" =>
-            .Some(Rule { scope:"task:manage",min_role:2u8,delegates:false }),
-        "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" =>
-            .Some(Rule { scope:"task:work",min_role:2u8,delegates:true }),
-        "attachment.upload" | "attachment.upload_anywhere" | "attachment.delete_self" => .Some(Rule { scope:"attachment:write",min_role:2u8,delegates:true }),
-        "events.list" | "events.replay" | "events.stream" => .Some(Rule { scope:"events:read",min_role:1u8,delegates:true }),
-        "skills.read" => .Some(Rule { scope:"skills:read",min_role:1u8,delegates:true }),
-        "grant.create" | "grant.revoke" | "credential.issue" => .Some(Rule { scope:"delegation:manage",min_role:2u8,delegates:false }),
-        "session.revoke_self" => .Some(Rule { scope:"session:manage",min_role:1u8,delegates:false }),
-        // Reviewed B4 lifecycle actions above are documented in the C3 v1.1
-        // lifecycle supplement. Every other unknown action remains denied.
-        _ => .None,
+    for row in OP_RULES {
+        if row.op==op {
+            return .Some(Rule{scope:row.scope.clone(),min_role:row.min_role,delegates:row.delegates})
+        }
     }
+    .None
 }
 fn exact_self(op: str) -> bool {
     match op {
