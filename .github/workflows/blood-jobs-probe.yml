@@ -1,0 +1,67 @@
+name: Blood jobs probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        setting: ["default", "4"]
+    env:
+      BLOOD_TOOLCHAIN: local
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/pinned-blood
+      - name: Verify maintained libpq
+        run: |
+          if ! pkg-config --exists libcurl; then
+            sudo apt-get update
+            sudo apt-get install -y libcurl4-openssl-dev
+          fi
+          if ! sh toolchain/prepare-libpq.sh; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y libpq-dev
+            sh toolchain/prepare-libpq.sh
+          fi
+          echo "LD_LIBRARY_PATH=$PWD/vendor/libpq/lib" >> "$GITHUB_ENV"
+      - name: Fetch dependencies and show compiler options
+        run: |
+          nproc
+          free -m
+          env -u BLOOD_JOBS blood pkg fetch
+          env -u BLOOD_JOBS blood build -h || true
+      - name: Measure exact release build
+        env:
+          SETTING: ${{ matrix.setting }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, resource, subprocess, time
+          setting = os.environ["SETTING"]
+          env = dict(os.environ)
+          if setting == "default":
+              env.pop("BLOOD_JOBS", None)
+          else:
+              env["BLOOD_JOBS"] = setting
+          out = os.path.join(os.environ["RUNNER_TEMP"], "plasma")
+          start = time.monotonic()
+          proc = subprocess.run(["blood", "--frozen", "build", "-o", out], env=env)
+          elapsed = time.monotonic() - start
+          usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+          digest = hashlib.sha256(open(out, "rb").read()).hexdigest() if proc.returncode == 0 and os.path.isfile(out) else None
+          print(f"PROBE setting={setting} rc={proc.returncode} elapsed_s={elapsed:.2f} peak_rss_kb={usage.ru_maxrss} sha256={digest}")
+          if proc.returncode != 0:
+              raise SystemExit(proc.returncode)
+          case = os.environ.get("GITHUB_STEP_SUMMARY")
+          if case:
+              with open(case, "a", encoding="utf-8") as fh:
+                  fh.write(f"- setting={setting}: elapsed_s={elapsed:.2f}, peak_rss_kb={usage.ru_maxrss}, sha256={digest}\n")
+          PY
