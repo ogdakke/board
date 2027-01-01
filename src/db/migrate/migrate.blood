@@ -181,7 +181,7 @@ priv fn sqlite_manifest_v9() -> Vec<Migration> {
     plan
 }
 
-priv fn sqlite_manifest() -> Vec<Migration> {
+priv fn sqlite_manifest_v10() -> Vec<Migration> {
     let plan=sqlite_manifest_v9()
     let statements=plasma.db.sqlite.grant_lifetime_migration()
     for ddl in plasma.db.sqlite.refresh_lifetime_migration() {statements.push(ddl.clone())}
@@ -190,6 +190,17 @@ priv fn sqlite_manifest() -> Vec<Migration> {
         checksum: "c2d92211c27ad12d781bb156bf9e962c6ff593fcaafb5b8fbfb52785298d189b",
         catalog_hash: "979ba6ad9b94cb64ecc1d9a152acfb353b223eef67c50b5de2b4d16b17f563d1",
         statements,
+    })
+    plan
+}
+
+priv fn sqlite_manifest() -> Vec<Migration> {
+    let plan=sqlite_manifest_v10()
+    plan.push(Migration {
+        version: 11,
+        checksum: "4d4205ba9731afe843311efe84b3c9cb5e1012a3bbc19029f8f2c67f524bb70a",
+        catalog_hash: "9f6eb2e6dacf845d9103223819e0de074f3ad751c820ec2a7897abfb768c1099",
+        statements:plasma.db.sqlite.messages_blind_migration(),
     })
     plan
 }

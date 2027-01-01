@@ -11,6 +11,12 @@ pub enum PostTarget {
 }
 
 @derive(std.Json)
+pub struct ActorVia {
+    pub name:str,
+    pub environment:Option<str>,
+}
+
+@derive(std.Json)
 pub struct ActorView {
     pub id:str,
     pub kind:str,
@@ -18,6 +24,7 @@ pub struct ActorView {
     pub name:str,
     pub avatar:Option<str>,
     pub verified:bool,
+    pub via:Option<ActorVia>,
 }
 
 @derive(std.Json)
@@ -52,6 +59,7 @@ pub struct MessageView {
     pub created_ms:i64,
     pub edited_ms:Option<i64>,
     pub deleted:bool,
+    pub blind:bool,
     pub no_sync:bool,
     pub revision:i64,
     pub version:i64,
@@ -165,6 +173,7 @@ priv struct PostBinding {
     reply_to_id:Option<str>,
     thread_id:str,
     actor:plasma.auth.policy.ActorAttribution,
+    blind:bool,
 }
 
 priv fn attach_all(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,b:PostBinding,message_id:str,ids:Vec<str>) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
@@ -180,7 +189,7 @@ pub fn attach_new_task_root(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.
     validate_attachments(ids)?
     let m=find_message(scope,message_id)?
     if m.deleted || m.root_id.is_some() || m.reply_to_id.is_some() || m.actor_id!=actor.actor_id || actor.actor_id!=p.actor_id {fail Error.InvalidRequest}
-    let b=PostBinding{channel_id:m.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:m.thread_id.clone(),actor:actor.clone()}
+    let b=PostBinding{channel_id:m.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:m.thread_id.clone(),actor:actor.clone(),blind:false}
     attach_all(scope,p,rid,b,message_id,ids)?
 }
 // Only the uploader may link, once, in the upload's own channel.
@@ -197,11 +206,26 @@ priv fn link_staged(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
 
 // Resolve actual root and exact parent in the current write Scope. A3 binds
 // both references, not just a user-supplied parent or channel string.
+priv fn channel_readable(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,ch:plasma.db.sqlite.Channel) -> bool needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
+    let t=plasma.workspaces.channel_target(scope,ctx,ch)?
+    try {let _=plasma.workspaces.consume(ctx,"channel.read",t)?;true} catch {
+        plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>false,
+        _=>?,
+    }
+}
+priv fn message_readable(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,m:plasma.db.sqlite.Message) -> bool needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    try {let _=authorize_message(scope,p,request_id,m,"message.read")?;true} catch {
+        plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>false,
+        _=>?,
+    }
+}
 priv fn bind_post(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,target:PostTarget,thread_id:str) -> PostBinding needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     match target {
         .Channel(path)=>{
             let a=plasma.workspaces.open_channel(scope,p,request_id,path,"message.create")?
-            PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor}
+            let blind=!channel_readable(scope,p,request_id,a.channel.clone())?
+            PostBinding{channel_id:a.channel.channel_id.clone(),root_id:.None,reply_to_id:.None,thread_id:thread_id.clone(),actor:a.actor,blind}
         },
         .Reply{parent_id,after:_}=>{
             let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
@@ -211,7 +235,7 @@ priv fn bind_post(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,
             t.references.push(ref_of(scope,ctx,root)?)
             if parent.message_id!=root.message_id { t.references.push(ref_of(scope,ctx,parent)?) }
             let a=plasma.workspaces.consume(ctx,"message.reply",t)?
-            PostBinding {channel_id:root.channel_id.clone(),root_id:.Some(root.message_id.clone()),reply_to_id:if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())},thread_id:root.thread_id.clone(),actor:a}
+            PostBinding {channel_id:root.channel_id.clone(),root_id:.Some(root.message_id.clone()),reply_to_id:if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())},thread_id:root.thread_id.clone(),actor:a,blind:false}
         },
     }
 }
@@ -224,7 +248,23 @@ priv fn digest(target:PostTarget,text:str,extra:Extras) -> str needs {plasma.aut
         .Reply{parent_id,after}=>["post.create","reply",parent_id.clone(),(after??"").clone(),text.clone()],
     }
     if extra.attachments.len()>0u64 {fields.push("attachments/v1");for id in extra.attachments {fields.push(id.clone())}}
-    if extra.labels.len()>0u64 {fields.push("labels/v1");for l in extra.labels {fields.push(l.key.clone());fields.push(l.value.clone())}}
+    if extra.labels.len()>0u64 {
+        fields.push("labels/v1")
+        // A label map is unordered: canonical order by key so an identically
+        // labelled retry with another JSON key order is the same write.
+        let ordered:Vec<LabelView>=[]
+        for l in extra.labels {
+            let placed=false
+            let next:Vec<LabelView>=[]
+            for old in ordered {
+                if !placed && l.key<old.key {next.push(l.clone());placed=true}
+                next.push(old.clone())
+            }
+            if !placed {next.push(l.clone())}
+            ordered=next
+        }
+        for l in ordered {fields.push(l.key.clone());fields.push(l.value.clone())}
+    }
     if extra.no_sync {fields.push("noSync/v1")}
     plasma.auth.trust.sha256(std.json.encode(fields))?
 }
@@ -261,8 +301,12 @@ pub fn create_current(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Princi
     match plasma.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
         .Replay(result)=>{
             let m=find_message(scope,result.result_ref)?
-            let a=authorize_message(scope,p,request_id,m,"message.read")?
-            if a.actor_id!=b.actor.actor_id || m.actor_id!=a.actor_id {fail Error.Corrupt}
+            if m.actor_id!=b.actor.actor_id {fail Error.Corrupt}
+            let readable=try {let a=authorize_message(scope,p,request_id,m.clone(),"message.read")?;a.actor_id==b.actor.actor_id} catch {
+                plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>false,
+                _=>?,
+            }
+            if !readable && !m.blind {fail plasma.events.log.Error.DuplicateId}
             result
         },
         .Proceed(plan)=>{
@@ -279,12 +323,12 @@ pub fn create_current(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Princi
                     if latest[0].message_id!=observed {fail Error.NewerMessage}
                 }
             }
-            let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared)?
+            let resolved=if b.blind {plasma.interactions.ResolvedMentions{text:text.clone(),recipients:[],unresolved:true}} else {plasma.interactions.resolve_mentions(scope,p,request_id,b.channel_id,text,prepared)?}
             valid_text_inner(resolved.text,ids.len()>0u64)?
             validate_structured(scope,resolved.text)?
             plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {
                 message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),
-                actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone(),
+                actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),blind:b.blind,text:resolved.text.clone(),
             })?
             if extra.no_sync {plasma.db.sqlite.insert_unsynced(scope,id)?}
             attach_all(scope,p,request_id,b,id,ids)?
@@ -302,7 +346,15 @@ priv fn authorize_change(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Pri
     let m=find_message(scope,id)?
     // Compare only exact verified actor, never the displayed author or user.
     let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
-    let op=if plasma.auth.policy.owned(ctx,m.actor_id) {
+    let readable=message_readable(scope,p,request_id,m.clone())?
+    let owned=plasma.auth.policy.owned(ctx,m.actor_id.clone())
+    if !readable {
+        // Where the caller can't read, only a blind own message is theirs to fix.
+        if !owned || !m.blind {fail plasma.auth.policy.AuthError.NotFound}
+        let op=if deleting {"message.delete_self"} else {"message.edit_self"}
+        return plasma.workspaces.consume(ctx,op,message_target(scope,ctx,m)?)?
+    }
+    let op=if owned {
         if deleting {"message.delete_self"} else {"message.edit_self"}
     } else {"message.moderate"}
     plasma.workspaces.consume(ctx,op,message_target(scope,ctx,m)?)?
@@ -324,7 +376,8 @@ pub fn edit(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,text:s
         let .Proceed(plan)=plasma.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
         let msg=find_message(scope,id)?
         let r=revision_check(msg,revision)?
-        let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,msg.channel_id,text,prepared)?
+        let readable=message_readable(scope,p,request_id,msg.clone())?
+        let resolved=if readable {plasma.interactions.resolve_mentions(scope,p,request_id,msg.channel_id,text,prepared)?} else {plasma.interactions.ResolvedMentions{text:text.clone(),recipients:[],unresolved:true}}
         valid_text(resolved.text)?
         validate_structured(scope,resolved.text)?
             if !plasma.db.sqlite.update_message(scope,id,r,resolved.text)? {fail Error.RevisionConflict}
@@ -345,8 +398,15 @@ pub fn delete(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,revi
     let event_id=plasma.auth.trust.new_token()?
     plasma.db.sqlite.write_authorized_mentions(ws,plasma.auth.accounts.auth_locks(p),true,|scope:plasma.db.sqlite.Scope| -> plasma.events.log.WriteResult {
         let a=authorize_change(scope,p,request_id,id,true)?
+        let current=find_message(scope,id)?
+        // A tombstone changes no more: deleting it again is nothing, unless
+        // the caller read it before its deletion (Board writeDelete).
+        if current.deleted {
+            if revision is .Some(want) {if want!=current.revision {fail Error.RevisionConflict}}
+            return plasma.events.log.WriteResult{result_ref:current.message_id.clone(),replayed:false,changed:false}
+        }
         let .Proceed(plan)=plasma.events.log.begin_message(scope,.Deleted,id,.None,a.actor_id)? else {fail Error.Corrupt}
-        let r=revision_check(find_message(scope,id)?,revision)?
+        let r=revision_check(current,revision)?
             try {plasma.tasks.before_root_delete(scope,id,a.actor_id)?} catch {
                 plasma.tasks.Error.ClaimLost=>fail Error.RevisionConflict,
                 plasma.tasks.Error.NotOwner | plasma.tasks.Error.InvalidFrom | plasma.tasks.Error.InvalidRequest | plasma.tasks.Error.InvalidNeeds | plasma.tasks.Error.NotFound | plasma.tasks.Error.AlreadyTask | plasma.tasks.Error.TaskClaimed | plasma.tasks.Error.TaskWaiting | plasma.tasks.Error.TaskBlocked | plasma.tasks.Error.TaskFinished | plasma.tasks.Error.TaskAssigned | plasma.tasks.Error.BatchTooLarge | plasma.tasks.Error.Corrupt=>fail Error.Corrupt,
@@ -394,22 +454,45 @@ priv fn reaction_views(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message,b
     result
 }
 
-// Whose access an actor has: a person's own, a profile's person, or whoever
-// an agent was given its grant by. A service answers for itself.
-priv fn principal_of(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Actor,on_behalf:Option<str>) -> Option<str> needs {sql.Db} fails {sql.Error} {
-    if on_behalf is .Some(uid) {
-        return if plasma.db.sqlite.delegated_human_actor(scope,uid)? is .Some(h) {.Some(h.actor_id.clone())} else {.None}
-    }
+// The root principal of an actor: a person's own, a profile's root, or a
+// delegated agent/service itself. Matches /me and event by attribution.
+priv fn principal_of(a:plasma.db.sqlite.Actor) -> Option<str> {
     .Some(plasma.auth.accounts.principal_id(a.actor_id))
 }
-priv fn actor_view(a:plasma.db.sqlite.Actor) -> ActorView {
-    ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},handle:a.handle.clone(),name:a.display_name.clone(),avatar:a.avatar.clone(),verified:true}
+priv fn actor_via(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Actor) -> Option<ActorVia> needs {sql.Db} fails {sql.Error} {
+    if plasma.auth.accounts.profile_path(a.actor_id) is .Some(_) {
+        // A profile acts through its root principal. Prefer a readable root
+        // handle; native accounts without one keep the root display name.
+        let principal=plasma.auth.accounts.principal_id(a.actor_id)
+        let name=match plasma.db.sqlite.auth_actor(scope,principal.clone())? {
+            .Some(p)=>if p.handle==principal || p.handle=="" {p.display_name.clone()} else {p.handle.clone()},
+            .None=>{
+                let bs:[u8]=a.handle
+                let at=0u64
+                while at<bs.len && bs[at]!=47u8 {at+=1u64}
+                if at>0u64 && at<bs.len {std.text.from_utf8_slice(bs[..at]) ?? return .None} else {return .None}
+            },
+        }
+        return .Some(ActorVia{name:name.clone(),environment:.None})
+    }
+    .None
+}
+pub fn write_actor(mut w:std.json.Writer,a:ActorView) {
+    w.begin_object();w.field_str("id",a.id);w.field_str("kind",a.kind);w.field_str("handle",a.handle)
+    w.field_str("name",a.name);w.field("avatar",a.avatar);w.field_bool("verified",a.verified)
+    if a.via is .Some(v) {
+        w.key("via");w.begin_object();w.field_str("name",v.name);w.field("environment",v.environment);w.end_object()
+    }
+    w.end_object()
+}
+priv fn actor_view(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Actor) -> ActorView needs {sql.Db} fails {sql.Error} {
+    ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},handle:a.handle.clone(),name:a.display_name.clone(),avatar:a.avatar.clone(),verified:true,via:actor_via(scope,a)?}
 }
 priv fn view(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,m:plasma.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let .Some(ch)=plasma.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=plasma.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
-    let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
-    MessageView{id:m.message_id.clone(),no_sync:plasma.db.sqlite.unsynced(scope,m.message_id)?,channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {plasma.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+    let author=AuthorView {actor:m.actor_id.clone(),principal:principal_of(actor.clone()),profile:actor_view(scope,actor.clone())?}
+    MessageView{id:m.message_id.clone(),no_sync:plasma.db.sqlite.unsynced(scope,m.message_id)?,channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {plasma.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blind:m.blind,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
 
 priv fn page(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,rows:Vec<plasma.db.sqlite.Message>,budget:u64) -> Page needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
@@ -431,6 +514,66 @@ pub fn list_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:
 pub fn list_channel_labeled(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:str,want:Option<plasma.db.sqlite.LabelMatch>,after:Option<str>,limit:i64) -> Page needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     list_channel_page(p,request_id,ws,path,want,after,.None,limit)?
 }
+// A sealed channel page with no rows still reports a forward position: the
+// latest workspace timeline key, always before any message posted later.
+// Message IDs never contain ':' or '|', so this cannot collide with one.
+priv fn parse_timeline_key(raw:str)->Option<plasma.db.sqlite.TimelineKey> {
+    if !std.text.starts_with(raw,"k:") {return .None}
+    let bs:[u8]=raw
+    let first=2u64
+    let second=first
+    while second<bs.len && bs[second]!=58u8 {second+=1u64}
+    if second>=bs.len || second==first || second-first>20u64 {return .None}
+    let at=first;let neg=false
+    if bs[at]==45u8 {neg=true;at+=1u64}
+    if at>=second {return .None}
+    let n=0i64
+    while at<second {
+        let b=bs[at]
+        if b<48u8 || b>57u8 {return .None}
+        let d=(b-48u8).to_i64()
+        if n>(9223372036854775807i64-d)/10i64 {return .None}
+        n=n*10i64+d
+        at+=1u64
+    }
+    let id_start=second+1u64
+    if bs.len-id_start>128u64 {return .None}
+    for i in id_start..bs.len {if bs[i]==0u8 {return .None}}
+    let id=std.text.from_utf8_slice(bs[id_start..]) ?? return .None
+    let ms=if neg {-n} else {n}
+    .Some(plasma.db.sqlite.TimelineKey{ms,id:id.clone()})
+}
+priv fn timeline_text(k:plasma.db.sqlite.TimelineKey)->str {"k:${k.ms}:${k.id}"}
+
+// A message timeline cursor as a workspace feed position. Missing channels
+// answer a tail cursor from before they had messages; events read it as the
+// feed position of that tail. Unknown or non-timeline keys are not positions.
+pub fn event_position_of_timeline(ws:str,key:str)->Option<i64> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    let .Some(k)=parse_timeline_key(key) else {return .None}
+    if k.id=="" {return .Some(0i64)}
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<i64> {
+        let seq=plasma.db.sqlite.posted_seq(scope,k.id.clone())? ?? return .None
+        .Some(seq)
+    })?
+}
+
+// A channel read's authorization when the workspace is readable and the
+// channel is there and visible. Missing and hidden channels are both None:
+// Board reads answer them with an empty page and a cursor from before they
+// existed, never a distinct error that discloses the channel.
+priv fn channel_read_auth(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str) -> Option<plasma.workspaces.AuthorizedChannel> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if !plasma.workspaces.valid_path(path) {fail plasma.workspaces.Error.InvalidPath}
+    let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
+    let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+    let .Some(row)=plasma.db.sqlite.channel_path(scope,path)? else {return .None}
+    let actor=try {plasma.workspaces.consume(ctx,"channel.read",plasma.workspaces.channel_target(scope,ctx,row.clone())?)?} catch {
+        plasma.auth.policy.AuthError.NotFound=>return .None,
+        plasma.workspaces.Error.ChannelNotFound=>return .None,
+        _=>?,
+    }
+    .Some(plasma.workspaces.AuthorizedChannel{channel:row,actor})
+}
+
 // Newest window (neither cursor), forward from `after`, or backward from
 // `before`. `after` and `before` are mutually exclusive. `older` says whether
 // anything precedes the oldest message returned.
@@ -438,11 +581,17 @@ pub fn list_channel_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     if after.is_some() && before.is_some() {fail Error.InvalidRequest}
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Page {
-        let auth=plasma.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
-        let rows=if after is .Some(id) {
-            let .Some(m)=plasma.db.sqlite.message(scope,id)? else {fail Error.InvalidAfter}
-            if m.channel_id!=auth.channel.channel_id {fail Error.InvalidAfter}
-            plasma.db.sqlite.list_channel_messages(scope,auth.channel.channel_id,want,plasma.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()},limit)?
+        let .Some(auth)=channel_read_auth(scope,p,request_id,path)? else {
+            let tail=plasma.db.sqlite.latest_message_key(scope)?
+            return Page{messages:[],next_after:.Some(timeline_text(tail)),older:.None,event_head:plasma.db.sqlite.head(scope)?.last_seq}
+        }
+        let rows=if after is .Some(raw) {
+            let key=if parse_timeline_key(raw.clone()) is .Some(k) {k} else {
+                let .Some(m)=plasma.db.sqlite.message(scope,raw)? else {fail Error.InvalidAfter}
+                if m.channel_id!=auth.channel.channel_id {fail Error.InvalidAfter}
+                plasma.db.sqlite.TimelineKey{ms:m.created_ms,id:m.message_id.clone()}
+            }
+            plasma.db.sqlite.list_channel_messages(scope,auth.channel.channel_id,want,key,limit)?
         } else if before is .Some(k) {
             if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
             plasma.db.sqlite.list_channel_messages_before(scope,auth.channel.channel_id,want,plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit)?
@@ -450,6 +599,10 @@ pub fn list_channel_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
         for m in rows {let _=authorize_message(scope,p,request_id,m,"message.read")?}
         let oldest:Option<plasma.db.sqlite.TimelineKey>=if rows.len()==0u64 {.None} else {.Some(plasma.db.sqlite.TimelineKey{ms:rows[0u64].created_ms,id:rows[0u64].message_id.clone()})}
         let out=page(scope,p,request_id,rows,reaction_budget())?
+        if out.next_after is .None {
+            let tail=plasma.db.sqlite.latest_message_key(scope)?
+            out.next_after=.Some(timeline_text(tail))
+        }
         if oldest is .Some(key) {
             if plasma.db.sqlite.list_channel_messages_before(scope,auth.channel.channel_id,want,key,1i64)?.len()>0u64 {out.older=.Some(ThreadCursor{ms:key.ms,id:key.id.clone()})}
         }
@@ -484,6 +637,9 @@ pub fn read_thread_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,i
         let v=view(scope,p,request_id,root,reaction_budget())?
         let remaining=reaction_budget()-used_reaction_budget(v)
         let out=page(scope,p,request_id,rows,remaining)?
+        if out.next_after is .None {
+            out.next_after=.Some(match after {.Some(a)=>a.clone(),.None=>root.message_id.clone()})
+        }
         if oldest is .Some(key) {
             if plasma.db.sqlite.list_thread_replies_before(scope,root.message_id,key,1i64)?.len()>0u64 {out.older=.Some(ThreadCursor{ms:key.ms,id:key.id.clone()})}
         }
@@ -495,16 +651,95 @@ pub fn read_thread_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,i
 // using current A2/A3 visibility. A key is not a message ID or credential.
 pub fn read_post(p:plasma.auth.accounts.Principal,request_id:str,ws:str,key:str) -> MessageView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let bs:[u8]=key
-    let chars=0u64
-    for b in bs {if b==0u8 {fail Error.InvalidRequest};if b<128u8 || b>=192u8 {chars+=1u64}}
-    if chars==0u64 || chars>200u64 {fail Error.InvalidRequest}
+    let units=0u64
+    for b in bs {
+        if b==0u8 {fail Error.InvalidRequest}
+        if b<128u8 {units+=1u64}
+        else if b>=240u8 {units+=2u64}
+        else if b>=192u8 {units+=1u64}
+    }
+    if units==0u64 || units>200u64 {fail Error.InvalidRequest}
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> MessageView {
         let a=plasma.workspaces.authorize_workspace(scope,p,request_id,"workspace.read")?
         let .Some(old)=plasma.db.sqlite.idempotency(scope,a.actor_id,"post.create",key)? else {fail Error.MessageNotFound}
         let m=find_message(scope,old.result_ref)?
-        let _=authorize_message(scope,p,request_id,m,"message.read")?
         if m.actor_id!=a.actor_id {fail Error.Corrupt}
-        view(scope,p,request_id,m,reaction_budget())?
+        if message_readable(scope,p,request_id,m.clone())? {
+            return view(scope,p,request_id,m,reaction_budget())?
+        }
+        if !m.blind {fail plasma.auth.policy.AuthError.NotFound}
+        blind_view(scope,p,request_id,m.clone(),.None,true)?
+    })?
+}
+
+// Exact actor mention atoms but the writer's own become `@…` where the
+// writer can't read the channel; unresolved prose and own atom stay.
+pub fn blind_text(text:str,own:str) -> str {
+    let bytes:[u8]=text
+    let out=std.bytes.Bytes.with_capacity(bytes.len)
+    let i=0u64
+    while i<bytes.len {
+        if bytes[i]==64u8 && i+1u64<bytes.len && bytes[i+1u64]==91u8 {
+            let end=i+2u64
+            while end<bytes.len && bytes[end]!=93u8 && bytes[end]!=10u8 && bytes[end]!=13u8 && bytes[end]!=0u8 {end+=1u64}
+            if end<bytes.len && bytes[end]==93u8 {
+                let actor=std.text.from_utf8_slice(bytes[i+2u64..end]) ?? ""
+                if actor!="" && actor!=own {
+                    out.push_str("@…")
+                    i=end+1u64
+                    continue
+                }
+            }
+        }
+        out.push_bytes(bytes[i..i+1u64])
+        i+=1u64
+    }
+    out.into_str() ?? text.clone()
+}
+priv fn blind_view(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,m:plasma.db.sqlite.Message,sent:Option<str>,mask:bool) -> MessageView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let v=view(scope,p,rid,m.clone(),reaction_budget())?
+    v.blind=m.blind
+    // What the writer's own append made, never what readers added later.
+    v.reactions=[]
+    v.labels=[]
+    if sent is .Some(t) {v.text=t.clone()}
+    else if mask {v.text=blind_text(m.text.clone(),m.actor_id.clone())}
+    v
+}
+// Response view just after a post: readers get the normal view; a write-only
+// own blind post gets the view with what it sent, not later additions.
+pub fn create_result_view(p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str,sent:str) -> MessageView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let readable:Option<MessageView>=try {
+        let m=read_message(p,rid,ws,id)?
+        .Some(m)
+    } catch {
+        plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>.None,
+        _=>?,
+    }
+    if readable is .Some(m) {return m}
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> MessageView {
+        let m=find_message(scope,id)?
+        if !m.blind || m.actor_id!=plasma.auth.accounts.acting(p) {fail plasma.auth.policy.AuthError.NotFound}
+        blind_view(scope,p,rid,m,.Some(sent.clone()),false)?
+    })?
+}
+// Post-edit/delete response view when readable; None for a write-only caller.
+pub fn write_result_view(p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str) -> Option<MessageView> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let out:Option<MessageView>=try {
+        let m=read_message(p,rid,ws,id)?
+        .Some(m)
+    } catch {
+        plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>.None,
+        _=>?,
+    }
+    out
+}
+pub fn stored_text(ws:str,id:str) -> Option<str> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<str> {
+        match plasma.db.sqlite.message(scope,id)? {
+            .Some(m)=>.Some(m.text.clone()),
+            .None=>.None,
+        }
     })?
 }
 
@@ -522,7 +757,7 @@ pub fn read_message(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:st
 pub struct ThreadSummary {
     pub message:MessageView,
     pub replies:i64,
-    pub last:MessageView,
+    pub last:Option<MessageView>,
 }
 
 @derive(std.Json)
@@ -544,7 +779,9 @@ pub fn list_channel_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:s
 pub fn list_labeled_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:str,wants:Vec<plasma.db.sqlite.LabelMatch>,before:Option<ThreadCursor>,limit:i64) -> ThreadSummaryPage needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 {fail Error.InvalidRequest}
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> ThreadSummaryPage {
-        let auth=plasma.workspaces.authorize_channel(scope,p,request_id,path,"channel.read")?
+        let .Some(auth)=channel_read_auth(scope,p,request_id,path)? else {
+            return ThreadSummaryPage{threads:[],next_before:.None,event_head:0i64}
+        }
         let key=match before {
             .Some(k)=>{
                 if !valid_id(k.id) || k.ms<0 {fail Error.InvalidRequest}
@@ -558,15 +795,19 @@ pub fn list_labeled_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:s
         let remaining=reaction_budget()
         for row in rows {
             let root=find_message(scope,row.root_id)?
-            let last=find_message(scope,row.last_id)?
-            if root.channel_id!=auth.channel.channel_id || last.thread_id!=root.thread_id || root.root_id is .Some(_) {fail Error.Corrupt}
+            if root.channel_id!=auth.channel.channel_id || root.root_id is .Some(_) || row.replies<0 {fail Error.Corrupt}
             let _=authorize_message(scope,p,request_id,root,"thread.read")?
-            let _=authorize_message(scope,p,request_id,last,"message.read")?
             let first=view(scope,p,request_id,root,remaining)?
             remaining-=used_reaction_budget(first)
-            let final=view(scope,p,request_id,last,remaining)?
-            remaining-=used_reaction_budget(final)
-            summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
+            let last:Option<MessageView>=if row.replies==0i64 {.None} else {
+                let m=find_message(scope,row.last_id)?
+                if m.thread_id!=root.thread_id {fail Error.Corrupt}
+                let _=authorize_message(scope,p,request_id,m,"message.read")?
+                let final=view(scope,p,request_id,m,remaining)?
+                remaining-=used_reaction_budget(final)
+                .Some(final)
+            }
+            summaries.push(ThreadSummary{message:first,replies:row.replies,last:last})
             next=.Some(ThreadCursor{ms:row.last_ms,id:row.last_id.clone()})
         }
         // The authorized exact-channel activity page is not a forward tail.
@@ -592,14 +833,17 @@ pub fn task_summaries(p:plasma.auth.accounts.Principal,rid:str,ws:str,filter:pla
         let remaining=reaction_budget()
         for task in task_page.tasks {
             let root=find_message(scope,task.id)?
-            let last=plasma.db.sqlite.task_latest_reply(scope,task.id)? ?? root.clone()
             let _=authorize_message(scope,p,rid,root,"thread.read")?
-            let _=authorize_message(scope,p,rid,last,"message.read")?
             let first=view(scope,p,rid,root,remaining)?
             remaining-=used_reaction_budget(first)
-            let final=view(scope,p,rid,last,remaining)?
-            remaining-=used_reaction_budget(final)
-            summaries.push(ThreadSummary{message:first,replies:plasma.db.sqlite.task_reply_count(scope,task.id)?,last:final})
+            let latest=plasma.db.sqlite.task_latest_reply(scope,task.id)?
+            let last:Option<MessageView>=if latest is .Some(m) {
+                let _=authorize_message(scope,p,rid,m,"message.read")?
+                let final=view(scope,p,rid,m,remaining)?
+                remaining-=used_reaction_budget(final)
+                .Some(final)
+            } else {.None}
+            summaries.push(ThreadSummary{message:first,replies:plasma.db.sqlite.task_reply_count(scope,task.id)?,last:last})
         }
         TaskSummaryPage{tasks:summaries,next_after:task_page.next_after}
     })?
@@ -626,15 +870,19 @@ pub fn search_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:str,fil
         let remaining=reaction_budget()
         for row in rows {
             let root=find_message(scope,row.root_id)?
-            let last=find_message(scope,row.last_id)?
-            if last.channel_id!=root.channel_id || last.thread_id!=root.thread_id || root.root_id is .Some(_) || row.replies<0 {fail Error.Corrupt}
+            if root.root_id is .Some(_) || row.replies<0 {fail Error.Corrupt}
             let _=authorize_message(scope,p,request_id,root,"thread.read")?
-            let _=authorize_message(scope,p,request_id,last,"message.read")?
             let first=view(scope,p,request_id,root,remaining)?
             remaining-=used_reaction_budget(first)
-            let final=view(scope,p,request_id,last,remaining)?
-            remaining-=used_reaction_budget(final)
-            summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
+            let last:Option<MessageView>=if row.replies==0i64 {.None} else {
+                let m=find_message(scope,row.last_id)?
+                if m.channel_id!=root.channel_id || m.thread_id!=root.thread_id {fail Error.Corrupt}
+                let _=authorize_message(scope,p,request_id,m,"message.read")?
+                let final=view(scope,p,request_id,m,remaining)?
+                remaining-=used_reaction_budget(final)
+                .Some(final)
+            }
+            summaries.push(ThreadSummary{message:first,replies:row.replies,last:last})
             next=.Some(ThreadCursor{ms:row.matched_ms,id:row.matched_id.clone()})
         }
         // The authorized exact-channel activity page is not a forward tail.
@@ -676,15 +924,19 @@ pub fn active_search_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:
         for row in rows {
             if summaries.len()>=limit.to_u64() {return ActiveThreadSummaryPage{threads:summaries,cursor_seq:scanned}}
             let root=find_message(scope,row.root_id)?
-            let last=find_message(scope,row.last_id)?
-            if root.channel_id!=row.channel_id || last.channel_id!=root.channel_id || last.thread_id!=root.thread_id || root.root_id.is_some() || row.replies<0i64 || row.activity_seq<=scanned || row.activity_seq>through {fail Error.Corrupt}
+            if root.channel_id!=row.channel_id || root.root_id.is_some() || row.replies<0i64 || row.activity_seq<=scanned || row.activity_seq>through {fail Error.Corrupt}
             let _=authorize_message(scope,p,request_id,root,"thread.read")?
-            let _=authorize_message(scope,p,request_id,last,"message.read")?
             let first=view(scope,p,request_id,root,remaining)?
             remaining-=used_reaction_budget(first)
-            let final=view(scope,p,request_id,last,remaining)?
-            remaining-=used_reaction_budget(final)
-            summaries.push(ThreadSummary{message:first,replies:row.replies,last:final})
+            let last:Option<MessageView>=if row.replies==0i64 {.None} else {
+                let m=find_message(scope,row.last_id)?
+                if m.channel_id!=root.channel_id || m.thread_id!=root.thread_id {fail Error.Corrupt}
+                let _=authorize_message(scope,p,request_id,m,"message.read")?
+                let final=view(scope,p,request_id,m,remaining)?
+                remaining-=used_reaction_budget(final)
+                .Some(final)
+            }
+            summaries.push(ThreadSummary{message:first,replies:row.replies,last:last})
             scanned=row.activity_seq
         }
         ActiveThreadSummaryPage{threads:summaries,cursor_seq:through}
@@ -739,5 +991,5 @@ priv fn typing_visible_view(scope:plasma.db.sqlite.Scope,root:plasma.db.sqlite.M
         let .Some(m)=plasma.db.sqlite.membership(scope,u)? else {return .None}
         if !m.active {return .None}
     }
-    .Some(plasma.typing.View{thread:root.message_id.clone(),channel:ch.path.clone(),actor:ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},handle:a.handle.clone(),name:a.display_name.clone(),avatar:a.avatar.clone(),verified:true},status:entry.status.clone()})
+    .Some(plasma.typing.View{thread:root.message_id.clone(),channel:ch.path.clone(),actor:actor_view(scope,a)?,status:entry.status.clone()})
 }

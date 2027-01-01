@@ -474,7 +474,7 @@ pub fn create_with_claim(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
                 let resolved=plasma.interactions.resolve_mentions(scope,p,request_id,ch.channel.channel_id,text,prepared)?
                 validate_text(resolved.text)?
                 plasma.messages.validate_structured(scope,resolved.text)?
-                plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {message_id:id.clone(),channel_id:ch.channel.channel_id.clone(),thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:ch.actor.actor_id.clone(),credential_id:ch.actor.credential_id.clone(),grant_id:ch.actor.grant_id.clone(),on_behalf_of_user_id:ch.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
+                plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {message_id:id.clone(),channel_id:ch.channel.channel_id.clone(),thread_id:thread.clone(),root_id:.None,reply_to_id:.None,actor_id:ch.actor.actor_id.clone(),credential_id:ch.actor.credential_id.clone(),grant_id:ch.actor.grant_id.clone(),on_behalf_of_user_id:ch.actor.on_behalf_of_user_id.clone(),blind:false,text:resolved.text.clone()})?
                 plasma.messages.attach_new_task_root(scope,p,request_id,id,ch.actor.clone(),attachments)?
                 plasma.db.sqlite.put_search(scope,id)?
                 let changes=plasma.interactions.apply_mentions(scope,p,request_id,id,resolved)?

@@ -36,15 +36,28 @@ priv fn feed_filter(pairs:Vec<(str,str)>) -> plasma.messages.FeedFilter fails {E
     }
     plasma.messages.FeedFilter{channel:q(pairs,"channel"),re:q(pairs,"re"),by:q(pairs,"by"),mentions:q(pairs,"mentions"),labels:label_filters(pairs)?,from:q(pairs,"from"),text:q(pairs,"text"),all:flag(pairs,"all")?}
 }
-// A cursor of ours, or a message to read on from.
+// A channel messages cursor seals its timeline key. Board clients pass the
+// cursor a channel read answers to the events read; translate that tail to
+// the workspace feed position of the message there (or the start of an empty
+// board). Other sealed cursors are not feed positions.
+priv fn message_cursor_position(c:Config,ws:str,sealed:str) -> Option<i64> needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    let raw=try {plasma.auth.trust.open_cursor(c.cursor_key,sealed)?} catch {_=>fail Error.InvalidCursor}
+    let values=try {std.json.decode_bytes<Vec<str>>(raw.view_of())?} catch {_=>fail Error.InvalidCursor}
+    if values.len()!=2u64 {fail Error.InvalidCursor}
+    let seq=try {plasma.messages.event_position_of_timeline(ws,values[1u64].clone())?} catch {_=>fail Error.InvalidCursor}?
+    .Some(seq)
+}
+// A cursor of ours, a channel messages cursor, or a message to read on from.
 priv fn after_position(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,wire:Option<str>) -> Option<i64> needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.trust.Error,plasma.messages.Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let .Some(v)=wire else {return .None}
-    if v.len()!=43u64 {return open_position(c,ws,wire)?}
-    .Some(try {plasma.messages.position_of(p,rid,ws,v)?} catch {
-        plasma.messages.Error.MessageNotFound=>fail Error.InvalidCursor,
-        plasma.auth.policy.AuthError.NotFound=>fail Error.InvalidCursor,
-        _=>?,
-    })
+    if v.len()==43u64 {
+        return .Some(try {plasma.messages.position_of(p,rid,ws,v)?} catch {
+            plasma.messages.Error.MessageNotFound=>fail Error.InvalidCursor,
+            plasma.auth.policy.AuthError.NotFound=>fail Error.InvalidCursor,
+            _=>?,
+        })
+    }
+    try {open_position(c,ws,wire.clone())?} catch {Error.InvalidCursor=>{return message_cursor_position(c,ws,v.clone())?},_=>?}
 }
 priv fn by_fields(mut w:std.json.Writer,a:plasma.messages.AuthorView) {
     w.begin_object();w.field_str("actor",a.actor);w.field("principal",a.principal);w.field("profile",plasma.auth.accounts.profile_path(a.actor));w.end_object()
@@ -57,6 +70,7 @@ priv fn event(mut w:std.json.Writer,c:Config,ws:str,e:plasma.messages.FeedEvent)
         w.field_str("channel",m.channel);w.field_str("text",m.text);w.field("re",m.root_id);w.field("replyTo",m.reply_to_id)
         w.key("labels");w.begin_object();for l in m.labels {w.field_str(l.key,l.value)};w.end_object()
         w.field_bool("noSync",m.no_sync);w.field_null("origin");w.field_null("from")
+        if m.blind {w.field_bool("blind",true)}
         w.field("attachments",m.attachments);w.key("links");w.begin_array();w.end_array()
     } else {w.field_str("id",m.id)}
     if e.kind=="message.edited" {w.field_str("text",m.text)}

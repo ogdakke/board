@@ -67,6 +67,7 @@ pub struct Message {
     pub created_ms: i64,
     pub edited_ms: Option<i64>,
     pub deleted: bool,
+    pub blind: bool,
     pub version: i64,
     pub revision: i64,
 }
@@ -81,10 +82,12 @@ pub struct NewMessage {
     pub credential_id: str,
     pub grant_id: Option<str>,
     pub on_behalf_of_user_id: Option<str>,
+    pub blind: bool,
     pub text: str,
 }
 
 // Internal pagination keys, not externally serializable cursors.
+@derive(sql.Row)
 pub struct TimelineKey {
     pub ms: i64,
     pub id: str,
@@ -215,7 +218,7 @@ pub fn revoke_credential(scope:Scope,credential_id:str,actor_id:str) -> bool nee
 
 pub fn message(scope:Scope,id:str) -> Option<Message> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
-    one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id=$id")?
+    one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND message_id=$id")?
 }
 
 // The trusted service must already authorize exact channel. All pagination is
@@ -223,13 +226,13 @@ pub fn message(scope:Scope,id:str) -> Option<Message> needs { sql.Db } fails { s
 pub fn list_channel_messages(scope:Scope,channel_id:str,want:Option<LabelMatch>,after:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (${labeled(scope,sql"messages.message_id",want)} OR ${labeled(scope,sql"messages.root_id",want)}) AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
+    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (${labeled(scope,sql"messages.message_id",want)} OR ${labeled(scope,sql"messages.root_id",want)}) AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
 }
 
 pub fn list_thread_messages(scope:Scope,root_id:str,after:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND (message_id=$root_id OR root_id=$root_id) AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
+    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND (message_id=$root_id OR root_id=$root_id) AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
 }
 
 // Client-facing thread reply page; filter root before LIMIT. Root-inclusive
@@ -237,7 +240,7 @@ pub fn list_thread_messages(scope:Scope,root_id:str,after:TimelineKey,limit:i64)
 pub fn list_thread_replies(scope:Scope,root_id:str,after:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
+    select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
 }
 
 // Backward window strictly older than `before`, returned in ascending display
@@ -245,7 +248,7 @@ pub fn list_thread_replies(scope:Scope,root_id:str,after:TimelineKey,limit:i64) 
 pub fn list_channel_messages_before(scope:Scope,channel_id:str,want:Option<LabelMatch>,before:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (${labeled(scope,sql"messages.message_id",want)} OR ${labeled(scope,sql"messages.root_id",want)}) AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
+    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (${labeled(scope,sql"messages.message_id",want)} OR ${labeled(scope,sql"messages.root_id",want)}) AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
 }
 
 // Client-facing thread reply window older than `before`; the root is excluded
@@ -253,7 +256,7 @@ pub fn list_channel_messages_before(scope:Scope,channel_id:str,want:Option<Label
 pub fn list_thread_replies_before(scope:Scope,root_id:str,before:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
+    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
 }
 
 pub fn insert_message(scope:Scope,m:NewMessage) needs { sql.Db } fails { sql.Error,Error } {
@@ -275,7 +278,7 @@ pub fn insert_message(scope:Scope,m:NewMessage) needs { sql.Db } fails { sql.Err
         if m.reply_to_id is .Some(_) { fail Error.InvalidInput }
         if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM messages WHERE workspace_id=$ws AND thread_id=${m.thread_id} AND root_id IS NULL")? != 0 { fail Error.Conflict }
     }
-    require_one(execute(scope,sql"INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms) VALUES($ws,${m.message_id},${m.channel_id},${m.thread_id},${m.root_id},${m.reply_to_id},${m.actor_id},${m.credential_id},${m.grant_id},${m.on_behalf_of_user_id},${m.text},$now)")?)?
+    require_one(execute(scope,sql"INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,blind,text,created_ms) VALUES($ws,${m.message_id},${m.channel_id},${m.thread_id},${m.root_id},${m.reply_to_id},${m.actor_id},${m.credential_id},${m.grant_id},${m.on_behalf_of_user_id},${m.blind},${m.text},$now)")?)?
 }
 
 pub fn update_message(scope:Scope,id:str,revision:i64,text:str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -293,9 +296,8 @@ pub fn touch_message(scope:Scope,id:str,version:i64) -> bool needs { sql.Db } fa
 // task lease to ensure a deleted root cannot remain claimable.
 pub fn tombstone_message(scope:Scope,id:str,revision:i64) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let ws=scope.workspace_id
-    let now=scope.now_ms
     if scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM tasks WHERE workspace_id=$ws AND root_message_id=$id AND state IN ('ready','waiting','claimed','blocked')")? != 0 { fail Error.Conflict }
-    let n=execute(scope,sql"UPDATE messages SET text='',deleted=${db_bool(true)},edited_ms=$now,version=version+1,revision=revision+1 WHERE workspace_id=$ws AND message_id=$id AND revision=$revision AND deleted=${db_bool(false)} AND version<9223372036854775807")?
+    let n=execute(scope,sql"UPDATE messages SET text='',deleted=${db_bool(true)},version=version+1,revision=revision+1 WHERE workspace_id=$ws AND message_id=$id AND revision=$revision AND deleted=${db_bool(false)} AND version<9223372036854775807")?
     if n != 1 { return false }
     let _=execute(scope,sql"DELETE FROM reactions WHERE workspace_id=$ws AND message_id=$id")?
     let _=execute(scope,sql"DELETE FROM labels WHERE workspace_id=$ws AND message_id=$id")?
@@ -374,13 +376,13 @@ pub fn list_visible_human_channels(scope:Scope,user_id:str,actor_id:str,prefix:s
 pub fn latest_channel_messages(scope:Scope,channel_id:str,want:Option<LabelMatch>,limit:i64) -> Vec<Message> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (${labeled(scope,sql"messages.message_id",want)} OR ${labeled(scope,sql"messages.root_id",want)}) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
+    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND channel_id=$channel_id AND (${labeled(scope,sql"messages.message_id",want)} OR ${labeled(scope,sql"messages.root_id",want)}) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
 }
 
 pub fn latest_thread_messages(scope:Scope,root_id:str,limit:i64) -> Vec<Message> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND (message_id=$root_id OR root_id=$root_id) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
+    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND (message_id=$root_id OR root_id=$root_id) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
 }
 
 // Client-facing thread reply page; filter root before LIMIT. Root-inclusive
@@ -388,7 +390,15 @@ pub fn latest_thread_messages(scope:Scope,root_id:str,limit:i64) -> Vec<Message>
 pub fn latest_thread_replies(scope:Scope,root_id:str,limit:i64) -> Vec<Message> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
-    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
+    select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,blind,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
+}
+
+// Latest timeline key anywhere in the workspace; a stable tail marker for an
+// empty channel messages page (future inserts are strictly after it).
+pub fn latest_message_key(scope:Scope) -> TimelineKey needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let row=one<TimelineKey>(scope,sql"SELECT created_ms AS ms,message_id AS id FROM messages WHERE workspace_id=$ws ORDER BY created_ms DESC,message_id DESC LIMIT 1")?
+    match row {.Some(k)=>k,.None=>TimelineKey{ms:-1i64,id:""}}
 }
 
 @derive(sql.Row)

@@ -275,14 +275,15 @@ def suite(binary, cfg):
         before_v10(c)
     before=history(real)
     invoke(real,"production-check")
-    invoke(real,"production","ok 10 1")
+    invoke(real,"production","ok 11 2")
     invoke(real,"v9-check")
-    invoke(real,"production-check","ok 10 0")
-    assert history(real)[:-1]==before
-    assert history(real)[-1]==(10,"postgres","c957f6f130b7e971255e4b89687d02a0d13043dda700f69ddde0339b91b69e2f")
+    invoke(real,"production-check","ok 11 0")
+    assert history(real)[:-2]==before
+    assert history(real)[-2]==(10,"postgres","c957f6f130b7e971255e4b89687d02a0d13043dda700f69ddde0339b91b69e2f")
+    assert history(real)[-1]==(11,"postgres","cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92")
     with connect(real) as c:after_v10(c,psycopg.IntegrityError)
     before=history(real)
-    invoke(real,"production","ok 10 0")
+    invoke(real,"production","ok 11 0")
     assert history(real)==before
     with connect(real) as c:
         persisted_v7(c)
@@ -290,12 +291,12 @@ def suite(binary, cfg):
         assert c.execute("SELECT COUNT(*) FROM board_grants WHERE workspace_id='w5'").fetchone()==(0,)
         c.execute("DROP INDEX board_principal_matching")
     invoke(real,"production-check");invoke(real,"production")
-    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7→v8→v9→v10 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
+    print("D3 real PostgreSQL v2→v3→v4→v5→v6→v7→v8→v9→v10→v11 upgrade, atomic seed rollback, old binary rejection, durable seed removal, exact catalog tamper rejection PASS")
 
     fresh="d3fresh6";create_db(fresh)
     invoke(fresh,"production-check")
-    invoke(fresh,"production","ok 10 10")
-    invoke(fresh,"production-check","ok 10 0")
+    invoke(fresh,"production","ok 11 11")
+    invoke(fresh,"production-check","ok 11 0")
     with connect(fresh) as c:
         assert c.execute("SELECT COUNT(*) FROM board_grants").fetchone()==(0,)
 

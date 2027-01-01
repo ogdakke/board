@@ -83,7 +83,10 @@ priv fn label_posted(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCon
     for l in set {
         let own=t.clone()
         own.object_id=.Some(id.clone());own.owner_actor_id=.Some(actor.clone());own.label_kind=.Some(label_kind(l.key)?)
-        let _=plasma.workspaces.consume(ctx,"label.write",own)?
+        let _=try {plasma.workspaces.consume(ctx,"label.write",own)?} catch {
+            plasma.auth.policy.AuthError.NotFound | plasma.auth.policy.AuthError.Forbidden=>fail plasma.auth.policy.AuthError.Forbidden,
+            _=>?,
+        }
         let _=plasma.db.sqlite.set_label(scope,id,l.key,l.value)?
     }
 }

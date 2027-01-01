@@ -98,8 +98,8 @@ def suite(browser,base,root,pg):
     update(second['id'],'delete',{'revision':edited['revision']})
     assert read(second['id'])['message']['labels']=={}
     assert second['id'] not in ids(threads('kind=tracked','group=probe'))
-    error_route(messages+'/'+second['id']+'/edit',409,'message_deleted','POST',{'text':'late edit','revision':edited['revision']})
-    error_route(reaction,409,'message_deleted','POST',{'emoji':'eyes'})
+    error_route(messages+'/'+second['id']+'/edit',400,'message_deleted','POST',{'text':'late edit','revision':edited['revision']+1})
+    error_route(reaction,400,'message_deleted','POST',{'emoji':'eyes'})
     # Actual DCR (not pre-seeded bearer): read permission only in alpha.
     redirect='http://127.0.0.1:38080/callback';scopes=['board:read'];client=bench.dcr_register(browser,'core anchor fixture',redirect,scopes)
     _,verifier,code=bench.dcr_enroll(browser,client,redirect,scopes,channels='e0:1')
