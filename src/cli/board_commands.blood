@@ -250,12 +250,18 @@ priv fn bprivate_channel(ctx: BCtx, path: str)->u8 needs {std.sys.Env,std.sys.St
     // to its creator, mirroring the upstream client choreography.
     let me=bcall(ctx,"GET","/me","",.Null,true,"reach the board")?
     let principal=bjson_str(me,"principal","")
+    let uid=""
     let parts=std.text.split(principal,":")
-    if parts.len()<3u64 || !(parts[0]=="vercel" || parts[0]=="local") || parts[1]!="user" {
+    if parts.len()>=3u64 && (parts[0]=="vercel" || parts[0]=="local") && parts[1]=="user" {
+        for i in 2u64..parts.len() { if i>2u64 { uid.push(":") }; uid.push(parts[i].clone()) }
+    } else if bjson_str(me,"userId","")!="" {
+        uid=bjson_str(me,"userId","")
+    } else if bjson_str(me,"user_id","")!="" {
+        uid=bjson_str(me,"user_id","")
+    }
+    if uid=="" {
         fail bf_class("usage","no_own_principal","A private channel lets its creator in, as a person or a project's deployment, and ${principal} is neither, so ${path} wasn't made.")
     }
-    let uid=""
-    for i in 2u64..parts.len() { if i>2u64 { uid.push(":") }; uid.push(parts[i].clone()) }
     let pattern="${path}/"
     let grants=bcall(ctx,"GET","/grants","",.Null,true,"list the grants")?
     let list=get(grants,"grants")

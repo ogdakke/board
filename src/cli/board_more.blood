@@ -465,11 +465,16 @@ priv fn bprincipals(flags: BFlags, prefixes: Vec<str>)->Vec<BPrincipal> fails {B
     let current: Option<BPrincipal>=.None
     for (name,value) in flags.ordered {
         let matched=""
+        let has_prefix=false
         for p in prefixes.clone() {
-            let rest=std.text.strip_prefix(name.clone(),p.clone()) ?? ""
-            if rest!="" && std.text.starts_with(name.clone(),p.clone()) && bprincipal_kind(rest) { matched=p.clone(); break }
+            if p=="" {
+                if bprincipal_kind(name.clone()) { has_prefix=true; matched="".clone(); break }
+            } else {
+                let rest=std.text.strip_prefix(name.clone(),p.clone()) ?? ""
+                if rest!="" && std.text.starts_with(name.clone(),p.clone()) && bprincipal_kind(rest) { matched=p.clone(); has_prefix=true; break }
+            }
         }
-        if matched!="" {
+        if has_prefix {
             match current.clone() { .Some(c)=>started.push(c), .None=>{} }
             let raw=std.text.strip_prefix(name.clone(),matched.clone())??""
             let kind=raw.clone()
