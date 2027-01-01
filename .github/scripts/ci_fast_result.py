@@ -11,16 +11,23 @@ def as_bool(value) -> bool:
     return str(value).strip().lower() == "true"
 
 
+FIXTURE_JOBS = {
+    "queue": "fixture-queue",
+    "intake": "fixture-intake",
+}
+
+
 def validate(needs: dict, run_build: bool, docs_only: bool, main_ref: bool,
-             risk_any: bool, has_postgres: bool) -> list[str]:
+             risk_any: bool, has_postgres: bool, fixtures: list[str] | None = None) -> list[str]:
     errors: list[str] = []
+    fixtures = list(fixtures or [])
     plan_result = needs.get("plan", {}).get("result")
     if plan_result != "success":
         errors.append(f"plan={plan_result}")
     if not run_build:
         if docs_only:
             expected = "skipped"
-            for name in ("native-root-build", "native-unit-tests", "fresh-browser-build", "fresh-oci-build", "fast-smoke", "fast-risk", "fast-risk-postgres"):
+            for name in ("fixture-queue", "fixture-intake", "native-root-build", "native-unit-tests", "fresh-browser-build", "fresh-oci-build", "fast-smoke", "fast-risk", "fast-risk-postgres"):
                 result = needs.get(name, {}).get("result")
                 if result != expected:
                     errors.append(f"docs-only expected {name}={expected}, got {result}")
@@ -51,6 +58,16 @@ def validate(needs: dict, run_build: bool, docs_only: bool, main_ref: bool,
             errors.append(f"fast-risk-postgres required by plan but got {pg_result}")
     elif pg_result not in ("success", "skipped"):
         errors.append(f"fast-risk-postgres={pg_result}")
+    for fixture_id, job in FIXTURE_JOBS.items():
+        result = needs.get(job, {}).get("result")
+        if fixture_id in fixtures:
+            if result != "success":
+                errors.append(f"{job} required by plan but got {result}")
+        elif result != "skipped":
+            errors.append(f"fixture {fixture_id} not selected but {job}={result}")
+    for fixture_id in fixtures:
+        if fixture_id not in FIXTURE_JOBS:
+            errors.append(f"no fixture build job for {fixture_id}")
     return errors
 
 
@@ -61,7 +78,8 @@ def main() -> int:
     main_ref = as_bool(os.environ.get("MAIN_REF", ""))
     risk_any = as_bool(os.environ.get("PLAN_RISK_ANY", ""))
     has_postgres = as_bool(os.environ.get("PLAN_HAS_POSTGRES", ""))
-    errors = validate(needs, run_build, docs_only, main_ref, risk_any, has_postgres)
+    fixtures = [f for f in os.environ.get("PLAN_FIXTURES", "").split(",") if f]
+    errors = validate(needs, run_build, docs_only, main_ref, risk_any, has_postgres, fixtures)
     metrics = {
         "schemaVersion": 1,
         "workflow": os.environ["GITHUB_WORKFLOW"],
@@ -75,6 +93,8 @@ def main() -> int:
         "mainRef": main_ref,
         "riskAny": risk_any,
         "hasPostgresSuites": has_postgres,
+        "hasFixtures": as_bool(os.environ.get("PLAN_HAS_FIXTURES", "")),
+        "fixtures": fixtures,
         "targetSchemaVersion": int(os.environ.get("PLAN_TARGET_SCHEMA") or 0),
         "selectedSuites": [s for s in os.environ.get("PLAN_SELECTED_SUITES", "").split(",") if s],
         "unmappedFallback": as_bool(os.environ.get("PLAN_UNMAPPED_FALLBACK", "")),
@@ -106,7 +126,7 @@ def main() -> int:
             "## Fast CI result",
             f"- result: `{metrics['result']}`; runBuild=`{metrics['runBuild']}` docsOnly=`{metrics['docsOnly']}` mainRef=`{metrics['mainRef']}`",
             f"- target schema version: `{metrics['targetSchemaVersion']}` (production baseline 10; approval gate ran in plan)",
-            f"- selected behavior suites: `{', '.join(metrics['selectedSuites'])}` (unmappedFallback=`{metrics['unmappedFallback']}`, riskAny=`{metrics['riskAny']}`, postgresSuites=`{metrics['hasPostgresSuites']}`)",
+            f"- selected behavior suites: `{', '.join(metrics['selectedSuites'])}` (unmappedFallback=`{metrics['unmappedFallback']}`, riskAny=`{metrics['riskAny']}`, postgresSuites=`{metrics['hasPostgresSuites']}`, fixtures=`{', '.join(metrics['fixtures']) or 'none'}`)",
             f"- exact native artifact: `{metrics['rootArtifactId']}` digest=`{metrics['rootArtifactDigest']}` bundleSha256=`{metrics['rootBundleSha256']}` binarySha256=`{metrics['binarySha256']}`",
             f"- cache hit: bloodPackages=`{metrics['cache']['bloodPackages']}` playwright=`{metrics['cache']['playwright']}` pip=`{metrics['cache']['pip']}`",
             f"- job results: `{json.dumps(metrics['jobResults'], sort_keys=True)}`",

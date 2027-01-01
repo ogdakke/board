@@ -14,9 +14,14 @@ or change production state without explicit authorization.
   main (`17 * * * *`, off `:00` because schedules may delay/drop) and on
   deliberate dispatch. It keeps the full native/differential/provider/product/
   comparator matrix and the fail-closed formal gate (visibly red while F12/
-  F13/F14/replay are absent). `recovered-native.yml` runs hourly at `43 * * * *`;
-  `native-comparator-fixture.yml` is dispatch-only. Separate concurrency groups
-  isolate fast main, hourly outer and high-risk on-demand work.
+  F13/F14/replay are absent). Hourly outer triage separates the documented
+  known-missing evidence set from regressions: it updates the one open
+  known-missing issue in place and opens a separate regression signal when
+  another job fails or the missing-slot set changes; root cause and required
+  evidence are in `docs/ci/formal-gate.md`. `recovered-native.yml` runs hourly
+  at `43 * * * *`; `native-comparator-fixture.yml` is dispatch-only. Separate
+  concurrency groups isolate fast main, hourly outer and high-risk on-demand
+  work.
 - **Impact selection is cumulative and conservative.** `ci_plan.py` diffs the
   candidate from the newest successful main fast run that is an ancestor.
   Missing API/history falls back to all risks. Docs-only commits are skipped
@@ -26,7 +31,11 @@ or change production state without explicit authorization.
   maps paths to behavior commands (SQLite and, where affected, PostgreSQL).
   Lanes add suites there. Unmapped `src/**` is a test failure. PostgreSQL
   suites run in a parallel job for auth, migration/db, tasks, messages, events
-  and data-safety changes. Blood unit tests run in a job parallel to the build.
+  and data-safety changes. The SQLite job keeps SQLite classes; the PostgreSQL
+  job runs only PG classes. Active fixtures are built once in parallel fixture
+  jobs and reused as same-run artifacts; never rebuild a fixture per lane or
+  repeat SQLite classes in the PG lane. Blood unit tests run in a job parallel
+  to the build.
 - **Schema gate.** Print the target SQLite/PostgreSQL schema version (baseline
   10). Any different target fails unless `deploy/schema-approval.json` names
   the exact `targetSchemaVersion`, `approvedBy` and `reason`.
