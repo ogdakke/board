@@ -25,7 +25,7 @@ function enterOverRange(state:EditorState,dispatch?:(tr:Transaction)=>void){
   if(dispatch){const tr=state.tr.deleteSelection();tr.split(tr.selection.from);dispatch(tr.scrollIntoView())}
   return true
 }
-export type EditorProps={id:string;label:string;value:string;onChange:(text:string)=>void;onSubmit:()=>void;readOnly:boolean;disabled:boolean;autoFocus:boolean;dark:boolean;placeholder:string;api:BoardApi;channel?:string}
+export type EditorProps={id:string;label:string;value:string;onChange:(text:string)=>void;onSubmit:()=>void;onEditLast?:()=>void;readOnly:boolean;disabled:boolean;autoFocus:boolean;dark:boolean;placeholder:string;api:BoardApi;channel?:string}
 type Mention={from:number;to:number;query:string;rect:DOMRect}
 const mentionKey=(m:Mention)=>`${m.from}:${m.query}`
 function active(tr:EditorState,type:string){const {$from}=tr.selection;return $from.parent.type.name===type}
@@ -68,6 +68,7 @@ export default function ComposerEditor(props:EditorProps){
       if(linkOpenRef.current&&e.key==="Escape"){closeLink();return true}
       if(latest.current.readOnly||latest.current.disabled)return false
       if(mentionRef.current){if(e.key==="ArrowDown"){cycle(1);return true}if(e.key==="ArrowUp"){cycle(-1);return true}if(e.key==="Escape"){closeMention();return true}if(e.key==="Enter"){if(!e.metaKey&&!e.ctrlKey&&!e.shiftKey&&resultsRef.current[selectedRef.current])choose(resultsRef.current[selectedRef.current]);else closeMention();return true}}
+      if(e.key==="ArrowUp"&&!e.metaKey&&!e.ctrlKey&&!e.altKey&&!e.shiftKey&&v.state.doc.textContent.length===0&&latest.current.onEditLast){latest.current.onEditLast();return true}
       if((e.metaKey||e.ctrlKey)&&!e.shiftKey&&!e.altKey&&e.key==="Enter"){if(!latest.current.readOnly&&!latest.current.disabled)latest.current.onSubmit();return true}
       if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==="k"){if(linkOpenRef.current)linkInput.current?.focus();else openLink();return true}return false
     },dispatchTransaction(tr){const current=viewRef.current;if(!current)return;if(tr.docChanged&&(latest.current.readOnly||latest.current.disabled))return;if(linkBookmark.current&&tr.docChanged)linkBookmark.current=linkBookmark.current.map(tr.mapping);const next=current.state.apply(tr);current.updateState(next);if(tr.docChanged){const value=serialize(next.doc);last.current=value;latest.current.onChange(value)}if(tr.docChanged||tr.selectionSet)updateMention(current)}})

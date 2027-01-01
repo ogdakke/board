@@ -387,6 +387,42 @@ try {
     await page.keyboard.press("Escape");
     await jump.waitFor({ state: "hidden" });
   }
+  // Composer drafts persist per place across navigation, and Up-arrow in an
+  // empty composer edits the last own message.
+  await page.goto(origin + `/board/channel?workspace=${encodeURIComponent(ws.id)}&path=general`);
+  await page.getByRole("heading", { name: /general/ }).waitFor();
+  await page.getByRole("button", { name: "New thread" }).click();
+  const startDraft = page.getByRole("textbox", { name: "Start a thread" });
+  await startDraft.fill("Channel draft");
+  await page.goto(origin + `/board/tasks?workspace=${encodeURIComponent(ws.id)}`);
+  await page.getByRole("heading", { name: "Tasks", exact: true }).waitFor();
+  await page.goto(origin + `/board/channel?workspace=${encodeURIComponent(ws.id)}&path=general`);
+  await page.getByRole("heading", { name: /general/ }).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Start a thread" }).innerText(), "Channel draft", "channel draft restores after leaving");
+  await page.getByRole("textbox", { name: "Start a thread" }).fill("");
+  await page.goto(origin + `/board/thread?workspace=${encodeURIComponent(ws.id)}&root=${encodeURIComponent(rootMessage.id)}`);
+  await page.getByRole("heading", { name: title }).waitFor();
+  await page.getByRole("textbox", { name: "Write a reply" }).fill("Draft kept per place");
+  await page.goto(origin + `/board/tasks?workspace=${encodeURIComponent(ws.id)}`);
+  await page.getByRole("heading", { name: "Tasks", exact: true }).waitFor();
+  await page.goto(origin + `/board/thread?workspace=${encodeURIComponent(ws.id)}&root=${encodeURIComponent(rootMessage.id)}`);
+  await page.getByRole("heading", { name: title }).waitFor();
+  assert.equal(await page.getByRole("textbox", { name: "Write a reply" }).innerText(), "Draft kept per place", "thread draft restores after leaving");
+  await page.getByRole("textbox", { name: "Write a reply" }).fill("");
+  await ok("POST", "/messages", { re: rootMessage.id, text: "Own reply for edit", id: crypto.randomUUID() });
+  await page.goto(origin + `/board/thread?workspace=${encodeURIComponent(ws.id)}&root=${encodeURIComponent(rootMessage.id)}`);
+  await page.getByRole("heading", { name: title }).waitFor();
+  await page.getByText("Own reply for edit", { exact: true }).waitFor();
+  await page.getByRole("textbox", { name: "Write a reply" }).press("ArrowUp");
+  const editBox = page.getByLabel("Edit message", { exact: true });
+  await editBox.waitFor();
+  assert.equal(await editBox.inputValue(), "Own reply for edit", "Up-arrow edits the last own message");
+  assert(await editBox.evaluate(el => document.activeElement === el), "edit field receives focus");
+  await editBox.fill("Own reply edited with Up arrow");
+  await page.getByRole("button", { name: "Save edit", exact: true }).click();
+  await page.locator(".message-card").filter({ hasText: "Own reply edited with Up arrow" }).waitFor();
+  const editedThread = await ok("GET", `/messages/${encodeURIComponent(rootMessage.id)}`);
+  assert.ok(editedThread.replies.some(r => r.text === "Own reply edited with Up arrow"), "Up-arrow edit persisted");
   // More than one channel page: opening jump loads the remaining pages with a
   // visible loading state, finds a second-page channel, and arrow keys scroll
   // the active option into view in a long list.

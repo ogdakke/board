@@ -34,6 +34,11 @@ const rootRoute=(workspace:string,id:string,task=false)=>({page:task?"task" as c
 const previewText=(text:string)=>text.replace(/```([^\n]*)\n[\s\S]*?```/g,(_match,lang)=>lang.trim()==="diff"||lang.trim()==="patch"?"[Diff]":`[Code${lang.trim()?" · "+lang.trim().slice(0,20):""}]`).replace(/!?(?:\[([^\]]{1,200})\])\([^)]{1,1000}\)/g,"$1").replace(/^\s*(?:#{1,6}|>|[-+*])\s+/gm,"").replace(/\*\*|__|~~|`/g,"").replace(/(?<!\w)[*_](?=\S)|(?<=\S)[*_](?!\w)/g,"").replace(/\s+/g," ").trim()
 const snippet=(text:string)=>previewText(text).slice(0,200)||"(No text)"
 function titleOf(m:Message){return m.deleted?"Message deleted":(previewText(m.text.split("\n")[0]).slice(0,120)||"Attachment")}
+const actorOf=(m:Message)=>typeof m.by==="string"?m.by:(m.by&&typeof m.by==="object"&&"actor" in m.by)?(m.by as {actor:string}).actor:undefined
+const lastOwn=(messages:Message[],actor:string)=>[...messages].reverse().find(m=>actorOf(m)===actor&&!m.deleted&&m.author?.verified===true)
+const draftKey=(scope:string)=>`board.draft:${scope}`
+function readDraft(scope:string){try{return sessionStorage.getItem(draftKey(scope))??""}catch{return ""}}
+function writeDraft(scope:string,text:string){try{if(text)sessionStorage.setItem(draftKey(scope),text);else sessionStorage.removeItem(draftKey(scope))}catch{}}
 export function MessageTitle({message,ctx}:{message:Message;ctx:Context}){const title=titleOf(message),labels=useMentionLabels(title,ctx.api,message.channel);return <>{renderMentionText(title,labels)}</>}
 /** Toggles the reader's own follow. Repeating either request is harmless, so any failure just reads the state again. */
 function FollowButton({ctx,what,label}:{ctx:Context;what:FollowTarget;label:string}){
@@ -71,8 +76,9 @@ function sendProblem(error:unknown,task:boolean):string{
   if(error instanceof ApiError&&error.kind==="missing")return "This conversation is no longer available. Your "+(task?"task":"message")+" is still here."
   return explain(error)
 }
-export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false,onClose,replyTo,onReplyTargetChange,onReplyTargetLock}:{ctx:Context;channel?:string;thread?:Thread;onSent:()=>void;task?:boolean;initialOpen?:boolean;onClose?:()=>void;replyTo?:string;onReplyTargetChange?:(id?:string)=>void;onReplyTargetLock?:(locked:boolean)=>void}){
-  const [text,setText]=useState(""),[editing,setEditing]=useState(initialOpen)
+export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false,onClose,scope,onEditLast,replyTo,onReplyTargetChange,onReplyTargetLock}:{ctx:Context;channel?:string;thread?:Thread;onSent:()=>void;task?:boolean;initialOpen?:boolean;onClose?:()=>void;scope?:string;onEditLast?:()=>void;replyTo?:string;onReplyTargetChange?:(id?:string)=>void;onReplyTargetLock?:(locked:boolean)=>void}){
+  const place=scope??(task?`task:${channel??""}`:thread?`thread:${thread.message.id}`:`channel:${channel??""}`)
+  const [text,setText]=useState(()=>readDraft(place)),[editing,setEditing]=useState(()=>initialOpen||!!readDraft(place))
   const action=useAction(ctx.onSessionEnd)
   const pending=useRef<Draft|null>(null)
   // Sent, but the answer was lost, so it may be there already.
@@ -82,6 +88,7 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   const canAttach=!task&&ctx.api.canWrite("uploadAttachment")
   const full=files.length>=MAX_FILES,filled=!!text.trim()||files.length>0
   const trigger=useRef<HTMLButtonElement>(null),restore=useRef(false)
+  useEffect(()=>{setText(readDraft(place));pending.current=null;unsure.current=null;if(!thread&&readDraft(place))setEditing(true)},[place])
   const op=task?"createTask":"post"
   const can=ctx.api.canWrite(op)
   useEffect(()=>{onReplyTargetLock?.(action.busy)},[action.busy,onReplyTargetLock])
@@ -101,7 +108,8 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
     setFileNote(files.length+chosen.length>MAX_FILES?`A message can have at most ${MAX_FILES} files.`:"")
     setFiles(a=>[...a,...distinctNames(a,chosen)].slice(0,MAX_FILES));pending.current=null
   }
-  function finish(){setText("");setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);setEditing(false);pending.current=null;unsure.current=null;onReplyTargetChange?.(undefined);restore.current=true;action.clear();onSent();onClose?.()}
+  function finish(){setText("");writeDraft(place,"");setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);setEditing(false);pending.current=null;unsure.current=null;onReplyTargetChange?.(undefined);restore.current=true;action.clear();onSent();onClose?.()}
+  function changeText(value:string){setText(value);writeDraft(place,value);pending.current=null}
   // The same ID every time: a message that did arrive is answered with, not posted twice.
   async function deliver(s:AbortSignal,body:Draft){
     for(let attempt=0;;attempt++){
@@ -140,7 +148,7 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   return <form className={"composer "+(thread?"reply-composer":"")} onSubmit={submit} onPaste={e=>addFiles(incomingFiles(e.clipboardData))} onDragOver={e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault()}} onDrop={e=>{const dropped=[...e.dataTransfer.files];if(dropped.length){e.preventDefault();addFiles(dropped)}}}>
     {thread&&replyTo&&<div className="reply-target-chip"><IconComment size={12} aria-hidden="true"/><span>Replying to {authorName(thread.replies.find(r=>r.id===replyTo)??thread.message)}</span><button type="button" aria-label="Clear reply target" disabled={action.busy} onClick={()=>{onReplyTargetChange?.(undefined);pending.current=null}}>×</button></div>}
     <label htmlFor="compose-text" className={"composer-label "+(thread?"sr-only":"")}>{task?"Task description":thread?"Write a reply":"Start a thread"}</label>
-    <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={false} disabled={action.busy} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={value=>{setText(value);pending.current=null}} onSubmit={()=>submit()}/>
+    <ComposerEditor id="compose-text" label={task?"Task description":thread?"Write a reply":"Start a thread"} value={text} readOnly={false} disabled={action.busy} autoFocus={editing&&!thread} dark={ctx.dark} api={ctx.api} channel={channel??thread?.message.channel} placeholder={task?"What needs to be done?":thread?"Add to the conversation…":"What’s on your mind?"} onChange={changeText} onSubmit={()=>submit()} onEditLast={onEditLast}/>
     {!task&&ctx.api.canWrite("label")&&<div className="composer-labels-row"><Button type="button" variant="ghost" aria-expanded={labelsOpen} aria-controls="composer-labels" onClick={()=>setLabelsOpen(v=>!v)}>Labels{Object.keys(labels).length?" ("+Object.keys(labels).length+")":""}</Button>{Object.keys(labels).length>0&&!labelsOpen&&<span className="muted text-xs">{Object.entries(labels).map(([k,v])=>v?k+": "+v:k).join(" · ")}</span>}</div>}
     {labelsOpen&&!task&&<div id="composer-labels"><LabelEditor id="composer-label" labels={labels} busy={action.busy} onSave={(set,unset)=>{setLabels(prev=>{const next={...prev};for(const [k,v] of Object.entries(set))next[k]=v;for(const k of unset)delete next[k];return next});pending.current=null;setLabelsOpen(false)}} onCancel={()=>setLabelsOpen(false)}/></div>}
     {files.length>0&&<ul className="composer-files" aria-label="Files to attach">{files.map((f,i)=><li key={i+f.name}>{drawable(f)?<ImagePreview source={f} load={()=>Promise.resolve(f)} name={"Preview of "+f.name}/>:<IconFile size={12} aria-hidden="true"/>}<span>{f.name}</span><small><FileSize size={f.size}/></small><button type="button" aria-label={"Remove "+f.name} disabled={action.busy} onClick={()=>{setFileNote("");setFiles(a=>a.filter((_,n)=>n!==i));pending.current=null}}><IconX size={12} aria-hidden="true"/></button></li>)}</ul>}
@@ -226,11 +234,11 @@ function ReactionBar({message:m,ctx,onChanged}:{message:Message;ctx:Context;onCh
   if(!groups.length&&!can)return null
   return <div className="reaction-bar" aria-label="Reactions">{groups.map(([emoji,ids])=><button key={emoji} type="button" className="reaction-pill" disabled={!can||action.busy} aria-pressed={ids.includes(ctx.actorId)} aria-label={emoji+" "+ids.length+" reactions"} onClick={()=>toggle(emoji,ids)}>{icons[emoji]??":"+emoji+":"} {ids.length}</button>)}{can&&<button type="button" className="reaction-pill" aria-label="Add reaction" disabled={action.busy} aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>+</button>}{expanded&&available.map(emoji=><button key={emoji} type="button" className="reaction-pill" aria-label={"React "+emoji} disabled={action.busy} onClick={()=>toggle(emoji,groups.find(g=>g[0]===emoji)?.[1]??[])}>{icons[emoji]}</button>)}{!!action.error&&<ErrorNote error={action.error}/>}</div>
 }
-function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLocked=false}:{m:Message;ctx:Context;onChanged:()=>void;root?:boolean;replyTarget?:Message;onReplyTo?:(id:string)=>void;replyLocked?:boolean}){
+function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLocked=false,requestEdit=false,onRequestEditHandled}:{m:Message;ctx:Context;onChanged:()=>void;root?:boolean;replyTarget?:Message;onReplyTo?:(id:string)=>void;replyLocked?:boolean;requestEdit?:boolean;onRequestEditHandled?:()=>void}){
   const [edit,setEdit]=useState(false),[draft,setDraft]=useState(m.text),[confirm,setConfirm]=useState(false),[editingLabels,setEditingLabels]=useState(false)
   // base: the text when this edit began. sent: the edit last sent, whose answer may have been lost.
   const [base,setBase]=useState(m.text),[sent,setSent]=useState<string|null>(null),[status,setStatus]=useState("")
-  const action=useAction(ctx.onSessionEnd),inboxAction=useAction(ctx.onSessionEnd)
+  const action=useAction(ctx.onSessionEnd),inboxAction=useAction(ctx.onSessionEnd),editRef=useRef<HTMLTextAreaElement>(null)
   useReconcile(action.error,onChanged)
   useReconcile(inboxAction.error,onChanged)
   useEffect(()=>{if(!status)return;const timer=window.setTimeout(()=>setStatus(""),2500);return()=>window.clearTimeout(timer)},[status])
@@ -240,6 +248,8 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
   const own=owner===ctx.actorId&&m.author?.verified===true&&!m.deleted
   const canEdit=own&&ctx.api.canWrite("edit"),canDelete=own&&ctx.api.canWrite("delete"),canLabel=!m.deleted&&ctx.api.canWrite("label")
   useEffect(()=>{if(!edit)setDraft(m.text)},[m.text,edit])
+  useEffect(()=>{if(!requestEdit)return;if(canEdit){setBase(m.text);setEdit(true);setEditingLabels(false);setConfirm(false)}onRequestEditHandled?.()},[requestEdit,canEdit])
+  useEffect(()=>{if(!edit)return;const el=editRef.current;if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length)}},[edit])
   // The authoritative text is what was sent: the lost answer was a success, so leave the form.
   useEffect(()=>{if(sent!==null&&m.text===sent){setEdit(false);setSent(null)}},[m.text,sent])
   const subagent=isSubagent(m)
@@ -250,7 +260,7 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
     <ActorAvatar message={m}/><div className="message-content">{subagent?<div className="subagent-head"><span className="subagent-name">Subagent “{subagentName(m)}”</span><SubagentWhen value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>:<div className="message-meta"><strong>{authorName(m)}</strong>{actorKind(m)!=="Person"&&<Badge variant="outline" className={actorKind(m)==="Agent"?"agent-label":"actor-label"}>{actorKind(m)}</Badge>}<Time value={m.createdAt}/>{m.editedAt&&<span className="muted">(edited)</span>}</div>}
     {m.replyTo&&<span className="reply-context"><IconComment size={12} aria-hidden="true"/> {replyTarget&&!replyTarget.deleted?<>Reply to <button className="reply-target" type="button" onClick={()=>{const el=document.getElementById("message-"+replyTarget.id);el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true})}}>{authorName(replyTarget)} · {snippet(replyTarget.text).slice(0,50)}</button></>:"Reply to an earlier message"}</span>}
     {edit&&sent!==null&&m.text!==base&&<div className="notice" role="status"><strong>Changed while you were editing.</strong><p>Current version:</p><blockquote className="muted">{m.text}</blockquote></div>}
-    {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(action.busy)return;setSent(draft);action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setSent(null);setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea id={"edit-"+m.id} maxLength={10000} value={draft} onChange={e=>setDraft(e.target.value)}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
+    {m.deleted?<p className="muted">Message deleted</p>:edit?<form onSubmit={e=>{e.preventDefault();if(action.busy)return;setSent(draft);action.run(s=>ctx.api.edit(s,m.id,draft,m.revision),()=>{setSent(null);setEdit(false);onChanged()})}}><label htmlFor={"edit-"+m.id} className="sr-only">Edit message</label><Textarea ref={editRef} id={"edit-"+m.id} maxLength={10000} value={draft} onChange={e=>setDraft(e.target.value)}/><div className="button-row mt-2"><Button type="button" variant="ghost" disabled={action.busy} onClick={()=>setEdit(false)}>Cancel</Button><Button type="submit" disabled={!draft.trim()||action.busy}>Save edit</Button></div></form>:displayText?<MessageBody text={displayText} dark={ctx.dark} api={ctx.api} channel={m.channel}/>:null}
     {!m.deleted&&<LabelList message={m}/>}{!m.deleted&&editingLabels&&!edit&&<LabelEditor id={"labels-"+m.id} labels={m.labels} busy={action.busy} onSave={(set,unset)=>action.run(s=>ctx.api.writeLabels(s,m.id,set,unset),()=>{setEditingLabels(false);onChanged()})} onCancel={()=>setEditingLabels(false)}/>}{!m.deleted&&<AttachmentList message={m} ctx={ctx}/>}{!m.deleted&&<ReactionBar message={m} ctx={ctx} onChanged={onChanged}/>}
     {!!inboxAction.error&&<ErrorNote error={inboxAction.error}/>}
     {!m.deleted&&!edit&&<div className="message-actions">{onReplyTo&&<button type="button" className="context-reply" aria-label="Reply to this message" title="Reply to this message" disabled={replyLocked} onClick={()=>onReplyTo(m.id)}><IconComment size={16} aria-hidden="true"/></button>}{canEdit&&<button type="button" disabled={action.busy} onClick={()=>{setBase(m.text);setEdit(true);setEditingLabels(false)}}>Edit</button>}{canDelete&&<button type="button" disabled={action.busy} onClick={()=>{setEditingLabels(false);setConfirm(true)}}>Delete</button>}{canLabel&&<button type="button" disabled={action.busy} aria-expanded={editingLabels} onClick={()=>setEditingLabels(v=>!v)}>Labels</button>}<Menu.Root><Menu.Trigger type="button" className="message-more" aria-label="More message actions" title="More message actions" disabled={action.busy}><IconEllipsis size={16} aria-hidden="true"/></Menu.Trigger><Menu.Portal><Menu.Positioner side="bottom" align="end" sideOffset={4} className="message-menu-positioner"><Menu.Popup className="message-menu">{m.text&&<Menu.Item className="message-menu-item" onClick={()=>copy(m.text,"text")}>Copy text</Menu.Item>}<Menu.Item className="message-menu-item" onClick={()=>copy(String(m.id),"id")}>Copy id<span className="hint">#{m.id}</span></Menu.Item>{ctx.api.canWrite("addInboxItem")&&<Menu.Item className="message-menu-item" onClick={addToInbox}>{m.re===null?"Add thread to inbox":"Add to inbox"}</Menu.Item>}</Menu.Popup></Menu.Positioner></Menu.Portal></Menu.Root></div>}
@@ -261,7 +271,7 @@ function MessageCard({m,ctx,onChanged,root=false,replyTarget,onReplyTo,replyLock
   </article>
 }
 export function ThreadConversation({ctx,data,reload}:{ctx:Context;data:Thread;reload:()=>void}){
-  const [target,setTarget]=useState<string|undefined>(),[replyLocked,setReplyLocked]=useState(false)
+  const [target,setTarget]=useState<string|undefined>(),[replyLocked,setReplyLocked]=useState(false),[editRequest,setEditRequest]=useState<string|null>(null)
   const typing=useTyping(ctx.api,data.message.channel,data.message.id,ctx.actorId)
   // Replies loaded before the newest page, oldest first. `older` is the cursor for the next earlier page once one has loaded.
   const [earlier,setEarlier]=useState<Message[]>([]),[older,setOlder]=useState<string|null|undefined>()
@@ -271,7 +281,8 @@ export function ThreadConversation({ctx,data,reload}:{ctx:Context;data:Thread;re
   const canReply=!data.message.deleted&&ctx.api.canWrite("post")
   function chooseReply(id:string){if(replyLocked||!canReply)return;setTarget(id);requestAnimationFrame(()=>document.getElementById("compose-text")?.focus())}
   function loadEarlier(){if(!olderCursor||loader.busy)return;loader.run(s=>ctx.api.threadBefore(s,data.message.id,olderCursor),page=>{setEarlier(e=>[...page.replies.filter(r=>!e.some(x=>x.id===r.id)),...e]);setOlder(page.older)})}
-  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root/>{replies.length>0&&<div className="section-head thread-divider"><h2>{replies.length} {replies.length===1?"reply":"replies"} shown</h2></div>}{olderCursor&&<div className="button-row"><Button variant="outline" size="sm" disabled={loader.busy} onClick={loadEarlier}>Load earlier replies</Button>{!!loader.error&&<ErrorNote error={loader.error}/>}</div>}{replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked}/>)}</div>{typing.length>0&&<p className="typing-indicator" role="status" aria-live="polite">{typingText(typing)}</p>}{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
+  function editLast(){const mine=lastOwn([data.message,...replies],ctx.actorId);if(mine)setEditRequest(mine.id)}
+  return <div className="conversation-measure"><div className="message-stream"><MessageCard m={data.message} ctx={ctx} onChanged={reload} root requestEdit={editRequest===data.message.id} onRequestEditHandled={()=>setEditRequest(null)}/>{replies.length>0&&<div className="section-head thread-divider"><h2>{replies.length} {replies.length===1?"reply":"replies"} shown</h2></div>}{olderCursor&&<div className="button-row"><Button variant="outline" size="sm" disabled={loader.busy} onClick={loadEarlier}>Load earlier replies</Button>{!!loader.error&&<ErrorNote error={loader.error}/>}</div>}{replies.map(m=><MessageCard key={m.id} m={m} ctx={ctx} onChanged={reload} replyTarget={[data.message,...replies].find(r=>r.id===m.replyTo)} onReplyTo={canReply&&!m.deleted?chooseReply:undefined} replyLocked={replyLocked} requestEdit={editRequest===m.id} onRequestEditHandled={()=>setEditRequest(null)}/>)}</div>{typing.length>0&&<p className="typing-indicator" role="status" aria-live="polite">{typingText(typing)}</p>}{!data.message.deleted&&<Composer ctx={ctx} thread={data} onSent={reload} onEditLast={editLast} replyTo={target} onReplyTargetChange={setTarget} onReplyTargetLock={setReplyLocked}/>}</div>
 }
 export function ThreadView({ctx,id,onChannel}:{ctx:Context;id:string;onChannel?:(root:string,channel:string)=>void}){
   const {view,reload,refresh,accept}=useView("thread:"+id,s=>ctx.api.thread(s,id),ctx.onSessionEnd)
