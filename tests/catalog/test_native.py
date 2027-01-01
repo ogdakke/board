@@ -351,6 +351,14 @@ def check_legacy_transfer(browser,port,base,root,pg,ws,env):
     st,body,_=put(ticket(bad_id,'../x','application/octet-stream',4,hashlib.sha256(b'bad!').hexdigest()),b'bad!')
     assert st==400 and json.loads(body)['error']['code']=='invalid_attachment',(st,body)
     assert sql_query(root,pg,'SELECT count(*) FROM attachments WHERE attachment_id=?',(bad_id,))[0][0]==0
+    # Prior mint accepted raw spacing and mixed-case media before normalization;
+    # an unredeemed signed ticket stays valid and is stored normalized.
+    spaced_id=secrets.token_urlsafe(16)
+    old_data=b'legacy valid ticket proof'
+    st,body,_=put(ticket(spaced_id,'  legacy spaced.txt  ','IMAGE/PNG',len(old_data),hashlib.sha256(old_data).hexdigest()),old_data)
+    assert st==200,(st,body[:300]); normalized=json.loads(body)
+    assert normalized=={'id':spaced_id,'name':'legacy spaced.txt','type':'image/png','size':len(old_data)},normalized
+    assert sql_query(root,pg,'SELECT name,media_type FROM attachments WHERE workspace_id=? AND attachment_id=?',(ws,spaced_id))==[('legacy spaced.txt','image/png')]
     data=b'legacy staged transfer proof'; seed_id=seed(data)
     legacy_id='-LegacyId-'+secrets.token_urlsafe(20)
     sql_query(root,pg,'UPDATE attachments SET attachment_id=?,name=?,media_type=? WHERE workspace_id=? AND attachment_id=?',(legacy_id,old_name,old_media,ws,seed_id))

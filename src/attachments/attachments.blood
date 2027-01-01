@@ -115,6 +115,46 @@ priv fn media_ok(s:str)->bool {
     }
     slash==1u64 && b[0]!=47u8 && b[b.len-1u64]!=47u8
 }
+// Prior deployments signed tickets after validating with the desktop-era
+// name/media predicates below. Those tickets remain redeemable until expiry;
+// validate them at the ticket boundary, then store the normalized value.
+priv fn legacy_ticket_name_valid(s:str)->bool {
+    let b:[u8]=s
+    if b.len==0u64 || b.len>255u64 || s=="." || s==".." {return false}
+    for c in b {if c<32u8 || c==127u8 || c==47u8 || c==92u8 {return false}}
+    !std.text.trim(s).starts_with(".")
+}
+priv fn legacy_media_valid(s:str)->bool {
+    let b:[u8]=s
+    if b.len==0u64 || b.len>128u64 {return false}
+    let slash=0u64
+    for c in b {
+        if c==47u8 {slash+=1u64}
+        else if !((c>=48u8 && c<=57u8)||(c>=65u8 && c<=90u8)||(c>=97u8 && c<=122u8)||c==33u8||c==35u8||c==36u8||c==38u8||c==43u8||c==45u8||c==46u8||c==94u8||c==95u8) {return false}
+    }
+    slash==1u64 && b[0]!=47u8 && b[b.len-1u64]!=47u8
+}
+priv fn ticket_name(raw:str)->str fails {Error} {
+    let current:Result<str,Error>=try { upload_name(raw)? }
+    match current {
+        .Ok(n)=>{
+            if n==raw {return n.clone()}
+            if legacy_ticket_name_valid(raw) {return n.clone()}
+            fail Error.InvalidAttachment
+        },
+        .Err(Error.InvalidAttachment)=>{
+            if legacy_ticket_name_valid(raw) {return raw.clone()}
+            fail Error.InvalidAttachment
+        },
+        .Err(e)=>fail e,
+    }
+}
+priv fn ticket_media(raw:str)->str fails {Error} {
+    let normalized=normalize_media(raw)
+    if normalized==raw {return normalized}
+    if legacy_media_valid(raw) {return normalized}
+    fail Error.InvalidAttachment
+}
 // Pinned Board mediaType: strip parameters, trim, lowercase, or octet-stream.
 pub fn normalize_media(raw:str)->str {
     let b:[u8]=raw
@@ -293,11 +333,13 @@ pub fn upload(p:Caller,rid:str,ws:str,path:str,name:str,media:str,data:[u8],acce
     let media=normalize_media(media)
     upload_as(p,rid,ws,new_attachment_id()?,path,name,media,data,access,limit,deadline,cancelled)?
 }
-// The caller picks the ID so one transfer can never create two files. Ticket
-// fields are already normalized; raw Board names are normalized at ingress.
+// The caller picks the ID so one transfer can never create two files. Sealed
+// tickets from the prior mint may carry old-valid unnormalized fields; they
+// are validated at this boundary and stored normalized.
 priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
     if data.len==0u64 {fail Error.InvalidRequest}
-    if upload_name(name)? != name || normalize_media(media) != media {fail Error.InvalidAttachment}
+    let name=ticket_name(name)?
+    let media=ticket_media(media)?
     if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
     if limit==0u64 || data.len>limit || data.len>MAX_FILE {fail Error.TooLarge}
     let _=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->str {authorize_upload_channel(scope,p,rid,path)?.channel_id.clone()})?

@@ -1,7 +1,13 @@
 namespace plasma.attachments
 
-priv fn accepted_name(s:str)->str {try {upload_name(s)?} catch {_=>""}}
-priv fn rejected_name(s:str)->bool {try {let _=upload_name(s)?;false} catch {_=>true}}
+priv fn name_rejected(s:str)->bool fails {Error} {
+    let result:Result<str,Error>=try { upload_name(s)? }
+    match result {
+        .Ok(_)=>false,
+        .Err(Error.InvalidAttachment)=>true,
+        .Err(e)=>fail e,
+    }
+}
 
 // Pinned Board contract/files.ts behavior for names and media types.
 test "attachment names take basename, strip controls, trim, bound UTF-16 and default file" {
@@ -19,12 +25,12 @@ test "attachment names take basename, strip controls, trim, bound UTF-16 and def
     assert units==254u64
 }
 test "attachment upload names reject dotfiles and invisible formatting" {
-    assert accepted_name("after fix.png")=="after fix.png"
-    assert rejected_name(".npmrc")
-    assert rejected_name("config/.envrc")
-    assert rejected_name("invoice\u{202e}fdp.exe")
-    assert rejected_name("shot\u{200b}.png")
-    assert rejected_name("two\u{2028}lines.png")
+    assert upload_name("after fix.png")?=="after fix.png"
+    assert name_rejected(".npmrc")?
+    assert name_rejected("config/.envrc")?
+    assert name_rejected("invoice\u{202e}fdp.exe")?
+    assert name_rejected("shot\u{200b}.png")?
+    assert name_rejected("two\u{2028}lines.png")?
 }
 test "attachment media types strip parameters, lowercase, and fall back to octet-stream" {
     assert normalize_media("Video/MP4; codecs=avc1")=="video/mp4"
@@ -34,4 +40,32 @@ test "attachment media types strip parameters, lowercase, and fall back to octet
     assert normalize_media("not a type")=="application/octet-stream"
     assert normalize_media("text/plain/extra")=="application/octet-stream"
     assert normalize_media("text/plain;charset=utf-8")=="text/plain"
+}
+priv fn ticket_name_rejected(s:str)->bool fails {Error} {
+    let result:Result<str,Error>=try { ticket_name(s)? }
+    match result {
+        .Ok(_)=>false,
+        .Err(Error.InvalidAttachment)=>true,
+        .Err(e)=>fail e,
+    }
+}
+priv fn ticket_media_rejected(s:str)->bool fails {Error} {
+    let result:Result<str,Error>=try { ticket_media(s)? }
+    match result {
+        .Ok(_)=>false,
+        .Err(Error.InvalidAttachment)=>true,
+        .Err(e)=>fail e,
+    }
+}
+test "transfer ticket validation preserves prior valid names/media and rejects unsafe" {
+    assert ticket_name("report.txt")?=="report.txt"
+    assert ticket_name("  report.txt  ")?=="report.txt"
+    assert ticket_name("legacy\u{202e}.txt")?=="legacy\u{202e}.txt"
+    assert ticket_name_rejected("../x")?
+    assert ticket_name_rejected(".secret")?
+    assert ticket_name_rejected("a/b")?
+    assert ticket_media("IMAGE/PNG")?=="image/png"
+    assert ticket_media("video/mp4")?=="video/mp4"
+    assert ticket_media_rejected("Video/MP4; codecs=avc1")?
+    assert ticket_media_rejected("not a type")?
 }
