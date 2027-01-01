@@ -235,7 +235,8 @@ def maybe_reexec_heavy(args, lane: str, admitted: bool) -> bool:
     env["HEAVY_ROOT"] = str(args.heavy_root)
     os.chdir(ROOT)
     command = [
-        str(heavy), "--lane", f"preflight-{lane}", "--mem", "4096m", "--",
+        str(heavy), "--lane", f"preflight-{lane}", "--mem", "4096m",
+        "--priority", str(args.priority), "--",
         sys.executable, str(pathlib.Path(__file__).resolve()), *sys.argv[1:],
     ]
     sys.stdout.flush()
@@ -343,6 +344,7 @@ def main(argv=None) -> int:
     parser.add_argument("--chromium", type=pathlib.Path)
     parser.add_argument("--blood-cache", type=pathlib.Path, default=pathlib.Path.home() / ".cache/blood")
     parser.add_argument("--npm-cache", type=pathlib.Path, default=pathlib.Path.home() / ".npm")
+    parser.add_argument("--priority", type=float, default=0.0, help="shared heavy queue priority")
     parser.add_argument("--no-heavy", action="store_true", help="skip shared heavy admission (unit tests only)")
     parser.add_argument("--admitted", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)

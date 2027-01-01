@@ -25,6 +25,41 @@ BRANCH_RE = re.compile(r"^swarm/candidate-[a-z0-9-]+$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 UNFINISHED = {"queued", "in_progress", "waiting", "requested", "pending"}
+FAILED_CONCLUSIONS = {"failure", "timed_out", "action_required"}
+ALLOWED_REISSUE_CONCLUSIONS = {"cancelled", "startup_failure", "skipped", "neutral", "stale"}
+
+
+def candidate_run_title(branch: str, sha: str) -> str:
+    return f"Candidate CI dispatch {branch} {sha}"
+
+
+def same_sha_block_reason(runs: list[dict], commit: str) -> tuple[dict | None, str, list[str]]:
+    """Return (blocking_run, reason, allowed_notes) for existing same-SHA runs.
+
+    Unfinished, green and failed runs block a duplicate dispatch. Cancelled and
+    startup_failure runs do not block; each allowed reissue is explained in
+    the returned notes for printing.
+    """
+    blocking: dict | None = None
+    reason = ""
+    notes: list[str] = []
+    for run in runs:
+        if run.get("head_sha") != commit:
+            continue
+        status = run.get("status")
+        conclusion = run.get("conclusion")
+        url = run.get("html_url") or str(run.get("id"))
+        if status in UNFINISHED or (status is not None and status != "completed"):
+            return run, f"unfinished run {url} has status={status}", notes
+        if conclusion == "success":
+            return run, f"green run {url} has conclusion=success", notes
+        if conclusion in FAILED_CONCLUSIONS:
+            return run, f"failed run {url} has conclusion={conclusion}", notes
+        if conclusion in ALLOWED_REISSUE_CONCLUSIONS:
+            notes.append(f"existing run {url} has conclusion={conclusion}; allowing a new dispatch")
+            continue
+        notes.append(f"existing run {url} has conclusion={conclusion}; allowing a new dispatch")
+    return blocking, reason, notes
 
 
 class DispatchError(RuntimeError):
@@ -226,13 +261,11 @@ def failure_summary(api: GhApi, run: dict, label: str = "run") -> str:
 def dispatch(api: GhApi, branch: str, commit: str, timeout: int, poll: float) -> int:
     print(f"preflight record accepted for {commit}", flush=True)
     existing = api.runs("ci.yml", f"branch={urllib.parse.quote(branch, safe='')}")
-    same_sha = [run for run in existing if run.get("head_sha") == commit]
-    if same_sha:
-        run = sorted(same_sha, key=lambda item: item.get("created_at", ""), reverse=True)[0]
-        raise DispatchError(
-            f"branch {branch} already has a run for {commit}: "
-            f"{run.get('html_url') or run.get('id')}"
-        )
+    blocker, reason, reissue_notes = same_sha_block_reason(existing, commit)
+    for note in reissue_notes:
+        print(note, flush=True)
+    if blocker is not None:
+        raise DispatchError(f"branch {branch} already has a run for {commit}: {reason}")
     before_ci_ids = {run.get("id") for run in existing}
     for run in sorted(existing, key=lambda item: item.get("created_at", "")):
         if run.get("status") not in UNFINISHED:
@@ -252,6 +285,7 @@ def dispatch(api: GhApi, branch: str, commit: str, timeout: int, poll: float) ->
             f"({exc})"
         ) from exc
     before_candidate_ids = {run.get("id") for run in candidate_runs}
+    expected_title = candidate_run_title(branch, commit)
     api.json(
         "POST",
         f"repos/{api.repo}/actions/workflows/candidate-ci.yml/dispatches",
@@ -262,12 +296,25 @@ def dispatch(api: GhApi, branch: str, commit: str, timeout: int, poll: float) ->
     candidate_run = None
     last_status = None
     while time.monotonic() < deadline:
-        if candidate_run is None:
+        if candidate_run is None or candidate_run.get("status") != "completed":
             try:
                 current_candidates = api.runs("candidate-ci.yml", "branch=main&event=workflow_dispatch")
-                fresh = [run for run in current_candidates if run.get("id") not in before_candidate_ids]
-                if fresh:
+                fresh = [
+                    run for run in current_candidates
+                    if run.get("id") not in before_candidate_ids
+                    and run.get("display_title") == expected_title
+                ]
+                if candidate_run is not None:
+                    own = [run for run in fresh if run.get("id") == candidate_run.get("id")]
+                    if own:
+                        candidate_run = own[0]
+                elif fresh:
                     candidate_run = sorted(fresh, key=lambda item: item.get("created_at", ""), reverse=True)[0]
+                    print(
+                        f"dispatch workflow run {candidate_run.get('id')} "
+                        f"title={expected_title!r} {candidate_run.get('html_url')}",
+                        flush=True,
+                    )
             except DispatchError:
                 pass
         if candidate_run is not None and candidate_run.get("status") == "completed":
@@ -275,7 +322,6 @@ def dispatch(api: GhApi, branch: str, commit: str, timeout: int, poll: float) ->
                 print(failure_summary(api, candidate_run, "candidate dispatch workflow"), file=sys.stderr)
                 return 1
             # A successful tiny dispatcher should have created the real run.
-            candidate_run = dict(candidate_run)
         try:
             current = api.runs("ci.yml", f"branch={urllib.parse.quote(branch, safe='')}")
         except DispatchError as exc:

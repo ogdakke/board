@@ -1,4 +1,5 @@
 name: Candidate CI dispatch
+run-name: Candidate CI dispatch ${{ inputs.branch }} ${{ inputs.sha }}
 on:
   workflow_dispatch:
     inputs:

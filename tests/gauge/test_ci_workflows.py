@@ -495,6 +495,7 @@ class CandidateCiMailSliceTests(unittest.TestCase):
     def test_candidate_dispatch_workflow_is_tiny_and_guarded(self):
         workflow = self.text("candidate-ci.yml")
         self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("run-name: Candidate CI dispatch ${{ inputs.branch }} ${{ inputs.sha }}", workflow)
         self.assertNotIn("schedule:", workflow)
         self.assertNotIn("  push:", workflow)
         self.assertNotIn("  pull_request:", workflow)
@@ -614,6 +615,148 @@ class CandidateCiMailSliceTests(unittest.TestCase):
                          "AssertionError: bad")
         self.assertEqual(preflight.first_error_line(["noise", "##[error]Process completed with exit code 1."]),
                          "##[error]Process completed with exit code 1.")
+
+    def test_same_sha_blocks_only_unfinished_green_or_failed_runs(self):
+        mod = self.load_script("ci_dispatch_same_sha", ROOT / "scripts/ci-dispatch")
+        sha = "a" * 40
+        def run(status, conclusion, url="https://example/r"):
+            return {"head_sha": sha, "status": status, "conclusion": conclusion,
+                    "html_url": url, "id": "1"}
+        for status, conclusion in (("in_progress", None), ("queued", None),
+                                   ("completed", "success"), ("completed", "failure"),
+                                   ("completed", "timed_out")):
+            blocker, reason, notes = mod.same_sha_block_reason([run(status, conclusion)], sha)
+            self.assertIsNotNone(blocker, (status, conclusion))
+            self.assertTrue(reason, (status, conclusion))
+            self.assertEqual(notes, [])
+        for conclusion in ("cancelled", "startup_failure"):
+            blocker, reason, notes = mod.same_sha_block_reason(
+                [run("completed", conclusion, f"https://example/{conclusion}")], sha
+            )
+            self.assertIsNone(blocker, conclusion)
+            self.assertEqual(reason, "")
+            self.assertEqual(len(notes), 1)
+            self.assertIn(f"conclusion={conclusion}", notes[0])
+            self.assertIn("allowing a new dispatch", notes[0])
+        blocker, reason, notes = mod.same_sha_block_reason(
+            [run("completed", "cancelled"), run("completed", "failure", "https://example/failed")],
+            sha,
+        )
+        self.assertIsNotNone(blocker)
+        self.assertIn("failure", reason)
+
+    def test_concurrent_dispatches_match_own_title_when_other_fails(self):
+        import contextlib
+        import io
+        import threading
+        import urllib.parse
+        mod = self.load_script("ci_dispatch_concurrent", ROOT / "scripts/ci-dispatch")
+        repo = "ogdakke/plasma"
+        branch_a, branch_b = "swarm/candidate-lane-a", "swarm/candidate-lane-b"
+        sha_a, sha_b = "a" * 40, "b" * 40
+
+        class State:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.next_id = 100
+                self.candidate_runs = []
+                self.ci_runs = {}
+                self.ticks = 0
+                self.dispatched = []
+                self.text_calls = []
+                self.created = {}
+            def tick(self):
+                self.ticks += 1
+            def create_candidate(self, branch, sha):
+                self.next_id += 1
+                rid = self.next_id
+                self.candidate_runs.append({
+                    "id": rid, "head_sha": sha, "head_branch": "main",
+                    "status": "in_progress", "conclusion": None,
+                    "display_title": mod.candidate_run_title(branch, sha),
+                    "html_url": f"https://example/candidate/{rid}",
+                    "created_at": f"2027-01-01T00:00:{rid % 60:02d}Z",
+                })
+                self.created[branch] = rid
+                return rid
+            def update(self):
+                self.tick()
+                for run in self.candidate_runs:
+                    title = run["display_title"]
+                    if run["status"] != "completed":
+                        if branch_b in title and self.ticks >= 2:
+                            run["status"], run["conclusion"] = "completed", "failure"
+                        elif branch_a in title and self.ticks >= 3:
+                            run["status"], run["conclusion"] = "completed", "success"
+                            self.next_id += 1
+                            cid = self.next_id
+                            self.ci_runs[branch_a] = [{
+                                "id": cid, "head_sha": sha_a, "head_branch": branch_a,
+                                "status": "in_progress", "conclusion": None,
+                                "html_url": f"https://example/ci/{cid}",
+                                "created_at": "2027-01-01T00:00:59Z",
+                            }]
+                if branch_a in self.ci_runs:
+                    for run in self.ci_runs[branch_a]:
+                        if self.ticks >= 5:
+                            run["status"], run["conclusion"] = "completed", "success"
+
+        state = State()
+
+        class FakeApi:
+            def __init__(self, name):
+                self.repo = repo
+                self.name = name
+            def runs(self, workflow, query):
+                with state.lock:
+                    state.update()
+                    if workflow == "candidate-ci.yml":
+                        return [dict(run) for run in state.candidate_runs]
+                    branch = urllib.parse.unquote(query.split("branch=", 1)[1].split("&", 1)[0])
+                    return [dict(run) for run in state.ci_runs.get(branch, [])]
+            def json(self, method, path, payload=None):
+                with state.lock:
+                    if method == "POST" and path.endswith("/actions/workflows/candidate-ci.yml/dispatches"):
+                        branch = payload["inputs"]["branch"]
+                        sha = payload["inputs"]["sha"]
+                        state.dispatched.append((self.name, branch, sha))
+                        state.create_candidate(branch, sha)
+                        return None
+                    if method == "GET" and "/jobs" in path:
+                        return {"jobs": [{
+                            "id": 700 + (1 if self.name == "B" else 0),
+                            "name": f"dispatch-job-{self.name}",
+                            "conclusion": "failure",
+                            "steps": [{"name": "Validate", "conclusion": "failure"}],
+                        }]}
+                    raise AssertionError(f"unexpected fake API call {method} {path}")
+            def text(self, path):
+                with state.lock:
+                    state.text_calls.append((self.name, path))
+                    return "2027-01-01T00:00:00Z AssertionError: lane B failed\n"
+
+        results = {}
+        combined_out, combined_err = io.StringIO(), io.StringIO()
+        def runner(name, branch, sha):
+            api = FakeApi(name)
+            results[name] = mod.dispatch(api, branch, sha, timeout=2.0, poll=0.005)
+        with contextlib.redirect_stdout(combined_out), contextlib.redirect_stderr(combined_err):
+            threads = [
+                threading.Thread(target=runner, args=("A", branch_a, sha_a)),
+                threading.Thread(target=runner, args=("B", branch_b, sha_b)),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5)
+        self.assertEqual(results, {"A": 0, "B": 1})
+        stdout, stderr = combined_out.getvalue(), combined_err.getvalue()
+        self.assertIn("candidate CI green", stdout)
+        self.assertIn(f"https://example/candidate/{state.created[branch_b]}", stderr)
+        self.assertIn("dispatch-job-B", stderr)
+        self.assertNotIn("dispatch-job-A", stderr)
+        self.assertNotIn("candidate dispatch workflow failed", stdout)
+        self.assertIn(f"https://example/candidate/{state.created[branch_a]}", stdout)
 
 
 if __name__ == "__main__":
