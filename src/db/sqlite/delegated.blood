@@ -143,7 +143,7 @@ priv fn grant_channels(scope:Scope,grant:str,path_id:str,permissions:i64=1i64) -
 
 pub fn delegated_tasks(scope:Scope,grant:str,channel:str,state:str,want:Option<LabelMatch>,after:TimelineKey,limit:i64) -> Vec<TaskPageRow> needs {sql.Db} fails {sql.Error,Error} {
     let labels:Vec<LabelMatch>=if want is .Some(label) {[label.clone()]} else {[]}
-    task_list_rows(scope,.Grant(grant.clone()),TaskSelection{channel_id:channel.clone(),subtree:"",state:state.clone(),owner:"",by:"",assigned:"",needs:"",labels,latest:false,after:after.clone(),limit})?
+    task_list_rows(scope,.Grant(grant.clone()),TaskSelection{channel_id:channel.clone(),subtree:"",state:state.clone(),owner:"",by:"",assigned:"",assigned_below:false,needs:"",labels,latest:false,after:after.clone(),limit})?
 }
 
 

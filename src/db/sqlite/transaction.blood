@@ -165,7 +165,7 @@ pub struct AuthLocks {
     pub user_ids:Vec<str>,
     pub profiles:Vec<ProfileInstall> = [],
 }
-priv enum WriteMode {Legacy,Authorized {locks:AuthLocks,identity_barrier:bool},Enrollment,Maintenance}
+priv enum WriteMode {Legacy,Authorized {locks:AuthLocks,identity_barrier:bool,global_writer:bool},Enrollment,Maintenance}
 priv fn lock_auth(id:u64,locks:AuthLocks) needs {sql.Db} fails {sql.Error,Error} {
     if locks.credential_ids.len()==0u64 || locks.actor_ids.len()==0u64 ||
        locks.credential_ids.len()>32u64 || locks.actor_ids.len()>32u64 || locks.user_ids.len()>32u64 {
@@ -217,12 +217,12 @@ priv fn lock_workspace(id:u64,ws:str) needs {sql.Db} fails {sql.Error,Error} {
 priv fn write_scoped<T>(ws:str,mode:WriteMode,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
     let pg=repository_dialect()?==.Postgres
     let installs:Vec<ProfileInstall>=[]
-    let authorized:Option<(AuthLocks,bool)>=.None
+    let authorized:Option<(AuthLocks,bool,bool)>=.None
     let enrollment=false
     let maintenance=false
     match mode {
         .Legacy=>{},
-        .Authorized{locks,identity_barrier}=>{installs=locks.profiles.clone();authorized=.Some((locks.clone(),identity_barrier))},
+        .Authorized{locks,identity_barrier,global_writer}=>{installs=locks.profiles.clone();authorized=.Some((locks.clone(),identity_barrier,global_writer))},
         .Enrollment=>{enrollment=true},
         .Maintenance=>{maintenance=true},
     }
@@ -235,8 +235,11 @@ priv fn write_scoped<T>(ws:str,mode:WriteMode,body:|Scope| -> T from {body} fail
     let global_identity_stable=!pg
     if pg {
         if authorized is .Some(pair) {
-            let (locks,identity_barrier)=pair
-            if installs.len()>0u64 {
+            let (locks,identity_barrier,global_writer)=pair
+            if global_writer || installs.len()>0u64 {
+                // Canonical lock order: global clock before credential,
+                // actor and user rows, then workspace. Profile install and
+                // task target materialization commit or roll back with the body.
                 lock_global_clock(id)?;global_writable=true;global_identity_stable=true
             } else if identity_barrier {
                 lock_global_identity_read(id)?;global_identity_stable=true
@@ -267,13 +270,20 @@ pub fn write<T>(ws:str,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db
 }
 @inline
 pub fn write_authorized<T>(ws:str,locks:AuthLocks,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
-    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:false},body)?
+    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:false,global_writer:false},body)?
 }
 // B3 prepared mention tokens are server parsed. No new tokens means ordinary
 // authorized writer; only recipient resolution/notification takes the barrier.
 @inline
 pub fn write_authorized_mentions<T>(ws:str,locks:AuthLocks,has_tokens:bool,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
-    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:has_tokens},body)?
+    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:has_tokens,global_writer:false},body)?
+}
+// A task write that may materialize a target profile inside the same
+// authorized transaction. When profiles is true, PG takes the global identity
+// writer lock before credential/actor/user and workspace locks (C4 order).
+@inline
+pub fn write_authorized_profiles<T>(ws:str,locks:AuthLocks,has_tokens:bool,profiles:bool,body:|Scope| -> T from {body} fails E) -> T needs {sql.Db} fails {sql.Error,Error,E} {
+    write_scoped(ws,.Authorized {locks:locks.clone(),identity_barrier:has_tokens,global_writer:profiles},body)?
 }
 // Internal runtime-only due-task cleanup. No credential-less HTTP/MCP
 // entry can select this mode. Stabilize recipient identities (inbox) before

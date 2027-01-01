@@ -198,6 +198,34 @@ class ProfileMcp(m2.NativeMcp):
             self.assertIsNone(self.actor(actor))
             self.assertEqual(self.profile_rows(ws,actor),[])
 
+    def test_concurrent_same_profile_avatar_race(self):
+        import concurrent.futures
+        h,ws,g,ch,other=self.setup_live()
+        full=self.issue_scope(h,ws,g,m4.SCOPES)
+        root_actor=self.agent
+        racer=root_actor+"+racer"
+        av_a="https://example.com/racer-a.png"; av_b="https://example.com/racer-b.png"
+        self.ok_extra(full,"post",{"channel":"general","text":"racer seed","idempotencyKey":"racer-seed"},{"x-board-profile":f'Racer;avatar="{av_a}"'})
+        self.assertEqual(self.actor(racer)[2],av_a)
+        def write(avatar,key):
+            status,_,wire=self.request(full,"tools/call",{"name":"board_post","arguments":{"channel":"general","text":f"race {key}","idempotencyKey":key}},extra={"x-board-profile":f'Racer;avatar="{avatar}"'})
+            self.assertEqual(status,200)
+            self.assertIn("result",wire,wire)
+            return wire["result"]
+        pool=concurrent.futures.ThreadPoolExecutor(max_workers=2)
+        try:
+            for i in range(12):
+                a=pool.submit(write,av_a,f"race-a-{i}")
+                b=pool.submit(write,av_b,f"race-b-{i}")
+                for f in (a,b):
+                    r=f.result(timeout=35)
+                    self.assertFalse(r["isError"],r["content"])
+        finally:
+            pool.shutdown(wait=True)
+        self.assertIn(self.actor(racer)[2],(av_a,av_b))
+        self.assertEqual(self.sql("SELECT count(*) FROM messages WHERE actor_id=?",(racer,))[0][0],25)
+        self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?",(racer,))[0][0],1)
+
 if __name__=="__main__":
     names=[n for n in ProfileMcp.__dict__ if n.startswith("test_")]
     tests=unittest.TestSuite(ProfileMcp(n) for n in sorted(names))

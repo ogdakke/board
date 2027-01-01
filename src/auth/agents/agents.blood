@@ -407,6 +407,15 @@ pub fn write_delegated<T>(v:VerifiedAccess,ws:str,has_tokens:bool,body:|plasma.d
         if !stored {
             return plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?
         }
+        // Race: precheck saw stored, then another client changed the same
+        // profile before this transaction. Headless revalidate signals that
+        // with sql.Error.Usage; retry once under the global writer so our
+        // own display/avatar refresh still applies atomically.
+        let result=try {plasma.db.sqlite.write_authorized_mentions(ws,auth_locks(v),has_tokens,body)?} catch {
+            sql.Error.Usage=>plasma.db.sqlite.delegated_write(ws,auth_locks(v),.None,body)?,
+            _=>?,
+        }
+        return result
     }
     plasma.db.sqlite.write_authorized_mentions(ws,auth_locks(v),has_tokens,body)?
 }
@@ -424,7 +433,9 @@ pub fn revalidate(scope:plasma.db.sqlite.Scope,v:VerifiedAccess,rid:str) -> plas
             _=>?,
         }
         if needs {
-            if !plasma.db.sqlite.can_write_global(scope) {fail Error.AuthUnavailable}
+            // The enclosing write_delegated retries once with the global
+            // writer when a race invalidates its stored-row precheck.
+            if !plasma.db.sqlite.can_write_global(scope) {fail sql.Error.Usage}
             try {let _=plasma.db.sqlite.install_profile(scope,v.actor_id.clone(),name.clone(),v.profile_avatar.clone())?} catch {
                 plasma.db.sqlite.Error.InvalidInput=>fail Error.InvalidInput,
                 plasma.db.sqlite.Error.Corrupt=>fail Error.AuthUnavailable,
