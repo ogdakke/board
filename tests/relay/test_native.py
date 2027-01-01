@@ -243,6 +243,12 @@ def suite(owner, base, port, connection):
     fresh2 = owner.json_call(posts, "POST", {"channel": "alpha", "text": "never edited", "id": "never-edited"})["message"]
     gone2 = owner.json_call(posts + "/" + fresh2["id"] + "/delete", "POST", {"revision": fresh2["revision"]})["message"]
     assert gone2["deleted"] and gone2["editedAt"] is None
+    # Board allows a delete with no body and no JSON content-type.
+    bare = owner.json_call(posts, "POST", {"channel": "alpha", "text": "bodyless delete", "id": "bodyless-delete"})["message"]
+    bare_headers = owner.headers(True)
+    bare_headers.pop("Content-Type", None)
+    st, raw, _ = bench.request(port, posts + "/" + bare["id"] + "/delete", "POST", None, bare_headers, 30)
+    assert st == 200 and json.loads(raw)["ok"] is True and json.loads(raw)["message"]["deleted"] is True, (st, raw[:200])
     # Repeat delete with no revision is a no-op; stale observed revision conflicts; no new event.
     ev_before_repeat = events()
     repeat = owner.json_call(posts + "/" + reply["id"] + "/delete", "POST", {})["message"]
