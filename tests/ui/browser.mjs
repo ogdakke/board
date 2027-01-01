@@ -158,6 +158,7 @@ try {
   try {
     sb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox"]});
     sub.addRoot("sub-root","engineering","Subagent check finished\n\nThe config parser passes every case.",{author:{name:"Hooke",kind:"profile",verified:true},by:{actor:"agent-1"}});
+    sub.addRoot("sub-wire","engineering","Profile wire check\n\nThe real Relay/Kyring shape.",{author:{id:"person-1+claude/812",kind:"agent",handle:"alex/claude/812",name:"claude",avatar:null,verified:true,via:{name:"alex",environment:null}},by:{actor:"person-1+claude/812",principal:"person-1",profile:"claude/812"}});
     for(const scheme of ["light","dark"]){
       const context=await sb.newContext({viewport:{width:1280,height:850},colorScheme:scheme});
       const page=await context.newPage();
@@ -170,15 +171,26 @@ try {
       assert.equal(await card.locator("time.subagent-when").getAttribute("datetime"),"2026-12-29T11:20:00Z",scheme+" header carries the time");
       await axe(page,"subagent thread "+scheme);
       if(output)await card.screenshot({path:`${output}/subagent-${scheme}.png`});
+      await page.goto(sub.origin+"/board/thread?workspace=w1&root=sub-wire");
+      const wireCard=page.locator("#message-sub-wire");
+      await wireCard.waitFor();
+      assert(await wireCard.evaluate(e=>e.classList.contains("subagent-message")),scheme+" real wire shape is styled as a subagent message");
+      assert.equal(await wireCard.getByText("Subagent “claude/812”",{exact:true}).count(),1,scheme+" header uses full profile path");
+      assert.equal(await wireCard.getByText("via alex",{exact:true}).count(),1,scheme+" header carries primary attribution");
+      await axe(page,"profile wire thread "+scheme);
       await page.goto(sub.origin+"/board/channel?workspace=w1&path=engineering");
       const row=page.locator(".thread-list li").filter({hasText:"Subagent check finished"});
       await row.waitFor();
       assert.equal(await row.locator(".subagent-mark").count(),1,scheme+" thread list row carries the mark");
+      const wireRow=page.locator(".thread-list li").filter({hasText:"Profile wire check"});
+      await wireRow.waitFor({state:"attached"});
+      assert.match(await wireRow.textContent(),/claude\/812 via alex/,scheme+" wire row attributes profile through primary");
+      assert.equal(await wireRow.locator(".subagent-mark").count(),1,scheme+" wire row carries the mark");
       await axe(page,"subagent list "+scheme);
       assert.deepEqual(errors,[],scheme+" no page errors");
       await context.close();
     }
-    console.log("PASS: subagent messages: own header and bar on the thread, mark in the thread list, light and dark, passing axe.");
+    console.log("PASS: subagent messages: legacy profile fixture and real Relay/Kyring via+by.profile wire shape show header, bar and mark in lists, light and dark, passing axe.");
   } finally {await sb?.close();await sub.close()}
 }
 
@@ -244,6 +256,7 @@ await import("./channel-empty.mjs");
     const page=await (await hb.newContext({viewport:{width:1280,height:850}})).newPage();
     const errors=[];page.on("pageerror",e=>errors.push(e.message));
     human.addRoot("task-labeled","engineering","Labeled API task",{labels:{area:"api"},task:{state:"ready",epoch:0,owner:"person-1",for:null,needs:[],claim:null}});
+    human.addRoot("task-profile-claim","engineering","Profile claimed task",{labels:{area:"api"},task:{state:"claimed",epoch:1,owner:"person-1",for:"person-1+claude/812",needs:[],claim:{actor:"person-1+claude/812",until:"2027-01-01T15:00:00Z"}}});
     await page.goto(human.origin+"/board/thread?workspace=w1&root=r1");
     await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();
     const reply=page.locator("#message-reply-2");
@@ -291,7 +304,11 @@ await import("./channel-empty.mjs");
     await page.getByLabel("Filter tasks by owner").fill("person-1");
     await page.getByRole("button",{name:"Apply filters",exact:true}).click();
     await page.getByText("Labeled API task",{exact:true}).first().waitFor();
-    await axe(page,"task filters");
+    await page.getByRole("link",{name:/Profile claimed task/}).click();
+    await page.getByRole("heading",{name:"Profile claimed task"}).waitFor();
+    assert.ok(await page.getByText("claude/812 via Alex Morgan",{exact:true}).count()>=2,"profile claim and assignment attribution shown");
+    await axe(page,"task filters and profile claim");
+    await page.goto(human.origin+"/board/tasks?workspace=w1&state=open");
     // Follow a thread, find it in Settings, then unfollow it there.
     await page.goto(human.origin+"/board/thread?workspace=w1&root=r1");
     await page.getByRole("heading",{name:"Release notes · Winter build"}).waitFor();

@@ -635,6 +635,7 @@ body{font-size:13px;line-height:1.55;font-feature-settings:"cv11","ss01";-webkit
 .subagent-name{font-weight:600;color:#33609a;overflow-wrap:anywhere;min-width:0}
 .subagent-sep{color:var(--muted-foreground)}
 .subagent-when{display:inline;overflow-wrap:anywhere}
+.subagent-via{font-weight:500;color:var(--muted-foreground);overflow-wrap:anywhere}
 .subagent-mark{display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:2px;background:#4d7fc0;vertical-align:middle}
 .dark .subagent-message{background:#1d2735;box-shadow:inset 4px 0 0 #5f8fd0}
 .dark .subagent-name{color:#b8d0f5}

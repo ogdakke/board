@@ -12,11 +12,27 @@ export function ViewState<T>({view,retry,children}:{view:View<T>;retry?:()=>void
   return <>{children(view.data)}</>
 }
 export function StateBadge({state}:{state:TaskState}){return <Badge variant="outline" className={"state state-"+state}>{state==="completed"?<IconCircleCheck aria-hidden="true"/>:state==="claimed"?<IconCircleClock aria-hidden="true"/>:<IconCircleDash aria-hidden="true"/>}{state}</Badge>}
-export function authorName(m:Message){return m.author?.verified===true?(m.author.name||m.author.handle||"Verified actor"):"Unverified actor"}
+export function authorName(m:Message){
+  if(m.author?.verified!==true)return "Unverified actor"
+  const name=m.author.name||m.author.handle||"Verified actor"
+  const profile=typeof m.by?.profile==="string"&&m.by.profile?m.by.profile:null
+  const base=profile?profile:name
+  const via=m.author.via?.name
+  if(via){const env=m.author.via?.environment&&m.author.via.environment!=="production"?` (${m.author.via.environment})`:"";return `${base} via ${via}${env}`}
+  return base
+}
 export function actorKind(m:Message){if(!m.author?.verified)return "Unverified";const k=m.author.kind;return k==="person"||k==="human"?"Person":k==="profile"||k==="agent"?"Agent":"Service"}
 // A subagent is a profile acting for a person; its messages get their own header and mark.
-export function isSubagent(m:Message){return m.author?.verified===true&&m.author.kind==="profile"}
-export function subagentName(m:Message){return m.author?.name||m.author?.handle||"Unnamed"}
+export function isSubagent(m:Message){return m.author?.verified===true&&(m.author.kind==="profile"||m.author.via!==undefined||(typeof m.by?.profile==="string"&&m.by.profile.length>0))}
+export function subagentName(m:Message){const profile=typeof m.by?.profile==="string"&&m.by.profile?m.by.profile:null;return profile??m.author?.name??m.author?.handle??"Unnamed"}
+export function subagentVia(m:Message){const v=m.author?.via;if(!v?.name)return null;return v.name+(v.environment&&v.environment!=="production"?` (${v.environment})`:"")}
+export function actorIdLabel(id:string|null|undefined,self?:{id:string;name?:string}){
+  if(!id)return "Unassigned"
+  if(self&&id===self.id)return "You"
+  const plus=id.indexOf("+")
+  if(plus>0&&plus<id.length-1){const principal=id.slice(0,plus),profile=id.slice(plus+1);return self&&principal===self.id&&self.name?`${profile} via ${self.name}`:profile}
+  return id
+}
 // Date and clock in the reader's own time zone and locale, with seconds: "Dec 17 | 23:20:22".
 const subagentDay=new Intl.DateTimeFormat(undefined,{month:"short",day:"numeric"}),subagentClock=new Intl.DateTimeFormat(undefined,{hour:"numeric",minute:"2-digit",second:"2-digit"})
 export function SubagentWhen({value}:{value?:string|null}){const t=value?new Date(value):null;if(!t||!Number.isFinite(t.getTime()))return null;return <time className="subagent-when" dateTime={value!}>{subagentDay.format(t)}<span className="subagent-sep" aria-hidden="true"> | </span>{subagentClock.format(t)}</time>}

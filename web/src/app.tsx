@@ -64,7 +64,7 @@ function WorkspaceShell({session,workspace,route,theme,onSessionEnd}:{session:Si
   const channels=chan.view.kind==="value"?[...new Set([...chan.view.data.channels,...extra].map(c=>c.path))]:[]
   const more=chan.view.kind==="value"?(next===undefined?chan.view.data.next:next):undefined
   useEffect(()=>{setExtra([]);setNext(undefined)},[chan.view.kind])
-  const ctx:Context={api,actorId:session.actor.id,dark:theme.dark,onSessionEnd}
+  const ctx:Context={api,actorId:session.actor.id,actorName:session.actor.name,dark:theme.dark,onSessionEnd}
   function openChannelCreator(trigger:HTMLElement){
     if(!api.canWrite("createChannel"))return
     if(drawer.current?.open){drawerRouteClose.current=true;drawer.current.close();channelCreatorTrigger.current=drawerTrigger.current}

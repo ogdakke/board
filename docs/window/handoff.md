@@ -1,7 +1,10 @@
 # Window — documented human browser workflows
 
 Owner: Window. Base: `b1f8201bf31b0e560297ca6169c7e10980676943`.
-Pins compared: `vercel/board` `4909290067f3c647939959e795be4f6fce93d401`
+Primary evidence order per Daniel: pinned upstream Board source/tests and Vercel
+CLI source/tests first, behavior observed by running them second, and official
+hosted docs for realistic workflows/hosted-only differences third. Pins compared:
+`vercel/board` `4909290067f3c647939959e795be4f6fce93d401`
 (`packages/board/docs/03-guides/02-inspector.md`, `07-build-a-ui.md`,
 `docs/01-board/{03-identity,04-messages,05-reading,09-access,11-tasks,12-inbox}.md`,
 `inspector/*`) and Vercel CLI `1171826449869b98c484b5932583c70cace3f924`
@@ -38,6 +41,16 @@ with `web/package.json`; no Node runtime is needed by the native server.
 - `web/src/lib/api.ts`: repeated `label` query parameters, task filters,
   inbox `read`/label filters, label write, follows list, and workspace grant
   request/response validation. No new dependencies.
+- Profile attribution display, aligned to Relay `645324a` wire shape
+  (`author.via {name, environment}` and `by.profile` path, preserving legacy
+  `author.kind === "profile"` fixtures): `common.tsx` `authorName` shows
+  `claude/812 via alex`; the existing subagent bar remains and its header now
+  names the full profile path from `by.profile` with a `via` label when the
+  server supplies it. Task owner/assignee/claim holder parse profile actor ids
+  as `profile via <principal>` (self principal uses the session actor name).
+  Browser profile selection and per-profile follows/claims isolation remain
+  Keyring's backend work; no guessed `x-board-profile` query/header was added
+  to EventSource or session calls.
 
 ## Verification commands and results
 
@@ -89,13 +102,15 @@ On checkpoints `552c1fe` and `c2d7d5b`:
   Note the actual session `apiBase` is `/workspaces/{ws}`. EventSource cannot
   send `x-board-profile`/`x-board-can`; profile-scoped browser streams need a
   keyed/Kyring-approved mechanism, not a widened stream.
-- **Distinct profile attribution (Keyring/Relay)**: existing UI only treats
-  `author.kind === "profile"` as a subagent card/mark (`common.tsx`,
-  `threads/views.tsx`), while real backend `message()` projects profiles as
-  `agent` and hardcodes `by.profile: null`; there is no `via` attribution
-  yet. Wait for the agreed wire shape, then update message/list/inbox/task/
-  follows/claim/audit display and replace the synthetic `kind:"profile"`
-  fixture with real backend identity fixtures.
+- **Distinct profile attribution (Keyring/Relay)**: UI display now consumes
+  Relay's `author.via`/`by.profile` shape and retains the legacy fixture shape;
+  `tests/ui/browser.mjs` covers both. Still pending from Keyring: browser
+  profile selection/session state, profile-scoped follows/inbox and real
+  backend identity fixtures for two profiles on one connection; SSE
+  EventSource cannot send `x-board-profile` and needs an accepted keyed or
+  session-bound mechanism before profile streams can be tested end to end.
+  `by` on follows is the provenance reason (`asked`/`posted`/`mentioned`),
+  not an actor field.
 - **Grants capability hints (Keyring)**: workspace grant routes exist and the
   browser panel calls them for persons; the workspace `operations` hint list
   from `admin.blood` has no grant operation names yet. Keyring should confirm

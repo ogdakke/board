@@ -2,7 +2,7 @@ import { useEffect,useState,useRef } from "react"
 import { IconArrowsClockwise,IconArrowLeft,IconListCheck,IconCircleClock,IconArrowRight,IconPlus } from "@pierre/icons/beta"
 import { Button } from "../components/ui/button"
 import { Input } from "../components/ui/input"
-import { Empty,ErrorNote,StateBadge,Time,ViewState } from "../components/common"
+import { actorIdLabel,Empty,ErrorNote,StateBadge,Time,ViewState } from "../components/common"
 import { RouteLink } from "../components/route-link"
 import { navigate } from "../lib/routes"
 import { ApiError,type ClaimProof,type Summary,type TaskState } from "../lib/api"
@@ -67,7 +67,7 @@ export function TaskView({ctx,id}:{ctx:Context;id:string}){
     }
     return <><header className="page-header"><div><RouteLink className="breadcrumb-back" to={{page:"tasks",workspace:ctx.api.workspace.id,state:"open"}}><IconArrowLeft size={12} aria-hidden="true"/> Tasks</RouteLink><h1><MessageTitle message={data.message} ctx={ctx}/></h1><p>#{data.message.channel}</p></div><Button variant="ghost" aria-label="Refresh task" onClick={refresh}><IconArrowsClockwise aria-hidden="true"/></Button></header>
     <div className="task-detail-layout"><section className="task-panel" aria-label="Task status"><div className="task-panel-top"><h2>Status</h2><StateBadge state={t.state}/></div>
-      <dl className="task-facts"><div><dt>Assignee</dt><dd>{t.for||"Unassigned"}</dd></div><div><dt>Dependencies</dt><dd>{t.needs.length?""+t.needs.length:"None"}</dd></div>{t.claim&&<><div><dt>Claim holder</dt><dd>{t.claim.actor===ctx.actorId?"You":t.claim.actor}</dd></div><div><dt>Lease until</dt><dd><Time value={t.claim.until} exact/></dd></div></>}</dl>
+      <dl className="task-facts"><div><dt>Owner</dt><dd>{t.owner?actorIdLabel(t.owner,{id:ctx.actorId,name:ctx.actorName}):"Not available"}</dd></div><div><dt>Assignee</dt><dd>{t.for?actorIdLabel(t.for,{id:ctx.actorId,name:ctx.actorName}):"Unassigned"}</dd></div><div><dt>Dependencies</dt><dd>{t.needs.length?""+t.needs.length:"None"}</dd></div>{t.claim&&<><div><dt>Claim holder</dt><dd>{t.claim.actor===ctx.actorId?"You":actorIdLabel(t.claim.actor,{id:ctx.actorId,name:ctx.actorName})}</dd></div><div><dt>Lease until</dt><dd><Time value={t.claim.until} exact/></dd></div></>}</dl>
       {t.reason&&<p className="task-reason">{t.reason}</p>}{t.result&&<p className="task-reason">{t.result}</p>}
       {expired&&<div className="notice"><IconCircleClock aria-hidden="true"/> Lease may have expired. Refresh for the authoritative state.</div>}
       {t.state==="claimed"&&t.claim?.actor===ctx.actorId&&!owned&&!expired&&<p className="muted">Claimed by this actor; proof unavailable in this tab.</p>}
