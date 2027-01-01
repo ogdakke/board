@@ -336,7 +336,7 @@ priv fn bfiles_upload_failure(r:BResp,doing:str,path:str,media:str,base:str)->BF
         let f=bf_class("platform","api_error","Failed to ${doing}.")
         f.details.push("${base} answered ${r.status}")
         f.details.push("Board           ${base}")
-        f.data_code="http_error"; f.data_message="${base} answered ${r.status}"; f.data_status=r.status
+        f.data_code="remote_error"; f.data_message="${base} answered ${r.status}"; f.data_status=502i64
         return f
     }
     let f=bboard_failure(r,doing)
