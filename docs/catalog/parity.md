@@ -76,8 +76,9 @@ safe inline disposition, normalized names and empty-file refusal.
 - Profile ancestry search is implemented against `workspace_profiles`/actor ID
   and handle prefixes agreed with Keyring; its HTTP/MCP profile selector path
   must be rechecked after Keyring and Relay integrate.
-- Upload response status remains 200 (local route convention) rather than
-  Board's 201; this preserves existing S3/U4/parity fixtures. The official
-  conformance client accepts both.
+- `/workspaces/{ws}/attachments` now returns Board's `{attachment: …}` envelope
+  and 201 Created. The local web client accepts both wrapped and legacy bare
+  fixture payloads; MCP transfer `/mcp/files` remains a bare attachment for the
+  Plasma CLI transfer contract.
 - Full upstream `vb conformance` and pinned CLI/SDK harness rerun remain Sol/Gauge
   integration gates.

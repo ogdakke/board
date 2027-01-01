@@ -39,7 +39,7 @@ class Lifecycle(h1.H1):
         cookie='; '.join(k+'='+v for k,v in self.cookies.items())
         headers=f'Origin: {ORIGIN}\r\nCookie: {cookie}\r\nX-Board-CSRF: {self.csrf}\r\nContent-Type: {type}\r\nX-Board-Channel: {quote(channel,safe="")}\r\nX-Board-Filename: {quote(name,safe="")}\r\n'
         r=self.call(method='POST',target=self.endpoint(),headers=headers,body_b64=base64.b64encode(data).decode())
-        self.assertEqual(r['status'],200,r['body'][:250]);a=json.loads(r['body']);self.assertEqual(set(a),{'id','name','type','size'});self.assertEqual(a['size'],len(data));return a
+        self.assertEqual(r['status'],201,r['body'][:250]);a=json.loads(r['body'])['attachment'];self.assertEqual(set(a),{'id','name','type','size'});self.assertEqual(a['size'],len(data));return a
     def wire_header(self,headers,name):
         values=[line.split(':',1)[1].strip() for line in headers.splitlines() if ':' in line and line.split(':',1)[0].lower()==name.lower()]
         self.assertEqual(len(values),1,('expected exactly one wire header',name))
@@ -121,7 +121,7 @@ class Lifecycle(h1.H1):
         self.assertEqual(self.sql("SELECT count(*) FROM attachments"),[(0,)])
         for encoded,stored in [("screens%2Fafter%20fix.png","after fix.png"),("..%2Fbad","bad"),("evil%0D%0Aheader","evilheader"),("","file")]:
             r=raw(base+"X-Board-Channel: general\r\nX-Board-Filename: "+encoded+"\r\n")
-            self.assertEqual(r["status"],200,(encoded,r["body"][:200]));self.assertEqual(json.loads(r["body"])["name"],stored)
+            self.assertEqual(r["status"],201,(encoded,r["body"][:200]));self.assertEqual(json.loads(r["body"])["attachment"]["name"],stored)
         big=bytes(range(255,-1,-1))*20481;a=self.upload(big,name="big.bin",type="application/octet-stream");self.assertEqual(self.download(a["id"])[0],big)
         self.assertEqual(self.download(a["id"],"bytes=1048570-1048600")[0],big[1048570:1048601])
         small=self.upload(b"0123456789",name="range.txt",type="text/plain");self.assertEqual(self.download(small["id"])[0],b"0123456789")

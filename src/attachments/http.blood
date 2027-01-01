@@ -139,7 +139,9 @@ priv fn inner(c:plasma.api.admin.Config,access:plasma.attachments.BlobAccess,req
         let media=optional(req,"content-type")? ?? "application/octet-stream"
         if req.body_bytes().len>limit {fail plasma.attachments.Error.TooLarge}
         let a=plasma.attachments.upload(.Human(p),rid,ws,path,name,media,req.body_bytes(),access,limit,deadline,cancelled)?
-        return http.Response{status:200u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(std.json.encode(a))}
+        let out=std.json.Writer.new()
+        out.begin_object();out.field("attachment",a);out.end_object()
+        return http.Response{status:201u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(out.finish())}
     }
     if req.body_bytes().len>0u64 || !(header(req,"x-board-channel") is .Missing) || !(header(req,"x-board-filename") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
     send(.Human(p),rid,ws,param(req,1u64)?,access,req,deadline,cancelled)?

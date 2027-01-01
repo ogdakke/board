@@ -96,32 +96,32 @@ def check_attachments(browser,port,base,vectors):
             assert st==400,(case['input'],st,body[:200])
             assert json.loads(body)['error']['code']=='invalid_attachment',(case['input'],body)
         else:
-            assert st==200,(case['input'],st,body[:200])
-            made=json.loads(body)
+            assert st==201,(case['input'],st,body[:200])
+            made=json.loads(body)['attachment']
             assert made['name']==case['name'],(case['input'],made)
             assert len(made['id'])==22 and made['id'][0]!='-',made
     for case in vectors['media']:
         h=upload_headers(browser,'integration','media.bin',case['input'])
         st,body,_=raw(port,route,'POST',b'payload',h)
-        assert st==200,(case['input'],st,body[:200])
-        assert json.loads(body)['type']==case['type'],(case['input'],json.loads(body))
+        assert st==201,(case['input'],st,body[:200])
+        assert json.loads(body)['attachment']['type']==case['type'],(case['input'],json.loads(body))
     # Headers: safe media inline, stored content type, exact filename encoding.
     st,body,_=raw(port,route,'POST',b'pngdata',upload_headers(browser,'integration','screens/after fix.png','Video/MP4; codecs=avc1'))
-    assert st==200,body
-    video=json.loads(body); assert (video['name'],video['type'])==('after fix.png','video/mp4'),video
+    assert st==201,body
+    video=json.loads(body)['attachment']; assert (video['name'],video['type'])==('after fix.png','video/mp4'),video
     st,data,heads=raw(port,route+'/'+video['id'],headers=browser.headers(False))
     assert st==200 and data==b'pngdata' and heads['content-type']=='video/mp4',(st,heads)
     assert heads['content-disposition']=="inline; filename*=UTF-8''after%20fix.png",heads
     assert 'sandbox' in heads['content-security-policy'] and heads['x-content-type-options']=='nosniff'
     st,body,_=raw(port,route,'POST',b'<svg/>',upload_headers(browser,'integration','x.svg','image/svg+xml'))
-    svg=json.loads(body); st,data,heads=raw(port,route+'/'+svg['id'],headers=browser.headers(False))
+    svg=json.loads(body)['attachment']; st,data,heads=raw(port,route+'/'+svg['id'],headers=browser.headers(False))
     assert heads['content-type']=='image/svg+xml' and heads['content-disposition'].startswith('attachment; filename*=UTF-8\'\''),heads
     # Empty upload is refused at request validation like writeUpload.
     st,body,_=raw(port,route,'POST',b'',upload_headers(browser,'integration','empty.bin','application/octet-stream'))
     assert st==400 and json.loads(body)['error']['code']=='invalid_request',(st,body)
     # Range vectors (size 10); unsupported/malformed headers mean the whole file.
     st,body,_=raw(port,route,'POST',b'0123456789',upload_headers(browser,'integration','range.bin','application/octet-stream'))
-    assert st==200,body; att=json.loads(body)
+    assert st==201,body; att=json.loads(body)['attachment']
     for case in [r for r in vectors['ranges'] if r['size']==10]:
         st,data,heads=raw(port,route+'/'+att['id'],headers={'Range':case['header'],**browser.headers(False)})
         kind=case['value']['kind']
