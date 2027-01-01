@@ -1,0 +1,179 @@
+name: Production health probe
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      readiness_url:
+        description: Disposable readiness URL override for a dry-run probe (never printed or stored)
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: Exercise the probe and issue branch without creating or closing an issue
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+concurrency:
+  group: plasma-production-probe
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Record run start and schedule gap
+        id: timing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          start_epoch=$(date -u +%s)
+          start_iso=$(date -u -d "@$start_epoch" +%Y-%m-%dT%H:%M:%SZ)
+          previous_iso=""
+          interval_seconds=""
+          delay_seconds=""
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            runs=$(gh api "repos/${GH_REPO}/actions/workflows/production-probe.yml/runs?event=schedule&per_page=30" 2>/dev/null || echo '{}')
+            previous_iso=$(printf '%s' "$runs" | jq -r --arg run_id "$RUN_ID" --arg now "$start_iso" '
+              [.workflow_runs[]? | select((.id|tostring) != $run_id and .run_started_at < $now) | .run_started_at]
+              | sort | last // ""')
+            if [ -n "$previous_iso" ]; then
+              previous_epoch=$(date -u -d "$previous_iso" +%s)
+              interval_seconds=$(( start_epoch - previous_epoch ))
+              delay_seconds=$(( interval_seconds - 900 ))
+            fi
+          fi
+          echo "start_epoch=$start_epoch" >> "$GITHUB_OUTPUT"
+          echo "start_iso=$start_iso" >> "$GITHUB_OUTPUT"
+          echo "previous_iso=$previous_iso" >> "$GITHUB_OUTPUT"
+          echo "interval_seconds=$interval_seconds" >> "$GITHUB_OUTPUT"
+          echo "delay_seconds=$delay_seconds" >> "$GITHUB_OUTPUT"
+          echo "Run start: ${start_iso}"
+          if [ -n "$previous_iso" ]; then
+            echo "Previous scheduled start: ${previous_iso}"
+            echo "Gap between scheduled runs: ${interval_seconds}s (expected 900s; delay ${delay_seconds}s)"
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            echo "No previous scheduled run yet; start time recorded as baseline."
+          fi
+
+      - name: Check public readiness
+        id: check
+        shell: bash
+        env:
+          SECRET_URL: ${{ secrets.PRODUCTION_READINESS_URL }}
+          INPUT_URL: ${{ inputs.readiness_url }}
+        run: |
+          set -u
+          url="$INPUT_URL"
+          if [ -z "$url" ]; then url="$SECRET_URL"; fi
+          if [ -z "$url" ]; then
+            echo "::error::PRODUCTION_READINESS_URL is not configured"
+            exit 1
+          fi
+          attempt=1
+          ok=0
+          detail=""
+          while [ "$attempt" -le 4 ]; do
+            body_file=$(mktemp)
+            code=$(curl --silent --location --max-time 10 --output "$body_file" --write-out '%{http_code}' "$url" 2>/dev/null || true)
+            body=$(cat "$body_file" 2>/dev/null || true)
+            rm -f "$body_file"
+            if [ "$code" = "200" ] && printf '%s' "$body" | tr -d ' \n\r' | grep -q '"state":"ready"'; then
+              ok=1
+              detail="attempt ${attempt}: HTTP 200 state ready"
+              break
+            fi
+            if [ -n "$code" ] && [ "$code" != "000" ]; then
+              detail="attempt ${attempt}: HTTP ${code}"
+            else
+              detail="attempt ${attempt}: request failed"
+            fi
+            attempt=$((attempt+1))
+            if [ "$attempt" -le 4 ]; then sleep 10; fi
+          done
+          echo "ok=$ok" >> "$GITHUB_OUTPUT"
+          echo "detail=$detail" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Production health probe"
+            echo "- result: ${detail}"
+            echo "- run start: ${{ steps.timing.outputs.start_iso }}"
+            if [ -n "${{ steps.timing.outputs.previous_iso }}" ]; then
+              echo "- previous scheduled start: ${{ steps.timing.outputs.previous_iso }}"
+              echo "- gap between scheduled runs: ${{ steps.timing.outputs.interval_seconds }}s (expected 900s)"
+              echo "- schedule delay: ${{ steps.timing.outputs.delay_seconds }}s"
+            elif [ "${{ github.event_name }}" = "schedule" ]; then
+              echo "- previous scheduled start: none (baseline run)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Open or close the availability incident
+        if: always()
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OK: ${{ steps.check.outputs.ok }}
+          DETAIL: ${{ steps.check.outputs.detail }}
+          START: ${{ steps.timing.outputs.start_iso }}
+          PREVIOUS: ${{ steps.timing.outputs.previous_iso }}
+          GAP: ${{ steps.timing.outputs.interval_seconds }}
+          DELAY: ${{ steps.timing.outputs.delay_seconds }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_URL: ${{ inputs.readiness_url }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          dry_run=0
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            dry_run=1
+            if [ "${DRY_RUN_INPUT:-}" = "false" ] && [ -z "${INPUT_URL:-}" ]; then dry_run=0; fi
+          fi
+          if [ "$dry_run" = "1" ]; then
+            if [ "${OK:-}" = "1" ]; then
+              echo "DRY RUN: would close any open availability incident issues"
+            else
+              echo "DRY RUN: would open one availability incident issue assigned to ogdakke (detail: ${DETAIL:-unknown}; start: ${START:-unknown})"
+            fi
+            exit 0
+          fi
+          if [ "${OK:-}" != "1" ] && [ -z "${DETAIL:-}" ]; then
+            DETAIL="readiness probe did not run"
+          fi
+          label="availability-incident"
+          gh label create "$label" --color "b60205" --description "Public availability watch incident" >/dev/null 2>&1 || true
+          open_issues=$(gh issue list --state open --label "$label" --limit 10 --json number --jq '.[].number')
+          schedule_note="run start ${START}"
+          if [ -n "${PREVIOUS:-}" ]; then
+            schedule_note="${schedule_note}; previous scheduled start ${PREVIOUS}; gap ${GAP}s; delay ${DELAY}s"
+          elif [ "$EVENT_NAME" = "schedule" ]; then
+            schedule_note="${schedule_note}; first scheduled run (baseline)"
+          fi
+          if [ "${OK:-}" = "1" ]; then
+            if [ -n "$open_issues" ]; then
+              for number in $open_issues; do
+                gh issue close "$number" --comment "Recovered at ${START}: readiness returned HTTP 200 state ready (${DETAIL}; ${schedule_note})."
+              done
+            fi
+          else
+            if [ -n "$open_issues" ]; then
+              printf 'incident issue already open: %s\n' "$open_issues"
+            else
+              body=$(printf 'Production readiness check failed at %s: %s.\n\n%s\nRun: %s/%s/actions/runs/%s\n' \
+                "$START" "$DETAIL" "$schedule_note" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${GITHUB_RUN_ID}")
+              gh issue create --title "Production readiness unavailable" --body "$body" --label "$label" --assignee ogdakke
+            fi
+          fi
