@@ -739,6 +739,7 @@ priv fn hooks_uninstall_config(src: str, path: str, agent: str)->HookUninst fail
             }
             if hkept==0u64 {
                 keep.push(false); repl.push("")
+                if hremoved { removed=true }
             } else if hremoved {
                 let newhooks=jrebuild_array(raw,gb,ghm.vs,ghm.ve,hitems,hrepl,hkeep)
                 let newgroup=jreplace(raw,ghm.vs,ghm.ve,newhooks)

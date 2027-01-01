@@ -953,6 +953,14 @@
           "{binary}",
           "--scratch",
           "{scratch}"
+        ],
+        [
+          "{python}",
+          "tests/atlas/cli_hooks.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
         ]
       ],
       "postgres": []

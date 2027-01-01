@@ -35,6 +35,13 @@ priv fn btrim_join_words(words: Vec<str>)->str {
 priv fn bshell_word(w: str)->str {
     if w=="" { return "''" }
     let bs:[u8]=w
+    if bs.len>=3u64 && bs[0]==60u8 && bs[bs.len-1u64]==62u8 {
+        let placeholder=true
+        for i in 1u64..bs.len-1u64 {
+            if !(bs[i]>=65u8 && bs[i]<=90u8) && bs[i]!=95u8 { placeholder=false; break }
+        }
+        if placeholder { return w.clone() }
+    }
     let safe=true
     for b in bs {
         if !((b>=48u8 && b<=57u8)||(b>=65u8 && b<=90u8)||(b>=97u8 && b<=122u8)||b==95u8||b==64u8||b==37u8||b==43u8||b==61u8||b==58u8||b==44u8||b==46u8||b==47u8||b==45u8) { safe=false }
