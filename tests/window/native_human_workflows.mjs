@@ -15,9 +15,10 @@ const require = createRequire(new URL("../../web/package.json", import.meta.url)
 const { chromium } = require("@playwright/test");
 const { AxeBuilder } = require("@axe-core/playwright");
 const repo = fileURLToPath(new URL("../..", import.meta.url));
+const externalOrigin = process.env.WINDOW_SERVER_ORIGIN || "";
 const binary = path.resolve(process.argv[2] || path.join(repo, "plasma"));
 const scratchArg = process.argv[3] || path.join(homedir(), ".cache", "plasma-window-test");
-assert(existsSync(binary), "pass the built plasma binary path");
+if (!externalOrigin) assert(existsSync(binary), "pass the built plasma binary path");
 assert(binary.startsWith("/"), "binary path must be absolute");
 mkdirSync(scratchArg, { recursive: true });
 const root = mkdtempSync(path.join(scratchArg, "human-"));
@@ -33,7 +34,8 @@ hardenTree(web);
 const signInKey = key();
 const secretFiles = { signIn: path.join(root, "sign-in.key"), session: path.join(root, "session.key"), cursor: path.join(root, "cursor.key") };
 for (const [name, file] of Object.entries(secretFiles)) { writeFileSync(file, name === "signIn" ? signInKey : key(), { mode: 0o600 }); chmodSync(file, 0o600); }
-const port = await freePort(), origin = `http://127.0.0.1:${port}`;
+const port = externalOrigin ? Number(new URL(externalOrigin).port) : await freePort();
+const origin = externalOrigin || `http://127.0.0.1:${port}`;
 const env = { PATH: process.env.PATH || "/usr/bin:/bin", HOME: root, TMPDIR: process.env.TMPDIR || "/tmp", BOARD_BIND: "127.0.0.1", BOARD_PORT: String(port), BOARD_PUBLIC_URL: origin, BOARD_DATA_DIR: path.join(root, "data"), BOARD_DB_DRIVER: process.env.WINDOW_DB_DRIVER || "sqlite", ...(process.env.WINDOW_DB_URL ? { BOARD_DB_URL: process.env.WINDOW_DB_URL } : {}), BOARD_STORAGE_DRIVER: "local", BOARD_AUTH_PROVIDER: "local", BOARD_LOCAL_OWNER_NAME: "Window Human", BOARD_LOCAL_SIGN_IN_KEY_FILE: secretFiles.signIn, BOARD_AUTH_SESSION_KEY_FILE: secretFiles.session, BOARD_AUTH_CURSOR_KEY_FILE: secretFiles.cursor, BOARD_WEB_ROOT: web, BOARD_MIGRATIONS: "auto", BLOOD_WORKERS: "8" };
 let serverLog = "", child = null;
 async function start() {
@@ -50,13 +52,29 @@ async function start() {
 }
 let browser = null;
 try {
-  await start();
+  if (!externalOrigin) await start();
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const context = await browser.newContext({ viewport: { width: 1280, height: 850 } });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
-  await page.goto(origin + "/board/sign-in#key=" + encodeURIComponent(signInKey));
+  if (externalOrigin) {
+    const proof = process.env.WINDOW_BOOTSTRAP_PROOF || "";
+    assert(proof, "WINDOW_BOOTSTRAP_PROOF is required with WINDOW_SERVER_ORIGIN");
+    await page.route("https://accounts.google.com/**", async route => {
+      const u = new URL(route.request().url());
+      const state = u.searchParams.get("state");
+      assert(state);
+      await route.fulfill({ status: 302, headers: { location: origin + "/auth/google/callback?" + new URLSearchParams({ state, code: "owner" }) } });
+    });
+    await page.goto(origin + "/board/sign-in");
+    await page.getByRole("heading", { name: "Welcome to Plasma." }).waitFor();
+    await page.getByLabel("Sign-in method").selectOption("bootstrap");
+    await page.getByLabel("One-time setup token").fill(proof);
+    await page.getByRole("button", { name: "Continue with Google" }).click();
+  } else {
+    await page.goto(origin + "/board/sign-in#key=" + encodeURIComponent(signInKey));
+  }
   await page.getByRole("heading", { name: "Workspaces" }).waitFor({ timeout: 20000 });
   const session = await page.evaluate(async () => (await fetch("/api/session", { credentials: "same-origin", cache: "no-store" })).json());
   assert.equal(session.state, "signedIn");
