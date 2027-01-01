@@ -99,3 +99,13 @@ merging newer `origin/main`):
   Keyring's transactional profile-row install/avatar lands on main; held-wait,
   workflow/deployment grant, and Board internal store/log hook cases remain
   documented as not applicable in `docs/intake/board-inbox-ledger.md`.
+
+Merged-main verification: merged `origin/main` `0914e21` (including the
+security grant-permission fix and Catalog changes) normally with no
+conflicts at `2468fd3`; the merged tree passed the same locked build
+(`blood --frozen check --all-errors`, lint gate `1` tracked unfinished port,
+build) and all tests on artifact
+`/home/dw/plasma-build/out/intake-cand2-merged/intake` sha256
+`03d8f95f0f211e64c7abe2a68e86d641dfb369492378a08c73a62dc2517ee9da`:
+SQLite Intake 12/12 (44.2s), SQLite H1 7/7 (18.5s), PostgreSQL 18.7 Intake
+12/12 (86.9s).
