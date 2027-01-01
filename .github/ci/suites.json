@@ -473,6 +473,8 @@
         "^tests/catalog/",
         "^tests/c5/",
         "^tests/s3/",
+        "^tests/coordinator/providers\\.py$",
+        "^src/db/sqlite/direct_uploads\\.blood$",
         "^src/runtime/http/lifecycle\\.blood$",
         "^src/runtime/limits\\.blood$",
         "^tests/coordinator/attachment_conn\\.py$"
