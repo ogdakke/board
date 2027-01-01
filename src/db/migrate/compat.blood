@@ -1,0 +1,65 @@
+namespace plasma.db.migrate
+
+// Named additive schemas a schema-10 release knows how to run beside.
+// Only these exact versions, each with its exact history checksum and final
+// catalog fingerprint, are accepted beyond the manifest. No generic "newer"
+// comparison is allowed: an unknown version or any catalog/checksum drift is
+// rejected before the application starts.
+priv struct ForwardCompat {
+    version: i64,
+    name: str,
+    checksum: str,
+    catalog_hash: str,
+}
+// Relay schema 11 adds messages.blind with a constant default; Bridge schema
+// 12 adds sync tables; Catalog schema 13 adds direct_uploads. Each is additive:
+// a schema 10 binary omits the new column on INSERT and SQLite/PostgreSQL
+// fill its default, and old queries keep their explicit column lists.
+priv fn forward_sqlite(version: i64) -> Option<ForwardCompat> {
+    match version {
+        11 => .Some(ForwardCompat {
+            version: 11,
+            name: "messages_blind",
+            checksum: "4d4205ba9731afe843311efe84b3c9cb5e1012a3bbc19029f8f2c67f524bb70a",
+            catalog_hash: "9f6eb2e6dacf845d9103223819e0de074f3ad751c820ec2a7897abfb768c1099",
+        }),
+        12 => .Some(ForwardCompat {
+            version: 12,
+            name: "sync_records",
+            checksum: "968050df6ace88bd143c87fc16ba96e3be269f6108e5786502e4eb2a8d940b5e",
+            catalog_hash: "31bc02386d7ec01482469143f6ab87226773e7c1a5e021ac6db15bc5ee2663cb",
+        }),
+        13 => .Some(ForwardCompat {
+            version: 13,
+            name: "direct_uploads",
+            checksum: "9b42a8de368c2afc81923120edac9248a6290c812cd3129d8fc5d42e4a44b5ec",
+            catalog_hash: "622e85cf382dc01eb68c1123f73f7f66b3d709726702d45d7183e85a0a02341c",
+        }),
+        _ => .None,
+    }
+}
+priv fn forward_max_sqlite() -> i64 {13}
+priv fn forward_postgres(version: i64) -> Option<ForwardCompat> {
+    match version {
+        11 => .Some(ForwardCompat {
+            version: 11,
+            name: "messages_blind",
+            checksum: "cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92",
+            catalog_hash: "5058b52a0b12934c765c7755ea037b0841d9f35d122d06219a05751d8c615532",
+        }),
+        12 => .Some(ForwardCompat {
+            version: 12,
+            name: "sync_records",
+            checksum: "c11fab7ca4c16d486a7cf32a07cc7f084eb3eb8b86160c5cb37bd6f8b459f661",
+            catalog_hash: "18b3dff6d636e95757073e463a07c33986b2a09a4a090ae2f0bb78a4152dcb98",
+        }),
+        13 => .Some(ForwardCompat {
+            version: 13,
+            name: "direct_uploads",
+            checksum: "2e1b5d1e2d43fdd5dc43e855488b251372c29d2557a8375212938c7e5e93489c",
+            catalog_hash: "47522cf6d8cd484657f64442896773ee0a536e9c485110ab467f0ef59bb46057",
+        }),
+        _ => .None,
+    }
+}
+priv fn forward_max_postgres() -> i64 {13}
