@@ -1,8 +1,11 @@
 name: Native comparator fixture challenge
 on:
-  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: plasma-comparator-ondemand
+  cancel-in-progress: false
 jobs:
   native-comparator-fixture:
     # Instrumented independent native B4 fixture: deliberately NOT the
