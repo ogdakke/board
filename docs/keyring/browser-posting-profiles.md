@@ -90,10 +90,11 @@ The server side is largely in place and already has browser-route tests:
   `as_claimed` (`src/api/plasma/plasma.blood:442-453,815-817`).
   `GET /workspaces/{workspace}/me` exists (`routes.blood:45,63`) and returns
   profile actor/principal/kind/handle/name/avatar/profile; this slice adds
-  optional `via` for profiles (`identity.blood:1-23`). `GET /actors` now uses
-  the workspace actor listing (`workspace_actors`/`interactions.everyone`) and
-  returns profile rows once met with optional `via`
-  (`src/db/sqlite/actors.blood:40-73`, `src/interactions/actors.blood`).
+  optional `via` for profiles (`identity.blood:1-23`). `GET /actors` keeps its
+  channel-scoped human directory path and adds the separate Board workspace
+  listing (`workspace_actors`/`interactions.everyone`) without `channel`;
+  profile rows carry optional `via` and respect channel readability
+  (`src/db/sqlite/actors.blood`, `src/interactions/actors.blood`).
 - `accounts.act_as` (`src/auth/accounts/accounts.blood:314-348`) constructs
   the read-only profile claim; `auth_locks` (`accounts.blood:137-145`) carries
   a missing profile into the authoritative write transaction, where
@@ -175,20 +176,43 @@ plus the keyring-3 commits):
   parent) and equals the `via` on that profile's message `author`.
   `name` is the root handle when readable, otherwise the local root display
   name (`accounts.via_from`, matching `messages.blood` `actor_via`).
-- `GET /workspaces/{ws}/actors`: existing channel authorization is preserved
-  (hidden/unknown channel stays 404 `channel_not_found`; `x-board-can`
-  narrowing unchanged). The route uses the workspace actor listing and returns
-  `{actors, cursor, next}`. Query accepts optional `channel` (legacy
-  channel-authorization check), repeated `id`/`handle`/`bare`, `prefix`,
-  `limit`, `after`. Rows carry `id`, `kind`, `name`, `handle`,
-  `avatar`, `verified`, and optional `via` only on profile rows (same
-  object/value as `/me`); root/non-profile rows omit `via`. Nested profiles
-  are listed only when `prefix` runs past the profile above, as in Board.
-  Visibility is the existing workspace actor reach/`x-board-can` filter:
-  `via` never adds or exposes an actor the caller could not already see.
+- `GET /workspaces/{ws}/actors` has two explicit modes:
+  - **With `channel`** (`?channel=<path>`): unchanged channel mention
+    directory. Returns only active human members who can read that exact
+    channel (current membership/ACL, `inbox_recipient`, board read governance),
+    matching `prefix` against case-folded display name OR handle. `id` is exact
+    human lookup only and refuses `prefix`/`limit`/`after`; `handle`/`bare`
+    return 501 `unsupported_feature`; hidden/unknown channels return 404
+    `channel_not_found`. The response is `{actors,next}` with ActorView rows
+    (no `via`), and its cursor binding, channel columns and page head behavior
+    are unchanged. This is the web mention picker path, so non-human rows
+    never consume its limit-20 page.
+  - **Without `channel`**: Board workspace actor listing through
+    `workspace_actors`/`interactions.everyone`, returning
+    `{actors,cursor,next}`. Query accepts repeated `id`/`handle`/`bare`,
+    `prefix`, `limit`, `after`. Rows carry `id`, `kind`, `name`, `handle`,
+    `avatar`, `verified`, and optional `via` only on profile rows (same
+    object/value as `/me`); root/non-profile rows omit `via`. Nested profiles
+    are listed only when `prefix` runs past the profile above, as in Board.
+    Cursors are sealed for their mode, so carrying a cursor from channel mode
+    into workspace mode (or the reverse) is 400 `invalid_cursor`.
+  - **Private-channel profile visibility (workspace mode):** an un-narrowed
+    profile row is shown when it belongs to the caller's own principal or has
+    a trace (message, reaction, mention, task field or attachment) in a channel
+    the caller can read by the normal rule (`workspace` visibility or explicit
+    channel access for the root human, board read governance, and the
+    `x-board-can` reach when narrowed). A profile whose only traces are in
+    channels the caller cannot read is absent from prefix, `id`, `handle` and
+    `bare` lookup alike, without consuming page room. A private-channel member
+    sees that channel's profiles; own profiles always appear in workspace mode.
+    Under `x-board-can` narrowing, the existing rule remains (the acting actor
+    plus traces in reachable readable channels). Root attribution names are
+    resolved in the page query itself (one query per page, not per profile row).
 - `/api/session` workspace `operations` includes `me`. No schema, credential,
   scope, role or grant behavior changes: `x-board-profile` remains attribution
-  only and `x-board-can` narrowing stays separate.
+  only and `x-board-can` narrowing stays separate. Window's mention picker
+  keeps calling the channel-scoped mode; a workspace actor browser uses the
+  no-channel mode.
 - UI obligations for Window: three-valued profile state with **As the page
   started**; validate a switch through `me` with the candidate header before
   persisting (keep old state on failure); apply the `readOpened` rule for

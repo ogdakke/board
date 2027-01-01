@@ -21,6 +21,21 @@ class ProfileHttp(a5.HttpOAuth):
         return self.request(path,method="GET",origin=ORIGIN,extra=extra)
     def raw_http(self,method,target,headers="",body=""):
         return self.call("http",method=method,target=target,headers=headers,body=body)
+    def add_member(self,email,code="member"):
+        before=[row[0] for row in self.sql("SELECT user_id FROM users")]
+        invite=self.ok(self.admin("invite",role="member",email=email))["token"]
+        saved=(self.cookies.copy(),self.csrf)
+        self.cookies={};self.csrf=self.json_response(self.get("/api/session",origin=ORIGIN))["csrf"]
+        login=self.json_response(self.post_json("/auth/google/start",dict(enrollment="invite",workspaceId=self.ws,token=invite)))
+        state=parse_qs(urlsplit(login["authorizationUrl"]).query)["state"][0]
+        cb=self.get("/auth/google/callback?"+urlencode(dict(state=state,code=code)))
+        self.assertEqual(cb["status"],303)
+        me=self.json_response(self.get("/api/session",origin=ORIGIN));self.assertEqual(me["state"],"signedIn")
+        session=(self.cookies.copy(),me["csrf"])
+        uid=next(row[0] for row in self.sql("SELECT user_id FROM users") if row[0] not in before)
+        actor=self.sql("SELECT actor_id FROM actors WHERE user_id=?",(uid,))[0][0]
+        self.cookies,self.csrf=saved
+        return uid,actor,session
     def bearer(self,token,method,target,body=None,extra=""):
         headers=f"Authorization: Bearer {token}\r\n"
         payload=""
@@ -165,7 +180,7 @@ class ProfileHttp(a5.HttpOAuth):
         self.assertEqual(nested["via"],expected_via)
         self.assertEqual(nested_post["author"]["via"],expected_via)
         self.assertEqual(direct_post["author"]["via"],nested_post["author"]["via"])
-        rows=self.json_response(self.browser_get(base+"/actors?channel=general"),200)["actors"]
+        rows=self.json_response(self.browser_get(base+"/actors"),200)["actors"]
         by_id={a["id"]:a for a in rows}
         self.assertIn(root_actor,by_id)
         self.assertNotIn("via",by_id[root_actor])
@@ -173,7 +188,7 @@ class ProfileHttp(a5.HttpOAuth):
         # A nested profile is listed only by a prefix past its parent.
         self.assertNotIn(nested["actor"],by_id)
         nested_prefix=nested["handle"].lower().rsplit("/",1)[0]+"/"
-        nrows=self.json_response(self.browser_get(base+"/actors?channel=general&prefix="+quote(nested_prefix,safe="")),200)["actors"]
+        nrows=self.json_response(self.browser_get(base+"/actors?prefix="+quote(nested_prefix,safe="")),200)["actors"]
         nby={a["id"]:a for a in nrows}
         self.assertEqual(nby[nested["actor"]]["via"],expected_via)
         self.assertEqual(nby[nested["actor"]]["via"],by_id[direct["actor"]]["via"])
@@ -184,7 +199,7 @@ class ProfileHttp(a5.HttpOAuth):
         hidden_post=post_profile("other","hidden profile post","ZzzHidden/Child")
         self.assertEqual(hidden_post["author"]["via"],expected_via)
         narrow="x-board-can: general=read\r\n"
-        narrowed=self.json_response(self.browser_get(base+"/actors?channel=general",narrow),200)["actors"]
+        narrowed=self.json_response(self.browser_get(base+"/actors",narrow),200)["actors"]
         ids={a["id"] for a in narrowed}
         self.assertIn(root_actor,ids)
         self.assertIn(direct["actor"],ids)
@@ -210,9 +225,121 @@ class ProfileHttp(a5.HttpOAuth):
         expected_readable_via={"name":"julian","environment":None}
         self.assertEqual(readable_me["via"],expected_readable_via)
         self.assertEqual(readable_post["author"]["via"],expected_readable_via)
-        rrows=self.json_response(self.browser_get(base+"/actors?channel=general"),200)["actors"]
+        rrows=self.json_response(self.browser_get(base+"/actors"),200)["actors"]
         rrow=next(a for a in rrows if a["id"]==readable_me["actor"])
         self.assertEqual(rrow["via"],expected_readable_via)
+
+    def test_actors_channel_mode_directory(self):
+        base="/workspaces/"+self.ws
+        root=self.json_response(self.browser_get(base+"/me"),200)
+        root_actor=root["actor"]
+        self.assertNotEqual(root["handle"],root["name"])
+        # Channel mode keeps the human directory: display-name prefix matches
+        # even when the handle is opaque, and rows have no profile via.
+        prefix=root["name"][:max(1,min(4,len(root["name"])))]
+        rows=self.json_response(self.browser_get(base+"/actors?channel=general&prefix="+quote(prefix,safe="")),200)["actors"]
+        person=next(a for a in rows if a["id"]==root_actor)
+        self.assertEqual(set(person),{"id","name","handle","kind","avatar","verified"})
+        self.assertNotIn("via",person)
+        # Profiles and agents are outside the channel mention directory.
+        r=self.browser_post(base+"/messages",{"channel":"general","text":"picker seed"},'x-board-profile: Picker\r\n')
+        self.assertEqual(r["status"],201,r["body"][:200])
+        posted=self.json_response(r,201)["message"]
+        p_actor=posted["author"]["id"];p_handle=posted["author"]["handle"]
+        self.assertEqual(self.json_response(self.browser_get(base+"/actors?channel=general&id="+quote(p_actor,safe="")),200)["actors"],[])
+        rows=self.json_response(self.browser_get(base+"/actors?channel=general&prefix="+quote(p_handle.lower(),safe="")),200)["actors"]
+        self.assertNotIn(p_actor,{a["id"] for a in rows})
+        for suffix,status,code in [
+            ("&handle="+quote(p_handle,safe=""),501,"unsupported_feature"),
+            ("&bare=picker",501,"unsupported_feature"),
+            ("&id="+quote(root_actor,safe="")+"&prefix=x",400,"invalid_request"),
+        ]:
+            rr=self.browser_get(base+"/actors?channel=general"+suffix)
+            self.assertEqual(rr["status"],status,rr["body"][:200])
+            self.assertEqual(self.json_response(rr,status)["error"]["code"],code)
+        # Many agents/profiles sorted before a person do not consume the
+        # limit-20 mention page; non-humans are filtered before the limit.
+        for i in range(25):
+            aid="mention-probe-%02d"%i
+            self.sql("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",(aid,"agent",None,"!p%02d"%i,"Probe %02d"%i,None,True))
+            self.sql("INSERT INTO workspace_profiles(workspace_id,actor_id,principal_id) VALUES(?,?,?)",(self.ws,aid,root_actor))
+        rows=self.json_response(self.browser_get(base+"/actors?channel=general&limit=20"),200)["actors"]
+        self.assertIn(root_actor,{a["id"] for a in rows})
+        self.assertTrue(all(a["kind"]=="person" for a in rows))
+        self.assertNotIn("via",self.browser_get(base+"/actors?channel=general&limit=20")["body"])
+
+    def test_actors_workspace_private_visibility_and_cursors(self):
+        base="/workspaces/"+self.ws
+        root=self.json_response(self.browser_get(base+"/me"),200)
+        priv_id=self.ok(self.admin("create_channel",path="private"))["channel_id"]
+        self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,priv_id))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)",(self.ws,priv_id,root["actor"]))
+        _,actor_a,session_a=self.add_member("member@example.invalid","member")
+        _,actor_b,session_b=self.add_member("intruder@example.invalid","intruder")
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)",(self.ws,priv_id,actor_a))
+        self.sql("INSERT INTO channel_access VALUES(?,?,?)",(self.ws,priv_id,actor_b))
+        # B writes a profile in the private channel; A also writes an own
+        # profile there, then loses access to the channel.
+        self.cookies,self.csrf=session_b
+        r=self.browser_post(base+"/messages",{"channel":"private","text":"private profile trace"},'x-board-profile: Secret\r\n')
+        self.assertEqual(r["status"],201,r["body"][:200])
+        secret_post=self.json_response(r,201)["message"]
+        secret_id=secret_post["author"]["id"];secret_handle=secret_post["author"]["handle"]
+        secret_bare=secret_handle.split("/")[-1]
+        self.cookies,self.csrf=session_a
+        r=self.browser_post(base+"/messages",{"channel":"private","text":"own private trace"},'x-board-profile: Mine\r\n')
+        self.assertEqual(r["status"],201,r["body"][:200])
+        own_post=self.json_response(r,201)["message"]
+        own_id=own_post["author"]["id"];own_handle=own_post["author"]["handle"]
+        self.sql("DELETE FROM channel_access WHERE workspace_id=? AND channel_id=? AND actor_id=?",(self.ws,priv_id,actor_a))
+        def listed(query,header=""):
+            rr=self.browser_get(base+"/actors"+query,header)
+            self.assertEqual(rr["status"],200,rr["body"][:200])
+            return self.json_response(rr,200)["actors"],rr["body"]
+        def forms(actor,handle):
+            return [
+                "?prefix="+quote(handle.lower(),safe=""),
+                "?id="+quote(actor,safe=""),
+                "?handle="+quote(handle,safe=""),
+                "?bare="+quote(handle.split("/")[-1],safe=""),
+            ]
+        # A cannot read the private channel: B's profile is absent from every
+        # lookup form. A's own profile still appears.
+        self.cookies,self.csrf=session_a
+        for q in forms(secret_id,secret_handle):
+            rows,raw=listed(q)
+            self.assertNotIn(secret_id,{a["id"] for a in rows},q)
+            self.assertNotIn(secret_id,raw)
+        rows,_=listed("?id="+quote(own_id,safe=""))
+        self.assertEqual([a["id"] for a in rows],[own_id])
+        self.assertEqual(rows[0]["via"],{"name":self.json_response(self.browser_get(base+"/me"),200)["name"],"environment":None})
+        # B is a private-channel member: it sees the profile in all four
+        # forms, and with x-board-can read on the private channel only.
+        self.cookies,self.csrf=session_b
+        for q in forms(secret_id,secret_handle):
+            rows,_=listed(q)
+            self.assertIn(secret_id,{a["id"] for a in rows},q)
+        rows,_=listed("?id="+quote(secret_id,safe=""),"x-board-can: private=read\r\n")
+        self.assertEqual([a["id"] for a in rows],[secret_id])
+        rows,_=listed("?id="+quote(secret_id,safe=""),"x-board-can: general=read\r\n")
+        self.assertEqual(rows,[])
+        # Channel mode preserves private ACL: B lists only channel members
+        # (no A), and A without access gets the hidden-channel refusal.
+        rows,_=listed("?channel=private")
+        ids={a["id"] for a in rows}
+        self.assertIn(actor_b,ids);self.assertIn(root["actor"],ids);self.assertNotIn(actor_a,ids)
+        rr=self.browser_get(base+"/actors?channel=private")
+        self.assertEqual(rr["status"],200)
+        global_next=self.json_response(self.browser_get(base+"/actors?limit=1"),200)["next"]
+        channel_next=self.json_response(self.browser_get(base+"/actors?channel=general&limit=1"),200)["next"]
+        self.assertTrue(global_next);self.assertTrue(channel_next)
+        rr=self.browser_get(base+"/actors?channel=general&limit=1&after="+quote(global_next,safe=""))
+        self.assertEqual(rr["status"],400,rr["body"][:200]);self.assertEqual(self.json_response(rr,400)["error"]["code"],"invalid_cursor")
+        rr=self.browser_get(base+"/actors?limit=1&after="+quote(channel_next,safe=""))
+        self.assertEqual(rr["status"],400,rr["body"][:200]);self.assertEqual(self.json_response(rr,400)["error"]["code"],"invalid_cursor")
+        self.cookies,self.csrf=session_a
+        rr=self.browser_get(base+"/actors?channel=private")
+        self.assertEqual(rr["status"],404,rr["body"][:200]);self.assertEqual(self.json_response(rr,404)["error"]["code"],"channel_not_found")
 
     def test_pat_bearer_refused_without_profile_or_mixed_auth(self):
         root_actor,root_handle=self.sql("SELECT actor_id,handle FROM actors WHERE user_id=?",(self.uid,))[0]

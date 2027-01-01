@@ -124,6 +124,13 @@ priv fn query(req:http.Request,allowed:Vec<str>,deferred:Vec<str>,repeat:Vec<str
     }
     pairs
 }
+priv fn has_query_key(req:http.Request,key:str) -> bool fails {Error} {
+    if req.query().len()>16384u64 {fail Error.InvalidRequest}
+    let raw=std.text.from_utf8_slice(req.query()) ?? fail Error.InvalidRequest
+    let pairs=try {http.parse_query_pairs(raw)?} catch {_=>fail Error.InvalidRequest}
+    for (k,v) in pairs {if k==key {return true}}
+    false
+}
 priv fn q(pairs:Vec<(str,str)>,key:str) -> Option<str> {
     for (k,v) in pairs {if k==key {return .Some(v.clone())}}
     .None
@@ -599,7 +606,11 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(200u16,w.finish())
         },
         LIST_ACTORS=>{
-            let qs=query(req,["channel","prefix","id","handle","bare","limit","after"],[],["id","handle","bare"])?
+            if has_query_key(req,"channel")? {
+                let qs=query(req,["channel","prefix","id","limit","after"],["handle","bare"])?
+                return channel_actors(c,p,rid,ws,qs)?
+            }
+            let qs=query(req,["id","handle","bare","prefix","limit","after"],[],["id","handle","bare"])?
             return workspace_actors(c,p,rid,ws,qs)?
         },
         REACT=>{
@@ -849,12 +860,30 @@ priv fn every(pairs:Vec<(str,str)>,key:str) -> Vec<str> fails {Error} {
     if out.len()>100u64 {fail Error.InvalidRequest}
     out
 }
+priv fn channel_actors(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,qs:Vec<(str,str)>) -> http.Response needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.interactions.ActorError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    let path=q(qs,"channel") ?? fail Error.InvalidRequest
+    if q(qs,"id") is .Some(id) {
+        if q(qs,"prefix").is_some() || q(qs,"limit").is_some() || q(qs,"after").is_some() {fail Error.InvalidRequest}
+        let a=plasma.interactions.read_actor(p,rid,ws,path,id)?
+        let rows:Vec<plasma.interactions.ActorView>=[]
+        if a is .Some(row) {rows.push(row.clone())}
+        let w=std.json.Writer.new()
+        w.begin_object();w.field("actors",rows);w.field_null("next");w.end_object()
+        return reply(200u16,w.finish())
+    }
+    let prefix=q(qs,"prefix") ?? ""
+    let filters:Vec<str>=[path.clone(),prefix.clone()]
+    let b=binding(p,ws,"actors",std.json.encode(filters))?
+    let data=plasma.interactions.list_actors(p,rid,ws,path,prefix,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+    let w=std.json.Writer.new()
+    w.begin_object();w.field("actors",data.actors);w.field("next",seal_actor(c,b,data.next)?);w.end_object()
+    reply(200u16,w.finish())
+}
 priv fn workspace_actors(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,qs:Vec<(str,str)>) -> http.Response needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.interactions.ActorError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
-    let channel=q(qs,"channel")
     let want=plasma.db.sqlite.Who{ids:every(qs,"id")?,handles:every(qs,"handle")?,bare:every(qs,"bare")?,prefix:q(qs,"prefix")??"",named:q(qs,"id").is_some() || q(qs,"handle").is_some() || q(qs,"bare").is_some()}
-    let keys:Vec<str>=[(channel??"").clone(),want.prefix.clone(),std.json.encode(want.ids),std.json.encode(want.handles),std.json.encode(want.bare)]
+    let keys:Vec<str>=[want.prefix.clone(),std.json.encode(want.ids),std.json.encode(want.handles),std.json.encode(want.bare)]
     let b=binding(p,ws,"everyone",std.json.encode(keys))?
-    let page=plasma.interactions.everyone(p,rid,ws,want,channel,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
+    let page=plasma.interactions.everyone(p,rid,ws,want,actor_cursor(c,b,q(qs,"after"))?,page_limit(qs,100i64)?)?
     let w=std.json.Writer.new()
     w.begin_object();w.key("actors");w.begin_array()
     for a in page.actors {plasma.interactions.write_listed_actor(mut w,a.clone())}

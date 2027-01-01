@@ -38,13 +38,21 @@ pub fn participant_candidates(s:Scope,mode:str,term:str,after_handle:str,after_i
 }
 
 // Everyone in a workspace, by handle: its members, the profiles they have
-// written as here, and the agents that hold a live grant.
+// written as here, and the agents that hold a live grant. A profile is shown
+// only when the caller owns it or it has a trace in a channel the caller can
+// read under the normal channel rule (including private-channel membership and
+// x-board-can narrowing).
 @derive(sql.Row)
-pub struct Listed {pub actor_id:str,pub kind:str,pub handle:str,pub handle_key:str,pub display_name:str,pub avatar:Option<str>}
+pub struct Listed {
+    pub actor_id:str,pub kind:str,pub handle:str,pub handle_key:str,pub display_name:str,pub avatar:Option<str>,
+    pub root_id:Option<str>,pub root_handle:Option<str>,pub root_display_name:Option<str>,
+}
 pub struct Who {pub ids:Vec<str>=[],pub handles:Vec<str>=[],pub bare:Vec<str>=[],pub prefix:str="",pub named:bool=false}
-// A narrowed caller sees itself and whoever wrote, reacted or was named by ID
-// where it reads; `reach` empty is one that was not narrowed.
-pub fn list_everyone(scope:Scope,me:str,reach:Vec<Reach>,want:Who,after_handle:str,after_id:str,limit:i64) -> Vec<Listed> needs {sql.Db} fails {sql.Error,Error} {
+priv fn channel_reader(scope:Scope,user_id:str,root:str,reach:Vec<Reach>) -> sql.Query needs {sql.Db} {
+    let ws=scope.workspace_id
+    sql"SELECT c.channel_id FROM channels c JOIN memberships vm ON vm.workspace_id=c.workspace_id AND vm.user_id=$user_id AND vm.active=${db_bool(true)} JOIN users vu ON vu.user_id=vm.user_id AND vu.active=${db_bool(true)} JOIN actors va ON va.actor_id=$root AND va.user_id=vu.user_id AND va.kind='human' AND va.active=${db_bool(true)} LEFT JOIN channel_access ca ON ca.workspace_id=c.workspace_id AND ca.channel_id=c.channel_id AND ca.actor_id=$root WHERE c.workspace_id=$ws AND (c.visibility='workspace' OR ca.actor_id IS NOT NULL) AND c.channel_id IN (${board_human_read_channels(scope,user_id)}) AND ${reached(reach)}"
+}
+pub fn list_everyone(scope:Scope,me:str,root:str,user_id:str,reach:Vec<Reach>,want:Who,after_handle:str,after_id:str,limit:i64) -> Vec<Listed> needs {sql.Db} fails {sql.Error,Error} {
     check_limit(limit)?
     let ws=scope.workspace_id
     let slashes=sql"(length(a.handle)-length(replace(a.handle,'/','')))"
@@ -65,10 +73,18 @@ pub fn list_everyone(scope:Scope,me:str,reach:Vec<Reach>,want:Who,after_handle:s
         if deep<1i64 {deep=1i64}
         sql"$slashes<=$deep AND substr(lower(a.handle),1,length(CAST(${want.prefix} AS TEXT)))=${want.prefix}"
     }
-    let seen=if reach.len()==0u64 {sql"1=1"} else {
-let here=sql"c.visibility='workspace' AND m.deleted=${db_bool(false)} AND ${reached(reach)}"
-        sql"(a.actor_id=$me OR a.actor_id IN (SELECT m.actor_id FROM messages m JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE m.workspace_id=$ws AND $here) OR a.actor_id IN (SELECT r.actor_id FROM reactions r JOIN messages m ON m.workspace_id=r.workspace_id AND m.message_id=r.message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE r.workspace_id=$ws AND $here) OR a.actor_id IN (SELECT n.actor_id FROM mentions n JOIN messages m ON m.workspace_id=n.workspace_id AND m.message_id=n.message_id JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE n.workspace_id=$ws AND $here))"
-    }
+    let readable=channel_reader(scope,user_id.clone(),root.clone(),reach.clone())
+    let by_message=sql"a.actor_id IN (SELECT m.actor_id FROM messages m WHERE m.workspace_id=$ws AND m.deleted=${db_bool(false)} AND m.channel_id IN (SELECT channel_id FROM readable_channels))"
+    let by_reaction=sql"a.actor_id IN (SELECT r.actor_id FROM reactions r JOIN messages m ON m.workspace_id=r.workspace_id AND m.message_id=r.message_id WHERE r.workspace_id=$ws AND m.deleted=${db_bool(false)} AND m.channel_id IN (SELECT channel_id FROM readable_channels))"
+    let by_mention=sql"a.actor_id IN (SELECT n.actor_id FROM mentions n JOIN messages m ON m.workspace_id=n.workspace_id AND m.message_id=n.message_id WHERE n.workspace_id=$ws AND m.deleted=${db_bool(false)} AND m.channel_id IN (SELECT channel_id FROM readable_channels))"
+    let by_task_by=sql"a.actor_id IN (SELECT t.by_actor_id FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id WHERE t.workspace_id=$ws AND m.channel_id IN (SELECT channel_id FROM readable_channels))"
+    let by_task_assign=sql"a.actor_id IN (SELECT t.assigned_actor_id FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id WHERE t.workspace_id=$ws AND t.assigned_actor_id IS NOT NULL AND m.channel_id IN (SELECT channel_id FROM readable_channels))"
+    let by_task_claim=sql"a.actor_id IN (SELECT t.claim_actor_id FROM tasks t JOIN messages m ON m.workspace_id=t.workspace_id AND m.message_id=t.root_message_id WHERE t.workspace_id=$ws AND t.claim_actor_id IS NOT NULL AND m.channel_id IN (SELECT channel_id FROM readable_channels))"
+    let by_attachment=sql"a.actor_id IN (SELECT at.owner_actor_id FROM attachments at WHERE at.workspace_id=$ws AND at.channel_id IN (SELECT channel_id FROM readable_channels))"
+    let trace=sql"($by_message OR $by_reaction OR $by_mention OR $by_task_by OR $by_task_assign OR $by_task_claim OR $by_attachment)"
+    let own=sql"(a.actor_id=$root OR a.actor_id IN (SELECT wpo.actor_id FROM workspace_profiles wpo WHERE wpo.workspace_id=$ws AND wpo.principal_id=$root))"
+    let non_profile=sql"a.actor_id NOT IN (SELECT wpi.actor_id FROM workspace_profiles wpi WHERE wpi.workspace_id=$ws)"
+    let seen=if reach.len()==0u64 {sql"($non_profile OR $own OR $trace)"} else {sql"(a.actor_id=$me OR $trace)"}
     let now=scope.now_ms
-    select<Listed>(scope,sql"SELECT a.actor_id,a.kind,a.handle,lower(a.handle) AS handle_key,a.display_name,a.avatar FROM actors a WHERE a.active=${db_bool(true)} AND (a.user_id IN (SELECT m.user_id FROM memberships m JOIN users u ON u.user_id=m.user_id AND u.active=${db_bool(true)} WHERE m.workspace_id=$ws AND m.active=${db_bool(true)}) OR a.actor_id IN (SELECT wp.actor_id FROM workspace_profiles wp JOIN actors o ON o.actor_id=wp.principal_id AND o.active=${db_bool(true)} JOIN memberships m ON m.workspace_id=wp.workspace_id AND m.user_id=o.user_id AND m.active=${db_bool(true)} WHERE wp.workspace_id=$ws) OR a.actor_id IN (SELECT wp.actor_id FROM workspace_profiles wp JOIN delegations d ON d.actor_id=wp.principal_id AND d.workspace_id=wp.workspace_id AND d.revoked_ms IS NULL AND (d.persistent OR d.expires_ms>$now) WHERE wp.workspace_id=$ws) OR a.actor_id IN (SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL AND (d.persistent OR d.expires_ms>$now))) AND $pick AND $seen AND (lower(a.handle)>$after_handle OR (lower(a.handle)=$after_handle AND a.actor_id>$after_id)) ORDER BY lower(a.handle),a.actor_id LIMIT $limit")?
+    select<Listed>(scope,sql"WITH readable_channels(channel_id) AS (${readable}) SELECT a.actor_id,a.kind,a.handle,lower(a.handle) AS handle_key,a.display_name,a.avatar,wp.principal_id AS root_id,r.handle AS root_handle,r.display_name AS root_display_name FROM actors a LEFT JOIN workspace_profiles wp ON wp.workspace_id=$ws AND wp.actor_id=a.actor_id LEFT JOIN actors r ON r.actor_id=wp.principal_id WHERE a.active=${db_bool(true)} AND (a.user_id IN (SELECT m.user_id FROM memberships m JOIN users u ON u.user_id=m.user_id AND u.active=${db_bool(true)} WHERE m.workspace_id=$ws AND m.active=${db_bool(true)}) OR a.actor_id IN (SELECT wp.actor_id FROM workspace_profiles wp JOIN actors o ON o.actor_id=wp.principal_id AND o.active=${db_bool(true)} JOIN memberships m ON m.workspace_id=wp.workspace_id AND m.user_id=o.user_id AND m.active=${db_bool(true)} WHERE wp.workspace_id=$ws) OR a.actor_id IN (SELECT wp.actor_id FROM workspace_profiles wp JOIN delegations d ON d.actor_id=wp.principal_id AND d.workspace_id=wp.workspace_id AND d.revoked_ms IS NULL AND (d.persistent OR d.expires_ms>$now) WHERE wp.workspace_id=$ws) OR a.actor_id IN (SELECT d.actor_id FROM delegations d WHERE d.workspace_id=$ws AND d.revoked_ms IS NULL AND (d.persistent OR d.expires_ms>$now))) AND $pick AND $seen AND (lower(a.handle)>$after_handle OR (lower(a.handle)=$after_handle AND a.actor_id>$after_id)) ORDER BY lower(a.handle),a.actor_id LIMIT $limit")?
 }

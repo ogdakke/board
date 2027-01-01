@@ -84,19 +84,29 @@ pub fn profile_path(actor:str) -> Option<str> {plasma.auth.profile.path_of(actor
 // its display name when the local account has only an opaque actor ID.
 // None for a non-profile actor. The value is attribution only, never a
 // credential or an extra visibility grant.
-pub fn via_from(actor_id:str,handle:str,root:Option<plasma.db.sqlite.Actor>) -> Option<plasma.auth.profile.Via> {
+pub fn via_from_root(actor_id:str,handle:str,root_id:Option<str>,root_handle:Option<str>,root_display_name:Option<str>) -> Option<plasma.auth.profile.Via> {
     if plasma.auth.profile.path_of(actor_id.clone()) is .None {return .None}
     let principal=plasma.auth.profile.principal_of(actor_id)
-    let name=match root {
-        .Some(p)=>if p.handle==principal || p.handle=="" {p.display_name.clone()} else {p.handle.clone()},
-        .None=>{
-            let bs:[u8]=handle
-            let at=0u64
-            while at<bs.len && bs[at]!=47u8 {at+=1u64}
-            if at>0u64 && at<bs.len {std.text.from_utf8_slice(bs[..at]) ?? return .None} else {return .None}
-        },
+    if root_id is .Some(id) && id==principal {
+        if root_handle is .Some(h) && root_display_name is .Some(display) {
+            let name=if h==principal || h=="" {display.clone()} else {h.clone()}
+            return .Some(plasma.auth.profile.Via{name,environment:.None})
+        }
     }
-    .Some(plasma.auth.profile.Via{name,environment:.None})
+    let bs:[u8]=handle
+    let at=0u64
+    while at<bs.len && bs[at]!=47u8 {at+=1u64}
+    if at>0u64 && at<bs.len {
+        let name=std.text.from_utf8_slice(bs[..at]) ?? return .None
+        return .Some(plasma.auth.profile.Via{name,environment:.None})
+    }
+    .None
+}
+pub fn via_from(actor_id:str,handle:str,root:Option<plasma.db.sqlite.Actor>) -> Option<plasma.auth.profile.Via> {
+    match root {
+        .Some(p)=>via_from_root(actor_id,handle,.Some(p.actor_id.clone()),.Some(p.handle.clone()),.Some(p.display_name.clone())),
+        .None=>via_from_root(actor_id,handle,.None,.None,.None),
+    }
 }
 pub fn actor_via(scope:plasma.db.sqlite.Scope,actor_id:str,handle:str) -> Option<plasma.auth.profile.Via> needs {sql.Db} fails {sql.Error} {
     if plasma.auth.profile.path_of(actor_id.clone()) is .None {return .None}

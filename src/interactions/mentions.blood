@@ -84,9 +84,9 @@ pub fn explain_mentions(p:plasma.auth.accounts.Principal,request_id:str,ws:str,t
             if said {continue}
             let key=std.text.lower(was[i].value)
             let want=if now[i].exact {plasma.db.sqlite.Who{ids:[now[i].value.clone()],named:true}} else {plasma.db.sqlite.Who{handles:[key.clone()],named:true}}
-            let rows=plasma.db.sqlite.list_everyone(scope,plasma.auth.accounts.acting(p),plasma.workspaces.reach(p),want,"","",20i64)?
+            let rows=plasma.db.sqlite.list_everyone(scope,plasma.auth.accounts.acting(p),p.actor_id.clone(),p.user_id.clone(),plasma.workspaces.reach(p),want,"","",20i64)?
             if rows.len()==0u64 && !now[i].exact && !std.text.contains(key,"/") {
-                rows=plasma.db.sqlite.list_everyone(scope,plasma.auth.accounts.acting(p),plasma.workspaces.reach(p),plasma.db.sqlite.Who{bare:[key.clone()],named:true},"","",20i64)?
+                rows=plasma.db.sqlite.list_everyone(scope,plasma.auth.accounts.acting(p),p.actor_id.clone(),p.user_id.clone(),plasma.workspaces.reach(p),plasma.db.sqlite.Who{bare:[key.clone()],named:true},"","",20i64)?
             }
             let who:Vec<Named>=[]
             for r in rows {who.push(Named{id:r.actor_id.clone(),handle:r.handle.clone(),name:r.display_name.clone()})}

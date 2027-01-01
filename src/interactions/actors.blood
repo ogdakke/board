@@ -106,15 +106,15 @@ pub fn write_listed_actor(mut w:std.json.Writer,a:ListedActorView) {
     w.end_object()
 }
 pub struct Everyone {pub actors:Vec<ListedActorView>,pub next:Option<ActorCursor>,pub position:i64}
-priv fn listed_view(scope:plasma.db.sqlite.Scope,a:plasma.db.sqlite.Listed) -> ListedActorView needs {sql.Db} fails {sql.Error} {
+priv fn listed_view(a:plasma.db.sqlite.Listed) -> ListedActorView {
     ListedActorView{
         id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},
         name:a.display_name.clone(),handle:a.handle.clone(),avatar:a.avatar.clone(),verified:true,
-        via:plasma.auth.accounts.actor_via(scope,a.actor_id.clone(),a.handle.clone())?,
+        via:plasma.auth.accounts.via_from_root(a.actor_id.clone(),a.handle.clone(),a.root_id.clone(),a.root_handle.clone(),a.root_display_name.clone()),
     }
 }
 // The workspace's actors, a page at a time by handle, or only those named.
-pub fn everyone(p:plasma.auth.accounts.Principal,request_id:str,ws:str,want:plasma.db.sqlite.Who,channel:Option<str>,after:Option<ActorCursor>,limit:i64) -> Everyone needs {sql.Db} fails {ActorError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+pub fn everyone(p:plasma.auth.accounts.Principal,request_id:str,ws:str,want:plasma.db.sqlite.Who,after:Option<ActorCursor>,limit:i64) -> Everyone needs {sql.Db} fails {ActorError,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if limit<1 || limit>500 || !valid_filter(want.prefix,true) {fail ActorError.InvalidRequest}
     let who=want.clone()
     who.prefix=std.text.lower(want.prefix);who.handles=[];who.bare=[]
@@ -129,21 +129,18 @@ pub fn everyone(p:plasma.auth.accounts.Principal,request_id:str,ws:str,want:plas
     }
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Everyone {
         let _=plasma.workspaces.authorize_workspace(scope,p,request_id,"workspace.read")?
-        if channel is .Some(channel_path) {
-            let _=plasma.workspaces.authorize_channel(scope,p,request_id,channel_path.clone(),"actor.list")?
-        }
         let at=after??ActorCursor{handle_key:"",id:""}
         let me=plasma.auth.accounts.acting(p)
-        let rows=plasma.db.sqlite.list_everyone(scope,me,plasma.workspaces.reach(p),who,at.handle_key,at.id,limit)?
+        let rows=plasma.db.sqlite.list_everyone(scope,me.clone(),p.actor_id.clone(),p.user_id.clone(),plasma.workspaces.reach(p),who,at.handle_key,at.id,limit)?
         let actors:Vec<ListedActorView>=[]
         let next:Option<ActorCursor>=.None
         for row in rows {
-            actors.push(listed_view(scope,row.clone())?)
+            actors.push(listed_view(row.clone()))
             next=.Some(ActorCursor{handle_key:row.handle_key.clone(),id:row.actor_id.clone()})
         }
         if rows.len()<limit.to_u64() {next=.None}
         else if next is .Some(k) {
-            if plasma.db.sqlite.list_everyone(scope,me,plasma.workspaces.reach(p),who,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
+            if plasma.db.sqlite.list_everyone(scope,me,p.actor_id.clone(),p.user_id.clone(),plasma.workspaces.reach(p),who,k.handle_key,k.id,1i64)?.len()==0u64 {next=.None}
         }
         Everyone{actors,next,position:plasma.db.sqlite.head(scope)?.last_seq}
     })?
