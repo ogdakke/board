@@ -8,7 +8,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir -p "$scratch/src/db/migrate/postgres" "$scratch/src/db/sqlite" "$scratch/src/db/postgres" "$scratch/vendor/include" "$scratch/vendor/lib"
-cp "$root/src/db/migrate/"{migrate.blood,native.c} "$scratch/src/db/migrate/"
+cp "$root/src/db/migrate/"{migrate.blood,compat.blood,native.c} "$scratch/src/db/migrate/"
 cp "$root/src/db/migrate/postgres/"*.blood "$scratch/src/db/migrate/postgres/"
 cp "$root/src/db/sqlite/schema.blood" "$root/src/db/sqlite/grant_schema.blood" "$root/src/db/sqlite/board_grant_schema.blood" "$root/src/db/sqlite/schema_registry_schema.blood" "$root/src/db/sqlite/accounts_events_schema.blood" "$scratch/src/db/sqlite/"
 cp -R "$root/src/db/searchnorm" "$scratch/src/db/"

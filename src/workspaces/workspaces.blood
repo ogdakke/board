@@ -108,10 +108,33 @@ pub fn workspace_target(scope:plasma.db.sqlite.Scope) -> plasma.auth.policy.Targ
     let ws=plasma.db.sqlite.workspace(scope)
     let exists=plasma.db.sqlite.workspace_record(scope)? is .Some(_)
     plasma.auth.policy.Target{
-        workspace_id:.Some(ws.clone()),resolved_workspace_id:.Some(ws),channel_id:.None,channel:.None,object_id:.None,
+        workspace_id:.Some(ws.clone()),resolved_workspace_id:.Some(ws.clone()),channel_id:.None,channel:.None,object_id:.None,
         exists:exists,visible:exists,owner_actor_id:.None,owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,
         session_credential_id:.None,delegation_request:.None,current_grant:.None,
     }
+}
+
+// Page reads resolve the workspace row once and hold every row to that
+// snapshot. The target is otherwise identical to workspace_target.
+pub fn workspace_target_known(ws:str, exists:bool) -> plasma.auth.policy.Target {
+    plasma.auth.policy.Target{
+        workspace_id:.Some(ws.clone()),resolved_workspace_id:.Some(ws.clone()),channel_id:.None,channel:.None,object_id:.None,
+        exists:exists,visible:exists,owner_actor_id:.None,owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,
+        session_credential_id:.None,delegation_request:.None,current_grant:.None,
+    }
+}
+// A channel row read in this same transaction, with its restricted access
+// already resolved for the principal. No second channel or workspace query.
+pub fn channel_target_known(ws:str, exists:bool, ctx:plasma.auth.policy.AuthContext, row:plasma.db.sqlite.Channel, allowed:bool) -> plasma.auth.policy.Target fails {Error} {
+    let t=workspace_target_known(ws.clone(),exists)
+    let .Some(p)=ctx.principal else { fail Error.AuthUnavailable }
+    let .Some(uid)=p.user_id else { fail Error.AuthUnavailable }
+    t.channel_id=.Some(row.channel_id.clone())
+    t.channel=.Some(plasma.auth.policy.Channel{
+        workspace_id:ws.clone(),id:row.channel_id.clone(),path:row.path.clone(),visibility:row.visibility.clone(),
+        explicit_users:if allowed {[uid.clone()]} else {[]},explicit_services:[],
+    })
+    t
 }
 
 pub fn channel_target(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,row:plasma.db.sqlite.Channel) -> plasma.auth.policy.Target needs {sql.Db} fails {sql.Error,Error} {
@@ -156,21 +179,42 @@ pub fn authorize_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Pri
 }
 
 // The channel to write a new thread to. One that is not there is made by
-// whoever may make channels; to anyone else it stays not found, which is also
-// what a channel they may not see answers.
+// whoever may create channels there; to anyone else it stays not found, which
+// is also what a channel they may not see answers.
 pub fn open_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str,op:str) -> AuthorizedChannel needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.auth.trust.Error,sql.Error,plasma.db.sqlite.Error} {
     if !valid_syntax(path) {fail Error.InvalidPath}
     if plasma.db.sqlite.channel_path(scope,path)? is .None {
         if !valid_path(path) {fail Error.InvalidPath}
         let _=authorize_workspace(scope,p,request_id,"workspace.read")?
-        // What it narrowed itself to is held to `op` below, before any of
-        // this is kept: whoever may post there may start it.
-        let ctx=browser_context(scope,p,request_id)?
-        ctx.can=.None
-        let _=try {consume(ctx,"channel.create",workspace_target(scope)?)?} catch {plasma.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
-        plasma.db.sqlite.insert_channel(scope,plasma.auth.trust.new_token()?,path,"workspace")?
+        // Board writes.ts:186 gives a first post only the post, while stored
+        // authority (role, board grants and delegated grant) still needs
+        // read+post at the new path. The caller's own x-board-can narrowing is
+        // held to `op` by authorize_channel below, so post-only narrowing may
+        // start a channel while stored post-only grants may not.
+        let _=try {authorize_create_stored(scope,p,request_id,path)?} catch {plasma.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
+        if plasma.db.sqlite.channel_path(scope,path)? is .None {
+            let _=try {authorize_create_stored(scope,p,request_id,path)?} catch {plasma.auth.policy.AuthError.Forbidden=>fail Error.ChannelNotFound,_=>?}
+            plasma.db.sqlite.insert_channel(scope,plasma.auth.trust.new_token()?,path,"workspace")?
+        }
     }
     authorize_channel(scope,p,request_id,path,op)?
+}
+
+priv fn authorize_create(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str) -> plasma.auth.policy.ActorAttribution needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
+    let ctx=browser_context(scope,p,request_id)?
+    let t=workspace_target(scope)?
+    t.path=.Some(path.clone())
+    consume(ctx,"channel.create",t)?
+}
+
+// First-post channel creation keeps stored authority held to read+post at
+// the path while the caller's own narrowing is applied by authorize_channel.
+priv fn authorize_create_stored(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str) -> plasma.auth.policy.ActorAttribution needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
+    let ctx=browser_context(scope,p,request_id)?
+    ctx.can=.None
+    let t=workspace_target(scope)?
+    t.path=.Some(path.clone())
+    consume(ctx,"channel.create",t)?
 }
 
 pub fn read_workspace(p:plasma.auth.accounts.Principal,request_id:str,ws:str) -> plasma.db.sqlite.Workspace needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
@@ -206,32 +250,44 @@ pub fn read_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:
 
 // ID from trusted server crypto randomness. Only workspace-visible channel
 // creation currently supported (no unimplemented access-control UI).
-// Whoever may start a channel may ask for one that is there already.
+// Board writes.ts:894-917: an existing visible channel is answered as
+// created:false; read+post at the path is checked before and after looking.
 pub struct MadeChannel {pub channel:plasma.db.sqlite.Channel,pub created:bool}
 pub fn ensure_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,path:str) -> MadeChannel needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
-    try {MadeChannel{channel:create_channel(p,request_id,ws,id,path)?,created:true}} catch {
-        Error.ChannelExists=>plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> MadeChannel {
+    if !valid_path(path) { fail Error.InvalidPath }
+    if id=="" || id.len>128u64 { fail Error.AuthUnavailable }
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> MadeChannel {
+        let _=authorize_create(scope,p,request_id,path)?
+        let found=plasma.db.sqlite.channel_path(scope,path)?
+        // Asked again now that the transaction looked: no path is answered or
+        // created under authority revoked since the first check.
+        let _=authorize_create(scope,p,request_id,path)?
+        if found is .Some(_) {
             let there=try {authorize_channel(scope,p,request_id,path,"channel.read")?} catch {
-                Error.ChannelNotFound=>fail Error.ChannelExists,
-                plasma.auth.policy.AuthError.NotFound=>fail Error.ChannelExists,
+                Error.ChannelNotFound=>fail Error.Forbidden,
+                plasma.auth.policy.AuthError.NotFound=>fail Error.Forbidden,
+                plasma.auth.policy.AuthError.Forbidden=>fail Error.Forbidden,
                 _=>?,
             }
             MadeChannel{channel:there.channel,created:false}
-        })?,
-        _=>?,
-    }
+        } else {
+            plasma.db.sqlite.insert_channel(scope,id,path,"workspace")?
+            let .Some(row)=plasma.db.sqlite.channel(scope,id)? else { fail Error.AuthUnavailable }
+            MadeChannel{channel:row,created:true}
+        }
+    })?
 }
 
 pub fn create_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:str,path:str) -> plasma.db.sqlite.Channel needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     if !valid_path(path) { fail Error.InvalidPath }
     if id=="" || id.len>128u64 { fail Error.AuthUnavailable }
     plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> plasma.db.sqlite.Channel {
-        let ctx=browser_context(scope,p,request_id)?
-        let made=workspace_target(scope)?
-        made.path=.Some(path.clone())
-        let _=consume(ctx,"channel.create",made)?
-        if (plasma.auth.policy.board_can_at(ctx.board_access,ws,path)&plasma.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
-        if plasma.db.sqlite.channel_path(scope,path)? is .Some(_) { fail Error.ChannelExists }
+        let _=authorize_create(scope,p,request_id,path)?
+        let found=plasma.db.sqlite.channel_path(scope,path)?
+        // Board writes.ts:903-912 asks again after looking; a path that is
+        // there is reported to create_channel callers as already existing.
+        let _=authorize_create(scope,p,request_id,path)?
+        if found is .Some(_) { fail Error.ChannelExists }
         plasma.db.sqlite.insert_channel(scope,id,path,"workspace")?
         let .Some(row)=plasma.db.sqlite.channel(scope,id)? else { fail Error.AuthUnavailable }
         row
@@ -239,14 +295,15 @@ pub fn create_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,id:
 }
 
 pub fn rename_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,old_path:str,new_path:str) -> plasma.db.sqlite.Channel needs {sql.Db} fails {Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
-    if !valid_path(new_path) { fail Error.InvalidPath }
+    if !valid_syntax(old_path) || !valid_path(new_path) { fail Error.InvalidPath }
     plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> plasma.db.sqlite.Channel {
-        let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
-        if old_path==new_path { return a.channel }
-        if plasma.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }
         let ctx=browser_context(scope,p,request_id)?
+        if plasma.auth.policy.channel_path_manage(ctx,ws,old_path) is .Some(e) { fail e }
+        if plasma.auth.policy.channel_path_manage(ctx,ws,new_path) is .Some(e) { fail e }
+        if old_path==new_path { fail Error.InvalidPath }
+        let a=authorize_channel(scope,p,request_id,old_path,"channel.update")?
+        if plasma.db.sqlite.channel_path(scope,new_path)? is .Some(_) { fail Error.ChannelExists }
         let .Some(member)=ctx.membership else {fail Error.Forbidden}
-        if (plasma.auth.policy.board_can_at(ctx.board_access,ws,new_path)&plasma.auth.policy.CAN_MANAGE)==0i64 {fail Error.Forbidden}
         try {plasma.auth.governance.carry_rename(scope,p.user_id,p.actor_id,member.role,old_path,new_path)?} catch {
             plasma.auth.governance.RenameFailure.Reach=>fail Error.Forbidden,
             plasma.auth.governance.RenameFailure.Nested|plasma.auth.governance.RenameFailure.Destination|plasma.auth.governance.RenameFailure.Occupied|plasma.auth.governance.RenameFailure.Full=>fail plasma.db.sqlite.Error.Conflict,

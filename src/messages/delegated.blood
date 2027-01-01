@@ -91,7 +91,11 @@ pub fn post_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
     let thread_id=plasma.auth.trust.new_token()?
     let event_id=plasma.auth.trust.new_token()?
     let b=delegated_bind(scope,ctx,target,thread_id)?
-    match plasma.events.log.begin_message(scope,.Created,id,idem,b.actor.actor_id)? {
+    let keyed:Option<plasma.events.log.IdempotencyKey>=match idem {
+        .Some(k)=>.Some(plasma.events.log.IdempotencyKey{key:k.key.clone(),digest:k.digest.clone(),place:.Some(plasma.events.log.IdemPlace{channel_id:b.channel_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone()})}),
+        .None=>.None,
+    }
+    match plasma.events.log.begin_message(scope,.Created,id,keyed,b.actor.actor_id)? {
         .Replay(result)=>{
             let m=find_message(scope,result.result_ref)?
             let a=delegated_allow(scope,ctx,m,"message.read")?
@@ -119,7 +123,7 @@ pub fn post_current(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthCont
                 t.object_id=.Some(id.clone());t.owner_actor_id=.Some(b.actor.actor_id.clone())
                 let _=plasma.workspaces.consume(ctx,"mention.write",t)?
             }
-            let resolved=plasma.interactions.resolve_tokens(scope,b.channel_id,text,prepared,true)?
+            let resolved=plasma.interactions.resolve_tokens(scope,b.channel_id,text,prepared,true,b.root_id.clone())?
             valid_text_inner(resolved.text,ids.len()>0u64)?
             validate_structured(scope,resolved.text)?
             plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage{message_id:id.clone(),channel_id:b.channel_id.clone(),thread_id:b.thread_id.clone(),root_id:b.root_id.clone(),reply_to_id:b.reply_to_id.clone(),actor_id:b.actor.actor_id.clone(),credential_id:b.actor.credential_id.clone(),grant_id:b.actor.grant_id.clone(),on_behalf_of_user_id:b.actor.on_behalf_of_user_id.clone(),text:resolved.text.clone()})?
@@ -164,7 +168,11 @@ pub fn edit_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str,text:st
             let _=plasma.workspaces.consume(ctx,"actor.discover",plasma.auth.agents.channel_target(scope,ctx,m.channel_id)?)?
             let _=delegated_allow(scope,ctx,m,"mention.write")?
         }
-        let resolved=plasma.interactions.resolve_tokens(scope,m.channel_id,text,prepared,true)?
+        let thread_root:Option<str>=match m.root_id {
+            .Some(root)=>.Some(root.clone()),
+            .None=>.Some(m.message_id.clone()),
+        }
+        let resolved=plasma.interactions.resolve_tokens(scope,m.channel_id,text,prepared,true,thread_root)?
         valid_text(resolved.text)?
         validate_structured(scope,resolved.text)?
         let .Proceed(plan)=plasma.events.log.begin_message(scope,.Updated,id,.None,a.actor_id)? else {fail Error.Corrupt}
@@ -350,7 +358,10 @@ pub fn typing_start_delegated(v:plasma.auth.agents.VerifiedAccess,rid:str,id:str
     let ws=plasma.auth.agents.verified_workspace(v)
     plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->plasma.typing.Entry {
         let ctx=plasma.auth.agents.revalidate(scope,v,rid)?
-        let m=find_message(scope,id)?;let root=root_of(scope,m)?
+        let m=find_message(scope,id)?
+        // A tombstoned target is not found, as upstream.
+        if m.deleted {fail Error.MessageNotFound}
+        let root=root_of(scope,m)?
         // root_of verified the parent belongs to exactly this thread/channel.
         let target=delegated_target(scope,ctx,root)?
         let actor=plasma.workspaces.consume(ctx,"typing.write",target)?

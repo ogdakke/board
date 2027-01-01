@@ -112,6 +112,50 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("  pull_request:", comparator)
         self.assertNotIn("  push:", comparator)
 
+    def test_fast_smoke_commands_are_shared_between_ci_and_preflight(self):
+        smoke_path = ROOT / ".github/scripts/ci_fast_smoke.py"
+        self.assertTrue(smoke_path.is_file())
+        spec = importlib.util.spec_from_file_location("ci_fast_smoke", smoke_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.assertEqual(
+            [row["id"] for row in module.COMMANDS],
+            ["native_cli", "config_cli", "migrate_cli", "test_harness", "bench_board", "bench_assert"],
+        )
+        self.assertEqual(
+            [row["id"] for row in module.COMMANDS if row["phase"] == "cli"],
+            ["native_cli", "config_cli", "migrate_cli"],
+        )
+        self.assertEqual(
+            [row["id"] for row in module.COMMANDS if row["phase"] == "ready"],
+            ["test_harness", "bench_board", "bench_assert"],
+        )
+        ci = self.text("ci.yml")
+        fast_smoke = ci.split("  fast-smoke:", 1)[1].split("  fast-risk-", 1)[0]
+        self.assertIn("python3 .github/scripts/ci_fast_smoke.py --phase cli", fast_smoke)
+        self.assertIn("python3 .github/scripts/ci_fast_smoke.py --phase ready", fast_smoke)
+        for direct in (
+            "tests/coordinator/native_cli.py",
+            "tests/coordinator/config_cli.py",
+            "tests/coordinator/migrate_cli.py",
+            "tests/perf/test_harness.py",
+            "tests/perf/bench.py board",
+            "Fast native optimized signed-fixture listener persistence and HTTP readiness PASS",
+        ):
+            self.assertNotIn(direct, fast_smoke)
+        preflight = (ROOT / "scripts/ci-preflight").read_text()
+        self.assertIn(".github/scripts/ci_fast_smoke.py", preflight)
+        self.assertIn('"fast-smoke"', preflight)
+        self.assertIn('"fast-smoke"', preflight)
+        for direct in (
+            "tests/coordinator/native_cli.py",
+            "tests/coordinator/config_cli.py",
+            "tests/coordinator/migrate_cli.py",
+            "tests/perf/test_harness.py",
+            "tests/perf/bench.py board",
+        ):
+            self.assertNotIn(direct, preflight)
+
     def test_dependency_caches_are_content_or_dependency_addressed(self):
         ci = self.text("ci.yml")
         self.assertIn("native_input_hash", ci)

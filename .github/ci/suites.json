@@ -130,6 +130,10 @@
             "sqlite"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -144,6 +148,10 @@
             "sqlite"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -201,6 +209,10 @@
             "postgres"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -216,6 +228,10 @@
             "postgres"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -393,6 +409,23 @@
           ],
           "if_file": "tests/beacon/test_backpressure_native.py"
         },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_events_last_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "sqlite"
+          ],
+          "if_file": "tests/beacon/test_events_last_native.py"
+        },
         [
           "{python}",
           "-m",
@@ -442,6 +475,25 @@
             "{pg_native}"
           ],
           "if_file": "tests/beacon/test_capacity_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_events_last_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/beacon/test_events_last_native.py"
         }
       ]
     },
@@ -961,6 +1013,56 @@
           "if_file": "tests/bridge/native/probe.py"
         }
       ]
+    },
+    {
+      "id": "atlas-cli",
+      "shard": "live-web",
+      "paths": [
+        "^src/cli/",
+        "^src/main\\.blood$",
+        "^tests/atlas/",
+        "^src/api/plasma/routes\\.blood$",
+        "^src/api/plasma/identity\\.blood$"
+      ],
+      "flags": [
+        "cli"
+      ],
+      "highRisk": false,
+      "sqlite": [
+        [
+          "{python}",
+          "tests/atlas/native_cli_profile.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
+        ],
+        [
+          "{python}",
+          "tests/atlas/cli_local_parity.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
+        ],
+        [
+          "{python}",
+          "tests/atlas/cli_entrypoints.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
+        ],
+        [
+          "{python}",
+          "tests/atlas/cli_hooks.py",
+          "--binary",
+          "{binary}",
+          "--scratch",
+          "{scratch}"
+        ]
+      ],
+      "postgres": []
     }
   ],
   "fixtures": [

@@ -79,27 +79,95 @@ priv fn valid_keyword(key:str,v:std.json.Value)->bool {
 }
 priv fn keepable(s:str)->bool {let b:[u8]=s;for c in b {if c==0u8 {return false}};true}
 priv struct Budget {nodes:u64,subschemas:u64}
-// Count upstream nodes including enum/const's data; reject duplicate keys and
-// nonfinite numerics rather than depend on ambiguous decoder semantics.
-priv fn definition_node(v:std.json.Value,mut budget:Budget,depth:u64,data:bool,properties:bool)->bool {
-    budget.nodes+=1u64;if budget.nodes>MAX_SCHEMA_NODES||depth>MAX_SCHEMA_DEPTH {return false}
-    if v is .Str{value} {return keepable(value)}
-    if v is .Number{value:_} {return number(v).is_some()}
-    if v is .List{items} {for i in 0u64..items.len() {if !definition_node(items.get(i),mut budget,depth+1u64,data,false) {return false}};return true}
+priv fn rule_takes(key:str)->Option<str> {
+    match key {
+        "$$schema"|"title"|"description"=>.Some("a string"),
+        "type"=>.Some("object, array, string, number, integer, boolean, or null, or a list of them"),
+        "properties"=>.Some("an object of schemas, by property"),
+        "required"=>.Some("a list of property names, each once"),
+        "additionalProperties"=>.Some("a schema, or true or false"),
+        "items"=>.Some("one schema for every item"),
+        "minItems"|"maxItems"|"minLength"|"maxLength"=>.Some("a whole number, 0 or more"),
+        "minimum"|"maximum"|"exclusiveMinimum"|"exclusiveMaximum"=>.Some("a number"),
+        "multipleOf"=>.Some("a number above 0"),
+        "enum"=>.Some("a list of at least one value"),
+        "const"=>.Some("any value"),
+        "oneOf"|"anyOf"|"allOf"=>.Some("a list of at least one schema"),
+        "not"=>.Some("a schema"),
+        "format"=>.Some("one of date-time, date, time, email, uri, uuid, hostname, ipv4, ipv6"),
+        _=>.None,
+    }
+}
+priv fn counted(mut budget:Budget,depth:u64)->Option<str> {
+    budget.nodes+=1u64
+    if budget.nodes>MAX_SCHEMA_NODES||depth>MAX_SCHEMA_DEPTH {return .Some("a schema has at most 512 nodes and 16 levels")}
+    .None
+}
+priv fn check_data(v:std.json.Value,mut budget:Budget,depth:u64)->Option<str> {
+    if counted(mut budget,depth) is .Some(problem) {return .Some(problem)}
+    if v is .Str{value} {if !keepable(value) {return .Some("a schema has a NUL character or a lone surrogate in its text")}}
+    if v is .Number{value:_} {if number(v).is_none() {return .Some("a schema has a non-finite number")}}
+    if v is .List{items} {for i in 0u64..items.len() {if check_data(items.get(i),mut budget,depth+1u64) is .Some(problem) {return .Some(problem)}}}
     if v is .Object{keys,values} {
-        if !data&&!properties {budget.subschemas+=1u64;if budget.subschemas>MAX_SUBSCHEMAS {return false}}
         let seen:Vec<str>=[]
         for i in 0u64..keys.len() {
-            let key=keys.get(i);if !keepable(key)||known(seen,key) {return false};seen.push(key.clone())
-            let child=values.get(i);if !data&&!properties&&!valid_keyword(key,child) {return false}
-            if !definition_node(child,mut budget,depth+1u64,data||(!properties&&(key=="enum"||key=="const")),!data&&!properties&&key=="properties") {return false}
+            let key=keys.get(i)
+            if !keepable(key) {return .Some("a schema has a NUL character or a lone surrogate in its text")}
+            if known(seen,key) {return .Some("a schema has duplicate keys")};seen.push(key.clone())
+            if check_data(values.get(i),mut budget,depth+1u64) is .Some(problem) {return .Some(problem)}
         }
-    };true
+    };.None
 }
-pub fn valid_definition(schema:std.json.Value)->bool {
-    if !schema.is_object()||(field(schema,"type")??.Null).as_str()!=.Some("object")||std.json.encode(schema).len()>MAX_SCHEMA_BYTES {return false}
-    let budget=Budget{nodes:0u64,subschemas:0u64};definition_node(schema,mut budget,0u64,false,false)
+priv fn visit_definition(v:std.json.Value,mut budget:Budget,depth:u64,at:str,properties:bool)->Option<str> {
+    if counted(mut budget,depth) is .Some(problem) {return .Some(problem)}
+    if v is .Str{value} {if !keepable(value) {return .Some("a schema has a NUL character or a lone surrogate in its text")}}
+    if v is .Number{value:_} {if number(v).is_none() {return .Some("a schema has a non-finite number")}}
+    if v is .List{items} {
+        for i in 0u64..items.len() {
+            if visit_definition(items.get(i),mut budget,depth+1u64,"${at}/${i}",false) is .Some(problem) {return .Some(problem)}
+        };return .None
+    }
+    if v is .Object{keys,values} {
+        if properties {
+            let seen:Vec<str>=[]
+            for i in 0u64..keys.len() {
+                let name=keys.get(i)
+                if !keepable(name) {return .Some("a schema has a NUL character or a lone surrogate in its text")}
+                if known(seen,name) {return .Some("a schema has duplicate keys")};seen.push(name.clone())
+                if visit_definition(values.get(i),mut budget,depth+1u64,"${at}/${name}",false) is .Some(problem) {return .Some(problem)}
+            };return .None
+        }
+        budget.subschemas+=1u64
+        if budget.subschemas>MAX_SUBSCHEMAS {return .Some("a schema has at most 64 subschemas")}
+        let seen:Vec<str>=[]
+        for i in 0u64..keys.len() {
+            let keyword=keys.get(i)
+            if !keepable(keyword) {return .Some("a schema has a NUL character or a lone surrogate in its text")}
+            if known(seen,keyword) {return .Some("a schema has duplicate keys")};seen.push(keyword.clone())
+            let child=values.get(i)
+            let .Some(takes)=rule_takes(keyword) else {
+                let where=if at=="" {""} else {" (at ${at})"}
+                return .Some("schemas don't take \"${keyword}\"${where}: no references, patterns, uniqueItems, or keywords of your own")
+            }
+            if !valid_keyword(keyword,child) {
+                let where=if at=="" {""} else {" at ${at}"}
+                return .Some("\"${keyword}\"${where} takes ${takes}")
+            }
+            if keyword=="enum"||keyword=="const" {
+                if check_data(child,mut budget,depth+1u64) is .Some(problem) {return .Some(problem)}
+            } else {
+                if visit_definition(child,mut budget,depth+1u64,"${at}/${keyword}",keyword=="properties") is .Some(problem) {return .Some(problem)}
+            }
+        }
+    };.None
 }
+pub fn definition_problem(schema:std.json.Value)->Option<str> {
+    if !schema.is_object()||(field(schema,"type")??.Null).as_str()!=.Some("object") {return .Some("a schema describes a JSON object: give it \"type\": \"object\"")}
+    if std.json.encode(schema).len()>MAX_SCHEMA_BYTES {return .Some("a schema is at most 32768 bytes of JSON")}
+    let budget=Budget{nodes:0u64,subschemas:0u64}
+    visit_definition(schema,mut budget,0u64,"",false)
+}
+pub fn valid_definition(schema:std.json.Value)->bool {definition_problem(schema).is_none()}
 // Structural equality matches semantic JSON, not member order or number spelling.
 pub fn same(a:std.json.Value,b:std.json.Value)->bool {
     match a {

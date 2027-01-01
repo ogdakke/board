@@ -1,0 +1,42 @@
+namespace plasma.db.migrate
+
+// Named additive schemas a schema-10 release knows how to run beside.
+// Only these exact versions, each with its exact history checksum and final
+// catalog fingerprint, are accepted beyond the manifest. No generic "newer"
+// comparison is allowed: an unknown version or any catalog/checksum drift is
+// rejected before the application starts.
+priv struct ForwardCompat {
+    version: i64,
+    name: str,
+    checksum: str,
+    catalog_hash: str,
+}
+// Relay schema 11 adds messages.blind with a constant default. It is
+// additive: a schema 10 binary omits the column on INSERT and SQLite or
+// PostgreSQL fill its default, while old queries keep explicit columns.
+// Bridge schema 12 and Catalog schema 13 are not named until both final
+// migrations are approved and their exact checksums/catalog hashes confirmed.
+priv fn forward_sqlite(version: i64) -> Option<ForwardCompat> {
+    match version {
+        11 => .Some(ForwardCompat {
+            version: 11,
+            name: "messages_blind",
+            checksum: "4d4205ba9731afe843311efe84b3c9cb5e1012a3bbc19029f8f2c67f524bb70a",
+            catalog_hash: "9f6eb2e6dacf845d9103223819e0de074f3ad751c820ec2a7897abfb768c1099",
+        }),
+        _ => .None,
+    }
+}
+priv fn forward_max_sqlite() -> i64 {11}
+priv fn forward_postgres(version: i64) -> Option<ForwardCompat> {
+    match version {
+        11 => .Some(ForwardCompat {
+            version: 11,
+            name: "messages_blind",
+            checksum: "cdbd0be3a3174407c03d2bba09a3d600ab18a218e6ccaa75cd37074441722c92",
+            catalog_hash: "5058b52a0b12934c765c7755ea037b0841d9f35d122d06219a05751d8c615532",
+        }),
+        _ => .None,
+    }
+}
+priv fn forward_max_postgres() -> i64 {11}

@@ -46,8 +46,12 @@ class H1(unittest.TestCase):
             self.assertIn("Cache-Control: private, no-store",r["headers"])
             self.assertNotIn("Access-Control-Allow-Origin",r["headers"])
         return r
-    def req(self,target,body=None,**kwargs):
-        r=self.raw(target,body,**kwargs);self.assertIn(r["status"],(200,201),r["body"][:250]);return json.loads(r["body"])
+    def req(self,target,body=None,status=None,**kwargs):
+        if status is None:
+            # Pinned Board CREATED includes post and createChannel: message and
+            # new-channel writes answer 201; reads and other actions answer 200.
+            status=201 if body is not None and (target.endswith("/messages") or target.endswith("/channels")) else 200
+        r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:250]);return json.loads(r["body"])
     def error(self,target,status,code,body=None,**kwargs):
         r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:250]);self.assertEqual(json.loads(r["body"])["error"]["code"],code)
     def route(self,path):return self.base+path
@@ -60,7 +64,8 @@ class H1(unittest.TestCase):
         self.assertEqual(first["re"],None);self.assertEqual(first["replyTo"],None)
         self.assertEqual(first["author"]["kind"],"person")
         self.assertEqual(self.req(posts,{"text":"hello","channel":"work/design"},extra="Idempotency-Key: client-root\r\n")["message"]["id"],first["id"])
-        self.error(posts,409,"duplicate_id",{"channel":"work/design","text":"changed","id":"client-root"})
+        changed=self.req(posts,{"channel":"work/design","text":"changed","id":"client-root"})["message"]
+        self.assertEqual((changed["id"],changed["text"]),(first["id"],"hello"))
         self.error(posts,400,"invalid_request",{"channel":"work/design","text":"hello","id":"client-root"},extra="Idempotency-Key: different\r\n")
         self.assertEqual(self.req(self.route("/posts/client-root"))["message"]["id"],first["id"])
         self.error(self.route("/posts/absent"),404,"post_not_found")
@@ -110,7 +115,7 @@ class H1(unittest.TestCase):
         me=self.req("/api/session");self.assertEqual(me["state"],"signedIn");self.csrf=me["csrf"]
         self.assertEqual([x["path"] for x in self.req(ch)["channels"]],["alpha","beta"])
         self.error(ch+"?after="+quote(cursor),400,"invalid_cursor")
-        self.error(ch,403,"forbidden",{"path":"not-admin"})
+        self.assertEqual(self.req(ch,{"path":"not-admin"})["channel"]["path"],"not-admin")
         self.error(posts+"/"+hidden["id"],404,"message_not_found")
         self.error(posts+"/missing",404,"message_not_found")
         hidden_page=self.req(posts+"?channel=secret");self.assertEqual(hidden_page["messages"],[]);self.assertIsInstance(hidden_page["cursor"],str);self.assertTrue(hidden_page["cursor"])

@@ -116,8 +116,16 @@ int32_t plasma_a0_random_token(unsigned char *out, size_t out_n) {
     unsigned char raw[RANDOM_BYTES];
     int32_t result = A0_UNAVAILABLE;
     if (!out || out_n != TOKEN_LEN) return A0_INVALID;
-    if (RAND_bytes(raw, sizeof raw) == 1 &&
-        encode64(raw, sizeof raw, out, out_n) == TOKEN_LEN) result = A0_OK;
+    // Command-line safe ids: never mint a token that starts with '-', which
+    // flag parsers read as an option (matching pinned Board attachment ids).
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        if (RAND_bytes(raw, sizeof raw) != 1) break;
+        if (encode64(raw, sizeof raw, out, out_n) != TOKEN_LEN) break;
+        if (out[0] != '-') {
+            result = A0_OK;
+            break;
+        }
+    }
     if (result != A0_OK) OPENSSL_cleanse(out, out_n);
     OPENSSL_cleanse(raw, sizeof raw);
     return result;

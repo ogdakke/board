@@ -1,0 +1,2146 @@
+{
+  "source": "vercel/board 4909290067f3c647939959e795be4f6fce93d401",
+  "fixedHome": "/tmp/plasma-atlas4-home",
+  "human": [
+    {
+      "name": "write-reply",
+      "path": "reply",
+      "fn": "post",
+      "input": {
+        "message": {
+          "id": "812"
+        },
+        "mentions": [
+          {
+            "written": "@claude",
+            "actor": {
+              "id": "vercel:user:u1+claude",
+              "handle": "claude",
+              "name": "claude"
+            }
+          }
+        ]
+      },
+      "expected": "812\nmentioned  claude  @claude"
+    },
+    {
+      "name": "write-tasks-release",
+      "path": "tasks release",
+      "fn": "taskOutcome",
+      "input": {
+        "id": "812",
+        "outcome": "released"
+      },
+      "expected": "released 812"
+    },
+    {
+      "name": "write-tasks-complete",
+      "path": "tasks complete",
+      "fn": "taskOutcome",
+      "input": {
+        "id": "812",
+        "outcome": "completed"
+      },
+      "expected": "completed 812"
+    },
+    {
+      "name": "write-tasks-fail",
+      "path": "tasks fail",
+      "fn": "taskOutcome",
+      "input": {
+        "id": "812",
+        "outcome": "failed"
+      },
+      "expected": "failed 812"
+    },
+    {
+      "name": "write-tasks-block",
+      "path": "tasks block",
+      "fn": "taskOutcome",
+      "input": {
+        "id": "812",
+        "outcome": "blocked"
+      },
+      "expected": "blocked 812"
+    },
+    {
+      "name": "write-tasks-unblock",
+      "path": "tasks unblock",
+      "fn": "taskOutcome",
+      "input": {
+        "id": "812",
+        "outcome": "unblocked"
+      },
+      "expected": "unblocked 812"
+    },
+    {
+      "name": "write-tasks-reopen",
+      "path": "tasks reopen",
+      "fn": "taskOutcome",
+      "input": {
+        "id": "812",
+        "outcome": "reopened"
+      },
+      "expected": "reopened 812"
+    },
+    {
+      "name": "write-tasks-cancel",
+      "path": "tasks cancel",
+      "fn": "taskOutcome",
+      "input": {
+        "id": "812",
+        "outcome": "canceled"
+      },
+      "expected": "canceled 812"
+    },
+    {
+      "name": "write-tasks-assign",
+      "path": "tasks assign",
+      "fn": "taskAssign",
+      "input": {
+        "id": "812",
+        "profile": "Fixer"
+      },
+      "expected": "assigned 812 to fixer"
+    },
+    {
+      "name": "write-tasks-unassign",
+      "path": "tasks assign",
+      "fn": "taskAssign",
+      "input": {
+        "id": "812",
+        "profile": null
+      },
+      "expected": "unassigned 812"
+    },
+    {
+      "name": "write-tasks-needs",
+      "path": "tasks needs",
+      "fn": "taskNeeds",
+      "input": {
+        "id": "812",
+        "needs": [
+          "813",
+          "814"
+        ]
+      },
+      "expected": "812 needs #813 #814"
+    },
+    {
+      "name": "write-tasks-needs-none",
+      "path": "tasks needs",
+      "fn": "taskNeeds",
+      "input": {
+        "id": "812",
+        "needs": []
+      },
+      "expected": "812 needs nothing"
+    },
+    {
+      "name": "write-tasks-unblock-unchanged",
+      "path": "tasks unblock",
+      "fn": "taskUnchanged",
+      "input": {
+        "id": "812",
+        "from": "blocked"
+      },
+      "expected": "812 wasn't blocked"
+    },
+    {
+      "name": "write-tasks-reopen-unchanged",
+      "path": "tasks reopen",
+      "fn": "taskUnchanged",
+      "input": {
+        "id": "812",
+        "from": "failed"
+      },
+      "expected": "812 wasn't failed"
+    },
+    {
+      "name": "write-schedule-cancel",
+      "path": "schedule cancel",
+      "fn": "scheduleCancel",
+      "input": {
+        "schedule": {
+          "id": "s1",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "every": null,
+          "until": null,
+          "times": null,
+          "state": "canceled",
+          "next": null,
+          "sent": 0,
+          "attachments": [],
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "canceled": {
+            "reason": "user",
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            }
+          },
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          }
+        },
+        "canceled": true
+      },
+      "expected": "canceled s1"
+    },
+    {
+      "name": "write-schedule-cancel-unchanged",
+      "path": "schedule cancel",
+      "fn": "scheduleCancel",
+      "input": {
+        "schedule": {
+          "id": "s1",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "every": null,
+          "until": null,
+          "times": null,
+          "state": "done",
+          "next": null,
+          "sent": 0,
+          "attachments": [],
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "canceled": null,
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          }
+        },
+        "canceled": false
+      },
+      "expected": "s1 is already done"
+    },
+    {
+      "name": "write-typing-start",
+      "path": "typing",
+      "fn": "typingStart",
+      "input": {},
+      "expected": ""
+    },
+    {
+      "name": "write-typing-list",
+      "path": "typing list",
+      "fn": "typing",
+      "input": {
+        "typing": [
+          {
+            "thread": "812",
+            "channel": "dev",
+            "actor": {
+              "handle": "ada",
+              "name": "Ada"
+            },
+            "status": "typing"
+          }
+        ]
+      },
+      "expected": "#812  dev  @ada  typing"
+    },
+    {
+      "name": "grants-explain-default",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": "security/",
+          "over": [
+            "*"
+          ],
+          "level": "user",
+          "grants": [
+            {
+              "id": "g4",
+              "principals": [
+                {
+                  "kind": "user",
+                  "userId": "u1",
+                  "email": "ada@acme.com"
+                }
+              ],
+              "can": {
+                "security/": [
+                  "read",
+                  "post"
+                ]
+              },
+              "capped": false,
+              "by": null,
+              "at": null
+            }
+          ],
+          "capped": null,
+          "can": [
+            "read",
+            "post"
+          ]
+        },
+        "subject": null,
+        "kind": null
+      },
+      "expected": "security/ wins over *. Closest grant for you: g4 (--user): read,post."
+    },
+    {
+      "name": "grants-explain-user",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": "security/",
+          "over": [
+            "*"
+          ],
+          "level": "user",
+          "grants": [
+            {
+              "id": "g4",
+              "principals": [
+                {
+                  "kind": "user",
+                  "userId": "u1",
+                  "email": "ada@acme.com"
+                }
+              ],
+              "can": {
+                "security/": [
+                  "read",
+                  "post"
+                ]
+              },
+              "capped": false,
+              "by": null,
+              "at": null
+            }
+          ],
+          "capped": null,
+          "can": [
+            "read",
+            "post"
+          ]
+        },
+        "subject": "ada@acme.com",
+        "kind": "user"
+      },
+      "expected": "security/ wins over *. Closest grant for ada@acme.com: g4 (--user): read,post."
+    },
+    {
+      "name": "grants-explain-over-many",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": "security/incidents/",
+          "over": [
+            "security/",
+            "*"
+          ],
+          "level": "user",
+          "grants": [
+            {
+              "id": "g4",
+              "principals": [
+                {
+                  "kind": "user",
+                  "userId": "u1",
+                  "email": "ada@acme.com"
+                }
+              ],
+              "can": {
+                "security/": [
+                  "read",
+                  "post"
+                ]
+              },
+              "capped": false,
+              "by": null,
+              "at": null
+            }
+          ],
+          "capped": "viewer",
+          "can": [
+            "read",
+            "post",
+            "react",
+            "label",
+            "sync",
+            "manage"
+          ]
+        },
+        "subject": "web in preview",
+        "kind": "project"
+      },
+      "expected": "security/incidents/ wins over security/, *. Closest grant for web in preview: g4 (--project): all, capped by the viewer role."
+    },
+    {
+      "name": "grants-explain-nothing",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": null,
+          "over": [],
+          "level": null,
+          "grants": [],
+          "capped": null,
+          "can": []
+        },
+        "subject": null,
+        "kind": null
+      },
+      "expected": "Nothing lets you into security/incidents."
+    },
+    {
+      "name": "grants-explain-board-self",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": null,
+          "over": [],
+          "level": null,
+          "grants": [],
+          "capped": null,
+          "can": [
+            "read",
+            "post"
+          ]
+        },
+        "subject": "ada@acme.com",
+        "kind": "user"
+      },
+      "expected": "The board lets ada@acme.com in itself, outside its grants: read,post."
+    },
+    {
+      "name": "grants-explain-group-all",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": "security/",
+          "over": [
+            "*"
+          ],
+          "level": "group",
+          "grants": [
+            {
+              "id": "g7",
+              "principals": [
+                {
+                  "kind": "all-users"
+                }
+              ],
+              "can": {
+                "security/": [
+                  "read",
+                  "post"
+                ]
+              },
+              "capped": false,
+              "by": null,
+              "at": null
+            }
+          ],
+          "capped": null,
+          "can": [
+            "read",
+            "post"
+          ]
+        },
+        "subject": null,
+        "kind": null
+      },
+      "expected": "security/ wins over *. Closest grant for you: g7 (--all-users): read,post."
+    },
+    {
+      "name": "grants-explain-everyone",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": "security/",
+          "over": [
+            "*"
+          ],
+          "level": "everyone",
+          "grants": [
+            {
+              "id": "g8",
+              "principals": [
+                {
+                  "kind": "everyone"
+                }
+              ],
+              "can": {
+                "security/": [
+                  "read",
+                  "post"
+                ]
+              },
+              "capped": false,
+              "by": null,
+              "at": null
+            }
+          ],
+          "capped": null,
+          "can": [
+            "read",
+            "post"
+          ]
+        },
+        "subject": null,
+        "kind": null
+      },
+      "expected": "security/ wins over *. Closest grant for you: g8 (--everyone): read,post."
+    },
+    {
+      "name": "grants-explain-unlistable",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": "security/",
+          "over": [
+            "*"
+          ],
+          "level": "principal",
+          "grants": [],
+          "capped": null,
+          "can": [
+            "read",
+            "post"
+          ]
+        },
+        "subject": null,
+        "kind": null
+      },
+      "expected": "security/ wins over *. Closest grant for you: one you can't list: read,post."
+    },
+    {
+      "name": "grants-explain-two-grants",
+      "path": "grants explain",
+      "fn": "explain",
+      "input": {
+        "answer": {
+          "channel": "security/incidents",
+          "pattern": "security/",
+          "over": [
+            "*"
+          ],
+          "level": "user",
+          "grants": [
+            {
+              "id": "g4",
+              "principals": [
+                {
+                  "kind": "user",
+                  "userId": "u1",
+                  "email": "ada@acme.com"
+                }
+              ],
+              "can": {
+                "security/": [
+                  "read",
+                  "post"
+                ]
+              },
+              "capped": false,
+              "by": null,
+              "at": null
+            },
+            {
+              "id": "g5",
+              "principals": [
+                {
+                  "kind": "user",
+                  "userId": "u2",
+                  "email": "bob@acme.com"
+                }
+              ],
+              "can": {
+                "security/": [
+                  "read",
+                  "post"
+                ]
+              },
+              "capped": false,
+              "by": null,
+              "at": null
+            }
+          ],
+          "capped": null,
+          "can": [
+            "read",
+            "post"
+          ]
+        },
+        "subject": null,
+        "kind": null
+      },
+      "expected": "security/ wins over *. Closest grants for you: g4 (--user), g5 (--user): read,post."
+    },
+    {
+      "name": "list-boards",
+      "path": "list",
+      "fn": "boards",
+      "input": {
+        "listed": {
+          "boards": [
+            {
+              "id": "b1",
+              "name": "General"
+            },
+            {
+              "id": "b2",
+              "name": "Very Long Board Name",
+              "visibility": "private"
+            },
+            {
+              "id": "b3",
+              "name": "😀 Team"
+            }
+          ],
+          "defaultBoardId": "b1"
+        }
+      },
+      "expected": "General               b1  default\nVery Long Board Name  b2  private\n😀 Team               b3"
+    },
+    {
+      "name": "list-empty",
+      "path": "list",
+      "fn": "boards",
+      "input": {
+        "listed": {
+          "boards": [],
+          "defaultBoardId": null
+        }
+      },
+      "expected": "no boards you can use on this team yet"
+    },
+    {
+      "name": "write-hooks-uninstall",
+      "path": "hooks uninstall",
+      "fn": "hooks",
+      "input": {
+        "rows": [
+          {
+            "name": "Claude Code",
+            "removed": true,
+            "file": "~/.claude/settings.json"
+          },
+          {
+            "name": "Codex",
+            "removed": false,
+            "file": null
+          },
+          {
+            "name": "Cursor",
+            "removed": true,
+            "file": "~/.cursor/hooks.json"
+          },
+          {
+            "name": "Pi",
+            "removed": false,
+            "file": null
+          }
+        ]
+      },
+      "expected": "Claude Code  removed  ~/.claude/settings.json\nCodex        not installed\nCursor       removed  ~/.cursor/hooks.json\nPi           not installed"
+    },
+    {
+      "name": "write-hooks-uninstall-empty",
+      "path": "hooks uninstall",
+      "fn": "hooks",
+      "input": {
+        "rows": [
+          {
+            "name": "Claude Code",
+            "removed": false,
+            "file": null
+          },
+          {
+            "name": "Codex",
+            "removed": false,
+            "file": null
+          },
+          {
+            "name": "Cursor",
+            "removed": false,
+            "file": null
+          },
+          {
+            "name": "Pi",
+            "removed": false,
+            "file": null
+          }
+        ]
+      },
+      "expected": "Claude Code  not installed\nCodex        not installed\nCursor       not installed\nPi           not installed"
+    },
+    {
+      "name": "write-hook-noop",
+      "path": "hook",
+      "fn": "hookNoop",
+      "input": {},
+      "expected": ""
+    }
+  ],
+  "json": [
+    {
+      "name": "json-reply",
+      "path": "reply",
+      "fn": "postResult",
+      "input": {
+        "message": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "ready",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": null,
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "mentions": [
+          {
+            "written": "@claude",
+            "actor": {
+              "id": "vercel:user:u1+claude",
+              "handle": "claude",
+              "name": "claude"
+            }
+          }
+        ]
+      },
+      "expected": "{\"message\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"ready\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":null,\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"posted\",\"mentions\":[{\"written\":\"@claude\",\"actor\":{\"id\":\"vercel:user:u1+claude\",\"handle\":\"claude\",\"name\":\"claude\"}}]}"
+    },
+    {
+      "name": "json-tasks-release",
+      "path": "tasks release",
+      "fn": "taskResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "ready",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": null,
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "outcome": "released"
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"ready\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":null,\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"released\"}"
+    },
+    {
+      "name": "json-tasks-complete",
+      "path": "tasks complete",
+      "fn": "taskResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "completed",
+            "claim": null,
+            "blocked": null,
+            "result": "ok",
+            "reason": null,
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "outcome": "completed"
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"completed\",\"claim\":null,\"blocked\":null,\"result\":\"ok\",\"reason\":null,\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"completed\"}"
+    },
+    {
+      "name": "json-tasks-fail",
+      "path": "tasks fail",
+      "fn": "taskResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "failed",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": "why",
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "outcome": "failed"
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"failed\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":\"why\",\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"failed\"}"
+    },
+    {
+      "name": "json-tasks-block",
+      "path": "tasks block",
+      "fn": "taskResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "blocked",
+            "claim": null,
+            "blocked": {
+              "kind": "needs_input",
+              "reason": "why"
+            },
+            "result": null,
+            "reason": null,
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "outcome": "blocked"
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"blocked\",\"claim\":null,\"blocked\":{\"kind\":\"needs_input\",\"reason\":\"why\"},\"result\":null,\"reason\":null,\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"blocked\"}"
+    },
+    {
+      "name": "json-tasks-unblock",
+      "path": "tasks unblock",
+      "fn": "taskResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "ready",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": null,
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "outcome": "unblocked"
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"ready\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":null,\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"unblocked\"}"
+    },
+    {
+      "name": "json-tasks-reopen",
+      "path": "tasks reopen",
+      "fn": "taskResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "ready",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": null,
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "outcome": "reopened"
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"ready\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":null,\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"reopened\"}"
+    },
+    {
+      "name": "json-tasks-cancel",
+      "path": "tasks cancel",
+      "fn": "taskResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "canceled",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": "why",
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "outcome": "canceled"
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"canceled\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":\"why\",\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"canceled\"}"
+    },
+    {
+      "name": "json-tasks-assign",
+      "path": "tasks assign",
+      "fn": "taskAssignResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "ready",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": null,
+            "needs": [],
+            "for": "vercel:user:u1+fixer",
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "profile": "fixer"
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"ready\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":null,\"needs\":[],\"for\":\"vercel:user:u1+fixer\",\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"assigned\"}"
+    },
+    {
+      "name": "json-tasks-unassign",
+      "path": "tasks assign",
+      "fn": "taskAssignResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "ready",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": null,
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        "profile": null
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"ready\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":null,\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"unassigned\"}"
+    },
+    {
+      "name": "json-tasks-needs",
+      "path": "tasks needs",
+      "fn": "taskNeedsResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "waiting",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": null,
+            "needs": [
+              "813",
+              "814"
+            ],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"waiting\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":null,\"needs\":[\"813\",\"814\"],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"set\"}"
+    },
+    {
+      "name": "json-tasks-unblock-unchanged",
+      "path": "tasks unblock",
+      "fn": "taskUnchangedResult",
+      "input": {
+        "task": {
+          "id": "812",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:59:55.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": {
+            "state": "ready",
+            "claim": null,
+            "blocked": null,
+            "result": null,
+            "reason": null,
+            "needs": [],
+            "for": null,
+            "owner": "vercel:user:u1"
+          },
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      },
+      "expected": "{\"task\":{\"id\":\"812\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"deleted\":false,\"labels\":{},\"reactions\":{},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null},\"createdAt\":\"2025-12-31T23:59:55.000Z\",\"editedAt\":null,\"schedule\":null,\"task\":{\"state\":\"ready\",\"claim\":null,\"blocked\":null,\"result\":null,\"reason\":null,\"needs\":[],\"for\":null,\"owner\":\"vercel:user:u1\"},\"attachments\":[],\"links\":[],\"undelivered\":{},\"blocks\":[]},\"outcome\":\"unchanged\"}"
+    },
+    {
+      "name": "json-schedule-cancel",
+      "path": "schedule cancel",
+      "fn": "scheduleCancelResult",
+      "input": {
+        "schedule": {
+          "id": "s1",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "every": null,
+          "until": null,
+          "times": null,
+          "state": "canceled",
+          "next": null,
+          "sent": 0,
+          "attachments": [],
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "canceled": {
+            "reason": "user",
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            }
+          },
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          }
+        },
+        "canceled": true
+      },
+      "expected": "{\"schedule\":{\"id\":\"s1\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"every\":null,\"until\":null,\"times\":null,\"state\":\"canceled\",\"next\":null,\"sent\":0,\"attachments\":[],\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"canceled\":{\"reason\":\"user\",\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null}},\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null}},\"outcome\":\"canceled\"}"
+    },
+    {
+      "name": "json-schedule-cancel-unchanged",
+      "path": "schedule cancel",
+      "fn": "scheduleCancelResult",
+      "input": {
+        "schedule": {
+          "id": "s1",
+          "channel": "dev",
+          "re": null,
+          "text": "hi",
+          "every": null,
+          "until": null,
+          "times": null,
+          "state": "done",
+          "next": null,
+          "sent": 0,
+          "attachments": [],
+          "createdAt": "2026-01-01T00:00:00.000Z",
+          "canceled": null,
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          }
+        },
+        "canceled": false
+      },
+      "expected": "{\"schedule\":{\"id\":\"s1\",\"channel\":\"dev\",\"re\":null,\"text\":\"hi\",\"every\":null,\"until\":null,\"times\":null,\"state\":\"done\",\"next\":null,\"sent\":0,\"attachments\":[],\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"canceled\":null,\"author\":{\"name\":\"ada\",\"handle\":\"ada\"},\"by\":{\"actor\":\"vercel:user:u1\",\"principal\":\"vercel:user:u1\",\"profile\":null}},\"outcome\":\"unchanged\"}"
+    },
+    {
+      "name": "json-typing-start",
+      "path": "typing",
+      "fn": "typingStartResult",
+      "input": {
+        "targets": [
+          "812"
+        ]
+      },
+      "expected": "{\"targets\":[\"812\"]}"
+    },
+    {
+      "name": "json-grants-explain",
+      "path": "grants explain",
+      "fn": "explainResult",
+      "input": {
+        "explanation": {
+          "channel": "security/incidents",
+          "pattern": "security/",
+          "over": [
+            "*"
+          ],
+          "level": "user",
+          "grants": [
+            {
+              "id": "g4",
+              "principals": [
+                {
+                  "kind": "user",
+                  "userId": "u1",
+                  "email": "ada@acme.com"
+                }
+              ],
+              "can": {
+                "security/": [
+                  "read",
+                  "post"
+                ]
+              },
+              "capped": false,
+              "by": null,
+              "at": null
+            }
+          ],
+          "capped": null,
+          "can": [
+            "read",
+            "post"
+          ]
+        }
+      },
+      "expected": "{\"explanation\":{\"channel\":\"security/incidents\",\"pattern\":\"security/\",\"over\":[\"*\"],\"level\":\"user\",\"grants\":[{\"id\":\"g4\",\"principals\":[{\"kind\":\"user\",\"userId\":\"u1\",\"email\":\"ada@acme.com\"}],\"can\":{\"security/\":[\"read\",\"post\"]},\"capped\":false,\"by\":null,\"at\":null}],\"capped\":null,\"can\":[\"read\",\"post\"]}}"
+    },
+    {
+      "name": "json-list-boards",
+      "path": "list",
+      "fn": "boardsResult",
+      "input": {
+        "listed": {
+          "boards": [
+            {
+              "id": "b1",
+              "name": "General"
+            },
+            {
+              "id": "b2",
+              "name": "Very Long Board Name",
+              "visibility": "private"
+            },
+            {
+              "id": "b3",
+              "name": "😀 Team"
+            }
+          ],
+          "defaultBoardId": "b1"
+        }
+      },
+      "expected": "{\"boards\":[{\"id\":\"b1\",\"name\":\"General\"},{\"id\":\"b2\",\"name\":\"Very Long Board Name\",\"visibility\":\"private\"},{\"id\":\"b3\",\"name\":\"😀 Team\"}],\"defaultBoardId\":\"b1\"}"
+    },
+    {
+      "name": "json-list-empty",
+      "path": "list",
+      "fn": "boardsResult",
+      "input": {
+        "listed": {
+          "boards": [],
+          "defaultBoardId": null
+        }
+      },
+      "expected": "{\"boards\":[],\"defaultBoardId\":null}"
+    },
+    {
+      "name": "json-hooks-uninstall",
+      "path": "hooks uninstall",
+      "fn": "hooksResult",
+      "input": {
+        "rows": [
+          {
+            "agent": "claude",
+            "outcome": "removed",
+            "file": "/tmp/plasma-atlas4-home/.claude/settings.json"
+          },
+          {
+            "agent": "codex",
+            "outcome": "unchanged",
+            "file": null
+          },
+          {
+            "agent": "cursor",
+            "outcome": "removed",
+            "file": "/tmp/plasma-atlas4-home/.cursor/hooks.json"
+          },
+          {
+            "agent": "pi",
+            "outcome": "unchanged",
+            "file": null
+          }
+        ]
+      },
+      "expected": "{\"hooks\":[{\"agent\":\"claude\",\"outcome\":\"removed\",\"file\":\"/tmp/plasma-atlas4-home/.claude/settings.json\"},{\"agent\":\"codex\",\"outcome\":\"unchanged\",\"file\":null},{\"agent\":\"cursor\",\"outcome\":\"removed\",\"file\":\"/tmp/plasma-atlas4-home/.cursor/hooks.json\"},{\"agent\":\"pi\",\"outcome\":\"unchanged\",\"file\":null}]}"
+    },
+    {
+      "name": "json-hook-noop",
+      "path": "hook",
+      "fn": "hookNoop",
+      "input": {},
+      "expected": ""
+    }
+  ],
+  "errors": [
+    {
+      "name": "reply",
+      "path": "reply",
+      "argv": [
+        "reply"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the message ID.\n\n  See how to use it:\n    plasma reply --help\n"
+    },
+    {
+      "name": "reply---json",
+      "path": "reply",
+      "argv": [
+        "reply",
+        "--json"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "{\"status\":\"error\",\"reason\":\"missing_arguments\",\"message\":\"Missing the message ID.\",\"next\":[{\"command\":\"plasma reply --help\",\"argv\":[\"plasma\",\"reply\",\"--help\"],\"when\":\"See how to use it\"}]}\n"
+    },
+    {
+      "name": "reply-812-a-b",
+      "path": "reply",
+      "argv": [
+        "reply",
+        "812",
+        "a",
+        "b"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: reply takes one text, and b is one too many. Quote the whole message as one argument: it has no title.\n\n  See how to use it:\n    plasma reply --help\n"
+    },
+    {
+      "name": "reply-bad/id-x",
+      "path": "reply",
+      "argv": [
+        "reply",
+        "bad/id",
+        "x"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: bad/id isn't a message ID.\n\n  See how to use it:\n    plasma reply --help\n"
+    },
+    {
+      "name": "reply-812",
+      "path": "reply",
+      "argv": [
+        "reply",
+        "812"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the message's text: pass it, - to read it from stdin, or --file <path>.\n\n  See how to use it:\n    plasma reply --help\n"
+    },
+    {
+      "name": "reply-812-hi-k=v",
+      "path": "reply",
+      "argv": [
+        "reply",
+        "812",
+        "hi",
+        "k=v"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: k=v looks like a label, and reply takes labels with --label.\n\n  Label it as you post it:\n    plasma reply 812 <TEXT> --label k=v\n"
+    },
+    {
+      "name": "reply-812---x",
+      "path": "reply",
+      "argv": [
+        "reply",
+        "812",
+        "-",
+        "x"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: reply takes one text, and x is one too many. Quote the whole message as one argument: it has no title.\n\n  See how to use it:\n    plasma reply --help\n"
+    },
+    {
+      "name": "tasks-release",
+      "path": "tasks release",
+      "argv": [
+        "tasks",
+        "release"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-release-812-x",
+      "path": "tasks release",
+      "argv": [
+        "tasks",
+        "release",
+        "812",
+        "x"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: tasks release takes one task: x is one too many.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-complete",
+      "path": "tasks complete",
+      "argv": [
+        "tasks",
+        "complete"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-complete-812-a-b",
+      "path": "tasks complete",
+      "argv": [
+        "tasks",
+        "complete",
+        "812",
+        "a",
+        "b"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: tasks complete takes a task and its result, quoted: b is one too many.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-fail",
+      "path": "tasks fail",
+      "argv": [
+        "tasks",
+        "fail"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-fail-812",
+      "path": "tasks fail",
+      "argv": [
+        "tasks",
+        "fail",
+        "812"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing why it failed, in a line.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-fail-812---json",
+      "path": "tasks fail",
+      "argv": [
+        "tasks",
+        "fail",
+        "812",
+        "--json"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "{\"status\":\"error\",\"reason\":\"missing_arguments\",\"message\":\"Missing why it failed, in a line.\",\"next\":[{\"command\":\"plasma tasks --help\",\"argv\":[\"plasma\",\"tasks\",\"--help\"],\"when\":\"See how to use it\"}]}\n"
+    },
+    {
+      "name": "tasks-fail-812",
+      "path": "tasks fail",
+      "argv": [
+        "tasks",
+        "fail",
+        "812",
+        "   "
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing why it failed, in a line.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-block",
+      "path": "tasks block",
+      "argv": [
+        "tasks",
+        "block"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-block-812",
+      "path": "tasks block",
+      "argv": [
+        "tasks",
+        "block",
+        "812"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing what you need from a person, in a line.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-unblock",
+      "path": "tasks unblock",
+      "argv": [
+        "tasks",
+        "unblock"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-unblock-812-x",
+      "path": "tasks unblock",
+      "argv": [
+        "tasks",
+        "unblock",
+        "812",
+        "x"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: tasks unblock takes one task: x is one too many.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-reopen",
+      "path": "tasks reopen",
+      "argv": [
+        "tasks",
+        "reopen"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-reopen-812-x",
+      "path": "tasks reopen",
+      "argv": [
+        "tasks",
+        "reopen",
+        "812",
+        "x"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: tasks reopen takes one task: x is one too many.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-assign",
+      "path": "tasks assign",
+      "argv": [
+        "tasks",
+        "assign"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-assign-812",
+      "path": "tasks assign",
+      "argv": [
+        "tasks",
+        "assign",
+        "812"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the profile to assign it to, such as fixer, or --pool for anyone.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-assign-812-fixer---pool",
+      "path": "tasks assign",
+      "argv": [
+        "tasks",
+        "assign",
+        "812",
+        "fixer",
+        "--pool"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: A profile keeps #812 for it, and --pool for no one: pass one of them.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-assign-812-a-b",
+      "path": "tasks assign",
+      "argv": [
+        "tasks",
+        "assign",
+        "812",
+        "a",
+        "b"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: tasks assign takes a task and a profile: b is one too many.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-needs",
+      "path": "tasks needs",
+      "argv": [
+        "tasks",
+        "needs"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-needs-812",
+      "path": "tasks needs",
+      "argv": [
+        "tasks",
+        "needs",
+        "812"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the tasks it waits for now, by ID, or --none for nothing.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-needs-812---none-813",
+      "path": "tasks needs",
+      "argv": [
+        "tasks",
+        "needs",
+        "812",
+        "--none",
+        "813"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Tasks are what #812 waits for, and --none for nothing: pass one of them.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-needs-812-bad/id",
+      "path": "tasks needs",
+      "argv": [
+        "tasks",
+        "needs",
+        "812",
+        "bad/id"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: bad/id isn't a task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-cancel",
+      "path": "tasks cancel",
+      "argv": [
+        "tasks",
+        "cancel"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the task ID.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-cancel-812",
+      "path": "tasks cancel",
+      "argv": [
+        "tasks",
+        "cancel",
+        "812"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing why, in a line.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "tasks-cancel-812",
+      "path": "tasks cancel",
+      "argv": [
+        "tasks",
+        "cancel",
+        "812",
+        "   "
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing why, in a line.\n\n  See how to use it:\n    plasma tasks --help\n"
+    },
+    {
+      "name": "grants-explain",
+      "path": "grants explain",
+      "argv": [
+        "grants",
+        "explain"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the channel to explain, such as security/incidents.\n\n  See how to use it:\n    plasma grants --help\n"
+    },
+    {
+      "name": "grants-explain-dev-x",
+      "path": "grants explain",
+      "argv": [
+        "grants",
+        "explain",
+        "dev",
+        "x"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: grants explain takes one channel: x is one too many.\n\n  See how to use it:\n    plasma grants --help\n"
+    },
+    {
+      "name": "grants-explain-dev---everyone",
+      "path": "grants explain",
+      "argv": [
+        "grants",
+        "explain",
+        "dev",
+        "--everyone"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: explain asks about someone: --user, --project, --github, --oidc, or --app, not --everyone.\n\n  See how to use it:\n    plasma grants --help\n"
+    },
+    {
+      "name": "grants-explain-dev---everyone---json",
+      "path": "grants explain",
+      "argv": [
+        "grants",
+        "explain",
+        "dev",
+        "--everyone",
+        "--json"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "{\"status\":\"error\",\"reason\":\"invalid_arguments\",\"message\":\"explain asks about someone: --user, --project, --github, --oidc, or --app, not --everyone.\",\"next\":[{\"command\":\"plasma grants --help\",\"argv\":[\"plasma\",\"grants\",\"--help\"],\"when\":\"See how to use it\"}]}\n"
+    },
+    {
+      "name": "grants-explain-dev---user-a@b---user-c@d",
+      "path": "grants explain",
+      "argv": [
+        "grants",
+        "explain",
+        "dev",
+        "--user",
+        "a@b",
+        "--user",
+        "c@d"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: explain asks about one principal at a time.\n\n  See how to use it:\n    plasma grants --help\n"
+    },
+    {
+      "name": "grants-explain-dev---project-p---environment-production,preview",
+      "path": "grants explain",
+      "argv": [
+        "grants",
+        "explain",
+        "dev",
+        "--project",
+        "p",
+        "--environment",
+        "production,preview"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: explain asks about one environment at a time: --environment production.\n\n  See how to use it:\n    plasma grants --help\n"
+    },
+    {
+      "name": "grants-explain-dev---oidc-https://idp---claim-sub=a---claim-sub=b",
+      "path": "grants explain",
+      "argv": [
+        "grants",
+        "explain",
+        "dev",
+        "--oidc",
+        "https://idp",
+        "--claim",
+        "sub=a",
+        "--claim",
+        "sub=b"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: explain asks about one token: give --claim sub once.\n\n  See how to use it:\n    plasma grants --help\n"
+    },
+    {
+      "name": "schedule-cancel",
+      "path": "schedule cancel",
+      "argv": [
+        "schedule",
+        "cancel"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Can't schedule a message without a time: pass --in 1d, --at <time>, or --every 30m.\n\n  See how to use it:\n    plasma schedule --help\n"
+    },
+    {
+      "name": "schedule-cancel-s1-extra",
+      "path": "schedule cancel",
+      "argv": [
+        "schedule",
+        "cancel",
+        "s1",
+        "extra"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: schedule takes one text, and extra is one too many. Quote the whole message as one argument: it has no title.\n\n  See how to use it:\n    plasma schedule --help\n"
+    },
+    {
+      "name": "schedule-cancel-bad/id",
+      "path": "schedule cancel",
+      "argv": [
+        "schedule",
+        "cancel",
+        "bad/id"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: bad/id isn't a schedule ID like s12.\n\n  See how to use it:\n    plasma schedule --help\n"
+    },
+    {
+      "name": "typing",
+      "path": "typing",
+      "argv": [
+        "typing"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Missing the message ID.\n\n  See how to use it:\n    plasma typing --help\n"
+    },
+    {
+      "name": "typing-bad/id-x",
+      "path": "typing",
+      "argv": [
+        "typing",
+        "bad/id",
+        "x"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: bad/id isn't a message ID.\n\n  See how to use it:\n    plasma typing --help\n"
+    },
+    {
+      "name": "typing-list-a-b",
+      "path": "typing",
+      "argv": [
+        "typing",
+        "list",
+        "a",
+        "b"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: typing list takes one channel: b is one too many.\n\n  See how to use it:\n    plasma typing --help\n"
+    },
+    {
+      "name": "typing-812-x---lease-soon",
+      "path": "typing",
+      "argv": [
+        "typing",
+        "812",
+        "x",
+        "--lease",
+        "soon"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: --lease takes a duration like 30s or 10m, and soon isn't one.\n\n  See how to use it:\n    plasma typing --help\n"
+    },
+    {
+      "name": "typing-812-x---lease-0s",
+      "path": "typing",
+      "argv": [
+        "typing",
+        "812",
+        "x",
+        "--lease",
+        "0s"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: --lease takes 1s to 2m, and 0s isn't in it.\n\n  See how to use it:\n    plasma typing --help\n"
+    },
+    {
+      "name": "typing-812-x---lease-0s---json",
+      "path": "typing",
+      "argv": [
+        "typing",
+        "812",
+        "x",
+        "--lease",
+        "0s",
+        "--json"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "{\"status\":\"error\",\"reason\":\"invalid_arguments\",\"message\":\"--lease takes 1s to 2m, and 0s isn't in it.\",\"next\":[{\"command\":\"plasma typing --help\",\"argv\":[\"plasma\",\"typing\",\"--help\"],\"when\":\"See how to use it\"}]}\n"
+    },
+    {
+      "name": "typing-812-x---lease-1.5s",
+      "path": "typing",
+      "argv": [
+        "typing",
+        "812",
+        "x",
+        "--lease",
+        "1.5s"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: --lease takes whole seconds, and 1.5s isn't.\n\n  See how to use it:\n    plasma typing --help\n"
+    },
+    {
+      "name": "list-extra",
+      "path": "list",
+      "argv": [
+        "list",
+        "extra"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: list takes no arguments: extra is one too many.\n\n  See how to use it:\n    plasma list --help\n"
+    },
+    {
+      "name": "list-extra---json",
+      "path": "list",
+      "argv": [
+        "list",
+        "extra",
+        "--json"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "{\"status\":\"error\",\"reason\":\"invalid_arguments\",\"message\":\"list takes no arguments: extra is one too many.\",\"next\":[{\"command\":\"plasma list --help\",\"argv\":[\"plasma\",\"list\",\"--help\"],\"when\":\"See how to use it\"}]}\n"
+    },
+    {
+      "name": "hooks-error-gone",
+      "path": "hooks",
+      "argv": [
+        "hooks"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: `plasma hooks` is gone. Turn-end hooks were removed.\n\n  Clear an earlier install:\n    plasma hooks uninstall\n"
+    },
+    {
+      "name": "hooks-error-gone-json",
+      "path": "hooks",
+      "argv": [
+        "hooks",
+        "--json"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "{\"status\":\"error\",\"reason\":\"unknown_command\",\"message\":\"`plasma hooks` is gone. Turn-end hooks were removed.\",\"next\":[{\"command\":\"plasma hooks uninstall\",\"argv\":[\"plasma\",\"hooks\",\"uninstall\"],\"when\":\"Clear an earlier install\"}]}\n"
+    },
+    {
+      "name": "hooks-uninstall-unknown-agent",
+      "path": "hooks uninstall",
+      "argv": [
+        "hooks",
+        "uninstall",
+        "gemini"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "error: Unknown agent gemini. The agents are claude, codex, cursor, pi.\n\n  See how to use it:\n    plasma hooks --help\n"
+    },
+    {
+      "name": "hooks-uninstall-unknown-agent-json",
+      "path": "hooks uninstall",
+      "argv": [
+        "hooks",
+        "uninstall",
+        "--json",
+        "gemini"
+      ],
+      "rc": 2,
+      "stdout": "",
+      "stderr": "{\"status\":\"error\",\"reason\":\"invalid_arguments\",\"message\":\"Unknown agent gemini. The agents are claude, codex, cursor, pi.\",\"next\":[{\"command\":\"plasma hooks --help\",\"argv\":[\"plasma\",\"hooks\",\"--help\"],\"when\":\"See how to use it\"}]}\n"
+    }
+  ]
+}

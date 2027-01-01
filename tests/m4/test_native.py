@@ -83,8 +83,9 @@ class NativeTools(a5.DurableOAuth):
         args={"channel":"general","text":"agent root","idempotencyKey":"same"}
         root=self.ok(full,"post",args);self.assertFalse(root["replayed"])
         self.assertEqual(self.ok(full,"post",args),{"message_id":root["message_id"],"replayed":True})
-        self.denied(full,"post",dict(args,text="changed"),"duplicate_id")
+        self.assertEqual(self.ok(full,"post",dict(args,text="changed")),{"message_id":root["message_id"],"replayed":True})
         rid=root["message_id"]
+        self.denied(full,"reply",{"parent":rid,"text":"different place","idempotencyKey":"same"},"duplicate_id")
         reply=self.ok(full,"reply",{"parent":rid,"text":"agent reply","after":rid})["message_id"]
         self.denied(full,"reply",{"parent":rid,"text":"race","after":rid},"newer_message")
         hits=self.ok(full,"search",{"query":"agent","limit":1})
@@ -132,7 +133,7 @@ class NativeTools(a5.DurableOAuth):
         self.assertEqual(a["by"],self.agent)
         self.assertEqual(a["state"],"ready")
         self.assertTrue(self.ok(tok,"task_create",first)["replayed"])
-        self.denied(tok,"task_create",dict(first,text="different"),"duplicate_id")
+        self.assertEqual(self.ok(tok,"task_create",dict(first,text="different"))["task"]["id"],a["id"])
         b=self.ok(tok,"task_create",dict(first,idempotencyKey="second",text="next",needs=[a["id"]]))["task"]
         self.assertEqual(b["state"],"waiting")
         self.denied(tok,"task_needs",dict(id=a["id"],needs=[b["id"]]),"invalid_request")
@@ -416,7 +417,8 @@ class NativeTools(a5.DurableOAuth):
         def labels(i):return {l["key"]:l["value"] for l in self.ok(tok,"thread_get",{"id":i})["root"]["labels"]}
         mid=self.ok(tok,"post",{"channel":"general","text":"triage","idempotencyKey":"l","labels":{"status":"new","board.author.model":"x"}})["message_id"]
         self.assertEqual(labels(mid),{"status":"new","board.author.model":"x"})
-        self.denied(tok,"post",{"channel":"general","text":"triage","idempotencyKey":"l","labels":{"status":"old"}},"duplicate_id")
+        self.assertEqual(self.ok(tok,"post",{"channel":"general","text":"triage","idempotencyKey":"l","labels":{"status":"old"}}),{"message_id":mid,"replayed":True})
+        self.assertEqual(labels(mid),{"status":"new","board.author.model":"x"})
         self.denied(writer,"label",{"id":mid,"set":{"a":"b"}},"forbidden")
         done=self.ok(tok,"label",{"id":mid,"set":{"status":"planned","area":"ui"},"unset":["board.author.model"],"if":{"status":"new","area":None}});self.assertTrue(done["changed"])
         self.assertEqual(labels(mid),{"status":"planned","area":"ui"})

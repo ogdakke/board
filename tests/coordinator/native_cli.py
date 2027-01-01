@@ -131,6 +131,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "result": None, "reason": None, "version": 1, "revision": 1,
                 "created_ms": 1, "text": "Test task",
             }
+            attachment = dict(ATTACHMENT, id=message["params"]["arguments"].get("id", ATTACHMENT["id"]))
             structured = {
                 "board_task_get": {"task": task},
                 "board_actors_list": {
@@ -147,7 +148,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "board_workspace_get": {"workspace": {"id": "ws", "slug": "team", "name": "Team", "created_ms": 1}},
                 "board_post": {"message_id": "m", "replayed": False},
                 "board_attachment_upload_url": {"attachment_id": ATTACHMENT["id"], "transfer": transfer},
-                "board_attachment_download_url": {"attachment": ATTACHMENT, "sha256": DIGEST, "transfer": transfer},
+                "board_attachment_download_url": {"attachment": attachment, "sha256": DIGEST, "transfer": transfer},
             }[name]
             result.update(isError=False, content=[{"type": "text", "text": "redacted"}], structuredContent=structured)
         self.json({"jsonrpc": "2.0", "id": message["id"], "result": result})
@@ -243,6 +244,29 @@ class CliTest(unittest.TestCase):
         post["inputSchema"]["properties"]["channel"]["type"] = "integer"
         self.server.tools = bad
         self.cli("status", code=75, error="protocol")
+
+    def test_leading_dash_ids_follow_board_flag_rules(self):
+        self.cli("task", "show", "-x", code=64, error="usage")
+        self.cli("task", "show", "--unknown", code=64, error="usage")
+        old_id = "-" + "a" * 42
+        self.cli("task", "show", old_id)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": old_id})
+        self.cli("task", "show", "--" + "a" * 41)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "--" + "a" * 41})
+        # `--` ends options, so global options must precede it.
+        dash = subprocess.run(
+            [self.binary, "client", "--credential-file", str(self.credential),
+             "--server", self.server.origin, "--local-development", "--json",
+             "task", "show", "--", "-test-task"],
+            env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
+            capture_output=True, timeout=15, text=True,
+        )
+        self.assertEqual(dash.returncode, 0, dash.stdout + dash.stderr)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "-test-task"})
+        output = self.root / "dash-download"
+        self.cli("file", "get", old_id, "--output", output)
+        self.assertEqual(output.read_bytes(), PAYLOAD)
+
 
     def test_unsafe_credential_and_redirect(self):
         symlink = self.root / "symlink"

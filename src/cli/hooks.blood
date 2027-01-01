@@ -1,0 +1,912 @@
+namespace plasma.cli
+
+// Native `plasma hooks uninstall` and the hidden `hook` no-op.
+//
+// Pinned behavior: vercel/board 4909290 packages/board/src/cli/hooks.ts and
+// main.ts:2124-2150. The marker predicate is Board's own:
+//   / hook stop --agent (?:claude|codex|cursor|pi)(?:\s|$)/
+// It matches every prefix (including `vercel board`, `vb`, `plasma`, or a
+// node invocation), exactly as Board's uninstall command would match them.
+// Only a matching entry is removed. Other JSON values and members keep their
+// original bytes; malformed or unreadable config files are refused before
+// anything is written, symlinked parents and files are followed for reading
+// and editing (the link is kept), and a missing hook is never a write. Pi
+// read/parse errors count as not installed, matching Board. Edited files keep
+// their existing permission bits.
+
+@derive(Copy)
+priv struct JRange {
+    s: u64,
+    e: u64,
+}
+
+@derive(Copy)
+priv struct JMember {
+    ks: u64,
+    ke: u64,
+    vs: u64,
+    ve: u64,
+}
+
+priv struct HookChange {
+    agent: str,
+    installed: bool,
+    removed: bool,
+    file: str,
+    target: str,
+    delete_file: bool,
+    write_file: bool,
+    content: str,
+    allow_path: str,
+    allow_target: str,
+    allow_write: bool,
+    allow_content: str,
+}
+
+priv struct HookFile {
+    target: str,
+    content: str,
+}
+
+priv struct HookUninst {
+    removed: bool,
+    delete_file: bool,
+    content: str,
+}
+
+// ---------- basic helpers ----------
+
+priv fn hooks_display(agent: str)->str {
+    if agent=="claude" { "Claude Code" }
+    else if agent=="codex" { "Codex" }
+    else if agent=="cursor" { "Cursor" }
+    else { "Pi" }
+}
+
+priv fn hooks_refuse(message: str)->BFailure {
+    bf_class("platform", "unexpected_error", message)
+}
+
+priv fn hooks_home()->Option<str> needs {std.sys.Env} {
+    match std.sys.Env.var("HOME") {
+        .Some(h)=>{ if h.len>0u64 { .Some(h) } else { .None } },
+        .None=>.None,
+    }
+}
+
+priv fn hooks_home_required()->str needs {std.sys.Env} fails {BFailure} {
+    match hooks_home() {
+        .Some(h)=>h,
+        .None=>fail hooks_refuse("Can't find the home directory: HOME isn't set, so no hook files were touched."),
+    }
+}
+
+priv fn hooks_join(base: str, leaf: str)->str {
+    std.path.normalize(std.path.join(base, leaf))
+}
+
+priv fn hooks_agent_file(agent: str, home: str)->str needs {std.sys.Env} {
+    if agent=="claude" {
+        match std.sys.Env.var_non_empty("CLAUDE_CONFIG_DIR") {
+            .Some(d)=>hooks_join(d,"settings.json"),
+            .None=>hooks_join(hooks_join(home,".claude"),"settings.json"),
+        }
+    } else if agent=="codex" {
+        match std.sys.Env.var_non_empty("CODEX_HOME") {
+            .Some(d)=>hooks_join(d,"hooks.json"),
+            .None=>hooks_join(hooks_join(home,".codex"),"hooks.json"),
+        }
+    } else if agent=="cursor" {
+        hooks_join(hooks_join(home,".cursor"),"hooks.json")
+    } else {
+        match std.sys.Env.var_non_empty("PI_CODING_AGENT_DIR") {
+            .Some(d)=>hooks_join(hooks_join(d,"extensions"),"board.ts"),
+            .None=>hooks_join(hooks_join(hooks_join(home,".pi"),"agent"),"extensions/board.ts"),
+        }
+    }
+}
+
+priv fn hooks_cursor_allow_file(home: str)->str {
+    hooks_join(hooks_join(home,".cursor"),"cli-config.json")
+}
+
+priv fn hooks_event_key(agent: str)->str {
+    if agent=="cursor" { "stop" } else { "Stop" }
+}
+
+priv fn hooks_shape(agent: str)->str {
+    if agent=="pi" { "extension" } else if agent=="cursor" { "flat" } else { "nested" }
+}
+
+priv fn hooks_tilde(home: str, path: str)->str {
+    if home=="" { return path.clone() }
+    if path==home { return "~" }
+    if !std.text.starts_with(path.clone(), "${home}/") { return path.clone() }
+    let pb:[u8]=path
+    let hb:[u8]=home
+    if hb.len>pb.len { return path.clone() }
+    let tail=std.text.from_utf8_slice(pb[hb.len..])??""
+    "~${tail}"
+}
+
+priv fn hooks_io_reason(kind: std.sys.IoKind)->str {
+    if kind is .NotFound { "there's no such file" }
+    else if kind is .Denied { "permission was denied" }
+    else if kind is .NotPermitted { "permission was denied" }
+    else { "it couldn't be read" }
+}
+
+// Resolve parent and final symlinks. A final link resolves to the file it
+// names, so edits keep the link; a missing path stays folded for a NotFound
+// result rather than being refused. Strict configs fail on read errors, while
+// Pi calls use strict=false because Board treats every Pi read/parse error as
+// "not installed".
+priv fn hooks_resolve(path: str, strict: bool)->Option<str> needs {std.sys.Fs} fails {BFailure} {
+    match (try std.sys.Fs.resolve(path.clone())) {
+        .Ok(p)=>.Some(p),
+        .Err(std.sys.IoError { kind, path:_ })=>{
+            if kind is .NotFound { return .None }
+            if strict { fail hooks_refuse("Can't read ${path}: ${hooks_io_reason(kind)}, so nothing was changed.") }
+            .None
+        },
+    }
+}
+
+priv fn hooks_read_file(path: str, strict: bool)->Option<HookFile> needs {std.sys.Fs} fails {BFailure} {
+    let target=match hooks_resolve(path.clone(),strict)? {
+        .Some(t)=>t,
+        .None=>return .None,
+    }
+    match (try std.sys.Fs.stat(target.clone())) {
+        .Ok(st)=>{
+            if st.kind!=std.sys.FileKind.File {
+                if strict { fail hooks_refuse("Can't read ${path}: it isn't a regular file, so nothing was changed.") }
+                return .None
+            }
+            let bytes=match (try std.sys.Fs.read_regular_bounded(target.clone(), 16_777_216u64)) {
+                .Ok(b)=>b,
+                .Err(std.sys.IoError { kind, path:_ })=>{
+                    if kind is .NotFound { return .None }
+                    if strict { fail hooks_refuse("Can't read ${path}: ${hooks_io_reason(kind)}, so nothing was changed.") }
+                    return .None
+                },
+            }
+            match (try std.text.from_utf8_slice(bytes.view_of())) {
+                .Ok(content)=>.Some(HookFile{target,content}),
+                .Err(_)=>{
+                    if strict { fail hooks_refuse("Can't read ${path}: it isn't UTF-8 text, so nothing was changed.") }
+                    .None
+                },
+            }
+        },
+        .Err(std.sys.IoError { kind, path:_ })=>{
+            if kind is .NotFound { return .None }
+            if strict { fail hooks_refuse("Can't read ${path}: ${hooks_io_reason(kind)}, so nothing was changed.") }
+            .None
+        },
+    }
+}
+
+// Save through the resolved target so a final symlink is kept. std.os.save_atomic
+// writes an exclusive sibling and preserves an existing regular target's 0777
+// permission bits via fchmod before rename.
+priv fn hooks_write_file(target: str, display: str, content: str)->bool needs {std.os.Libc} fails {BFailure} {
+    let bytes:[u8]=content
+    try { std.os.save_atomic(target.clone(), bytes)? } catch {
+        _=>{ fail hooks_refuse("Can't write ${display}: it couldn't be written.") },
+    }
+    true
+}
+
+priv fn hooks_delete_file(path: str)->bool needs {std.sys.Fs} fails {BFailure} {
+    try { std.sys.Fs.remove(path.clone())? } catch {
+        std.sys.IoError { kind, path:_ }=>{ fail hooks_refuse("Can't remove ${path}: ${hooks_io_reason(kind)}.") },
+    }
+    true
+}
+
+// ---------- Board's hook marker and CLI prefix ----------
+
+priv fn hooks_bytes_at(b: [u8], at: u64, needle: str)->bool {
+    let nb:[u8]=needle
+    if at+nb.len>b.len { return false }
+    for i in 0u64..nb.len {
+        if b[at+i]!=nb[i] { return false }
+    }
+    true
+}
+
+priv fn hooks_js_space_at(b: [u8], at: u64)->bool {
+    if at>=b.len { return true }
+    let c=b[at]
+    if c==32u8 || c==9u8 || c==10u8 || c==11u8 || c==12u8 || c==13u8 { return true }
+    // JavaScript \s also includes U+00A0, U+1680, U+2000..U+200A, U+2028,
+    // U+2029, U+202F, U+205F, U+3000 and U+FEFF.
+    if at+2u64<=b.len {
+        let c0=b[at]; let c1=b[at+1u64]
+        if c0==0xC2u8 && c1==0xA0u8 { return true }
+        if c0==0xE2u8 && c1==0x80u8 && at+3u64<=b.len {
+            let c2=b[at+2u64]
+            if (c2>=0x80u8 && c2<=0x8Au8) || c2==0xA8u8 || c2==0xA9u8 || c2==0xAFu8 { return true }
+        }
+        if c0==0xE2u8 && c1==0x81u8 && at+3u64<=b.len && b[at+2u64]==0x9Fu8 { return true }
+        if c0==0xE3u8 && c1==0x80u8 && at+3u64<=b.len && b[at+2u64]==0x80u8 { return true }
+        if c0==0xEFu8 && c1==0xBBu8 && at+3u64<=b.len && b[at+2u64]==0xBFu8 { return true }
+    }
+    false
+}
+
+// Board: / hook stop --agent (?:claude|codex|cursor|pi)(?:\s|$)/
+priv fn hooks_ours(command: str)->bool {
+    let b:[u8]=command
+    let marker=" hook stop --agent "
+    let from=0u64
+    while from<=b.len {
+        match (try std.text.find_from(command, marker, from)).ok() {
+            .Some(at)=>{
+                let pos=at+marker.len
+                let agents=["claude","codex","cursor","pi"]
+                for name in agents {
+                    if hooks_bytes_at(b,pos,name) {
+                        let after=pos+name.len
+                        if after==b.len || hooks_js_space_at(b,after) { return true }
+                    }
+                }
+                from=at+1u64
+            },
+            .None=>{ break },
+        }
+    }
+    false
+}
+
+priv fn hooks_cli_of(command: str)->str {
+    match (try std.text.find(command.clone(), " hook stop ")).ok() {
+        .Some(at)=>{
+            let b:[u8]=command
+            std.text.from_utf8_slice(b[..at])??""
+        },
+        .None=>command.clone(),
+    }
+}
+
+// ---------- JSON source spans (validated by std.json first) ----------
+
+priv fn jraw(src: str, b: [u8], from: u64, to: u64)->str {
+    std.text.from_utf8_slice(b[from..to])??""
+}
+
+priv fn jws(b: [u8], at: u64)->u64 {
+    let i=at
+    while i<b.len {
+        let c=b[i]
+        if c==32u8 || c==9u8 || c==10u8 || c==13u8 { i+=1u64 } else { break }
+    }
+    i
+}
+
+priv fn jstr_end(b: [u8], at: u64)->u64 {
+    let i=at+1u64
+    while i<b.len {
+        if b[i]==92u8 { i+=2u64 }
+        else if b[i]==34u8 { return i+1u64 }
+        else { i+=1u64 }
+    }
+    b.len
+}
+
+priv fn jskip_value(b: [u8], at: u64)->u64 {
+    let i=jws(b,at)
+    if i>=b.len { return i }
+    let c=b[i]
+    if c==34u8 { return jstr_end(b,i) }
+    if c==123u8 {
+        let j=jws(b,i+1u64)
+        if j<b.len && b[j]==125u8 { return j+1u64 }
+        while j<b.len {
+            let ke=jstr_end(b,j)
+            j=jws(b,ke)
+            if j<b.len && b[j]==58u8 { j+=1u64 }
+            j=jskip_value(b,j)
+            j=jws(b,j)
+            if j>=b.len { return j }
+            if b[j]==44u8 { j=jws(b,j+1u64); continue }
+            if b[j]==125u8 { return j+1u64 }
+            return j
+        }
+        return b.len
+    }
+    if c==91u8 {
+        let j=jws(b,i+1u64)
+        if j<b.len && b[j]==93u8 { return j+1u64 }
+        while j<b.len {
+            j=jskip_value(b,j)
+            j=jws(b,j)
+            if j>=b.len { return j }
+            if b[j]==44u8 { j=jws(b,j+1u64); continue }
+            if b[j]==93u8 { return j+1u64 }
+            return j
+        }
+        return b.len
+    }
+    let j=i
+    while j<b.len {
+        let d=b[j]
+        if d==44u8||d==93u8||d==125u8||d==32u8||d==9u8||d==10u8||d==13u8 { break }
+        j+=1u64
+    }
+    j
+}
+
+priv fn jdecode_string(raw: str, path: str)->str fails {BFailure} {
+    let v=try { std.json.Value.parse(raw)? } catch { _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON.") }
+    match v {
+        .Str{value}=>value,
+        _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON."),
+    }
+}
+
+priv fn jfind_member(src: str, b: [u8], start: u64, end: u64, want: str, path: str)->Option<JMember> fails {BFailure} {
+    if start>=b.len || b[start]!=123u8 { return .None }
+    let i=jws(b,start+1u64)
+    while i<end && i<b.len {
+        if b[i]==125u8 { return .None }
+        let ks=i
+        let ke=jstr_end(b,i)
+        if ke>end { return .None }
+        let key=jdecode_string(jraw(src,b,ks,ke),path)?
+        let j=jws(b,ke)
+        if j>=end || b[j]!=58u8 { return .None }
+        let vs=jws(b,j+1u64)
+        let ve=jskip_value(b,vs)
+        if key==want { return .Some(JMember{ks,ke,vs,ve}) }
+        j=jws(b,ve)
+        if j<end && b[j]==44u8 { i=jws(b,j+1u64); continue }
+        break
+    }
+    .None
+}
+
+priv fn jarray_spans(b: [u8], start: u64, end: u64)->Vec<JRange> {
+    let out: Vec<JRange>=Vec.new()
+    if start>=b.len || b[start]!=91u8 { return out }
+    let i=jws(b,start+1u64)
+    while i<end && i<b.len {
+        if b[i]==93u8 { break }
+        let e=jskip_value(b,i)
+        out.push(JRange{s:i,e:e})
+        i=jws(b,e)
+        if i<end && b[i]==44u8 { i=jws(b,i+1u64); continue }
+        break
+    }
+    out
+}
+
+priv fn jobject_spans(b: [u8], start: u64, end: u64)->Vec<JRange> {
+    let out: Vec<JRange>=Vec.new()
+    if start>=b.len || b[start]!=123u8 { return out }
+    let i=jws(b,start+1u64)
+    while i<end && i<b.len {
+        if b[i]==125u8 { break }
+        let ks=i
+        let ke=jstr_end(b,i)
+        let j=jws(b,ke)
+        if j<end && b[j]==58u8 {
+            let vs=jws(b,j+1u64)
+            let ve=jskip_value(b,vs)
+            out.push(JRange{s:ks,e:ve})
+            i=jws(b,ve)
+            if i<end && b[i]==44u8 { i=jws(b,i+1u64); continue }
+        }
+        break
+    }
+    out
+}
+
+priv fn jlead_ws(src: str, b: [u8], boundary: u64, item_start: u64)->str {
+    let at=item_start
+    while at>boundary && (b[at-1u64]==32u8 || b[at-1u64]==9u8 || b[at-1u64]==10u8 || b[at-1u64]==13u8) {
+        at-=1u64
+    }
+    jraw(src,b,at,item_start)
+}
+
+priv fn jtrail_ws(src: str, b: [u8], after_close: u64)->str {
+    if after_close==0u64 { return "" }
+    let close=after_close-1u64
+    let at=close
+    while at>0u64 && (b[at-1u64]==32u8 || b[at-1u64]==9u8 || b[at-1u64]==10u8 || b[at-1u64]==13u8) {
+        at-=1u64
+    }
+    jraw(src,b,at,close)
+}
+
+priv fn jrebuild_array(src: str, b: [u8], start: u64, end: u64, items: Vec<JRange>, repl: Vec<str>, keep: Vec<bool>)->str {
+    let out=""
+    let any=false
+    for idx in 0u64..items.len() {
+        if !keep[idx] { continue }
+        let it=items[idx]
+        let ws=jlead_ws(src,b,start,it.s)
+        if !any { out.push("["); out.push(ws) } else { out.push(","); out.push(ws) }
+        if repl[idx].len()>0u64 { out.push(repl[idx].clone()) }
+        else { out.push(jraw(src,b,it.s,it.e)) }
+        any=true
+    }
+    if !any { return "[]" }
+    out.push(jtrail_ws(src,b,end))
+    out.push("]")
+    out
+}
+
+priv fn jrebuild_object_without(src: str, b: [u8], start: u64, end: u64, exclude: str, path: str)->str fails {BFailure} {
+    let items=jobject_spans(b,start,end)
+    let out=""
+    let any=false
+    for idx in 0u64..items.len() {
+        let it=items[idx]
+        let ks=it.s
+        let ke=jstr_end(b,ks)
+        let key=jdecode_string(jraw(src,b,ks,ke),path)?
+        if key==exclude { continue }
+        let ws=jlead_ws(src,b,start,it.s)
+        if !any { out.push("{"); out.push(ws) } else { out.push(","); out.push(ws) }
+        out.push(jraw(src,b,it.s,it.e))
+        any=true
+    }
+    if !any { return "{}" }
+    out.push(jtrail_ws(src,b,end))
+    out.push("}")
+    out
+}
+
+priv fn jreplace(src: str, from: u64, to: u64, middle: str)->str {
+    let b:[u8]=src
+    "${jraw(src,b,0u64,from)}${middle}${jraw(src,b,to,b.len)}"
+}
+
+// ---------- config parsing and marker detection ----------
+
+priv fn hooks_parse_root(src: str, path: str)->std.json.Value fails {BFailure} {
+    let v=try { std.json.Value.parse(src)? } catch {
+        _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON, so nothing was changed."),
+    }
+    if !v.is_object() {
+        fail hooks_refuse("Can't read ${path}: its JSON isn't an object, so nothing was changed.")
+    }
+    v
+}
+
+priv fn hooks_command_of(v: std.json.Value)->Option<str> {
+    let cmd=match (try v.get("command")).ok() {
+        .Some(x)=>x,
+        .None=>return .None,
+    }
+    match cmd {
+        .Str{value}=>.Some(value),
+        _=>.None,
+    }
+}
+
+priv fn hooks_has_field(v: std.json.Value, key: str)->bool {
+    match (try v.get(key)) {
+        .Ok(x)=>{ let _=x; true },
+        .Err(_)=>false,
+    }
+}
+
+priv fn hooks_installed_config(src: str, agent: str, path: str)->Option<str> fails {BFailure} {
+    let _=hooks_parse_root(src,path)?
+    let b:[u8]=src
+    let rs=jws(b,0u64)
+    let re=jskip_value(b,rs)
+    let hooksm=match jfind_member(src,b,rs,re,"hooks",path)? {
+        .Some(m)=>m,
+        .None=>return .None,
+    }
+    if hooksm.vs>=b.len || b[hooksm.vs]!=123u8 {
+        fail hooks_refuse("Can't read ${path}: its hooks value isn't an object, so nothing was changed.")
+    }
+    let event=if agent=="cursor" {"stop"} else {"Stop"}
+    let eventm=match jfind_member(src,b,hooksm.vs,hooksm.ve,event,path)? {
+        .Some(m)=>m,
+        .None=>return .None,
+    }
+    if eventm.vs>=b.len || b[eventm.vs]!=91u8 {
+        fail hooks_refuse("Can't read ${path}: its hooks.${event} value isn't an array, so nothing was changed.")
+    }
+    let items=jarray_spans(b,eventm.vs,eventm.ve)
+    if agent=="cursor" {
+        for idx in 0u64..items.len() {
+            let it=items[idx]
+            let raw=jraw(src,b,it.s,it.e)
+            let v=try { std.json.Value.parse(raw)? } catch { _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON, so nothing was changed.") }
+            if !v.is_object() {
+                fail hooks_refuse("Can't read ${path}: a hook entry isn't an object, so nothing was changed.")
+            }
+            if hooks_command_of(v.clone()) is .Some(value) {
+                if hooks_ours(value.clone()) { return .Some(value) }
+            }
+        }
+    } else {
+        for idx in 0u64..items.len() {
+            let it=items[idx]
+            let raw=jraw(src,b,it.s,it.e)
+            let v=try { std.json.Value.parse(raw)? } catch { _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON, so nothing was changed.") }
+            if !v.is_object() {
+                fail hooks_refuse("Can't read ${path}: a hook group isn't an object, so nothing was changed.")
+            }
+            let gb:[u8]=raw
+            let gs=0u64
+            let ge=raw.len
+            match jfind_member(raw,gb,gs,ge,"hooks",path)? {
+              .Some(ghm)=>{
+                if ghm.vs<gb.len && gb[ghm.vs]==91u8 {
+                    let hitems=jarray_spans(gb,ghm.vs,ghm.ve)
+                    for jdx in 0u64..hitems.len() {
+                        let hi=hitems[jdx]
+                        let hraw=jraw(raw,gb,hi.s,hi.e)
+                        let hv=try { std.json.Value.parse(hraw)? } catch { _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON, so nothing was changed.") }
+                        if !hv.is_object() {
+                            fail hooks_refuse("Can't read ${path}: a hook entry isn't an object, so nothing was changed.")
+                        }
+                        if hooks_command_of(hv.clone()) is .Some(value) {
+                            if hooks_ours(value.clone()) { return .Some(value) }
+                        }
+                    }
+                } else if !(ghm.vs<gb.len && gb[ghm.vs]==110u8) {
+                    // absent or null is allowed (no hooks); other shapes are malformed
+                    fail hooks_refuse("Can't read ${path}: a hook group's hooks value isn't an array, so nothing was changed.")
+                }
+              },
+              .None=>{},
+            }
+        }
+    }
+    .None
+}
+
+priv fn hooks_installed_extension(src: str)->Option<str> {
+    let b:[u8]=src
+    let prefix="const COMMAND = "
+    let pb:[u8]=prefix
+    let start=0u64
+    let i=0u64
+    while i<=b.len {
+        if i==b.len || b[i]==10u8 {
+            let raw=jraw(src,b,start,i)
+            let rb:[u8]=raw
+            if rb.len>=pb.len+2u64 && std.text.starts_with(raw.clone(),prefix) && rb[pb.len]==34u8 && rb[rb.len-1u64]==34u8 {
+                let has_cr=false
+                for c in rb { if c==13u8 { has_cr=true } }
+                if !has_cr {
+                    // Board uses PI_COMMAND.exec once: the first matching
+                    // COMMAND line decides; hooks.ts installedHook catches
+                    // read/parse errors as null (not installed), so JSON errors
+                    // and non-ours values are a soft miss here too.
+                    let capture=jraw(raw,rb,pb.len,rb.len)
+                    let v=(try std.json.Value.parse(capture)).ok() ?? return .None
+                    match v {
+                        .Str{value}=>{
+                            if hooks_ours(value.clone()) { return .Some(value) }
+                            return .None
+                        },
+                        _=>return .None,
+                    }
+                }
+            }
+            start=i+1u64
+            if i==b.len { break }
+        }
+        i+=1u64
+    }
+    .None
+}
+
+// ---------- disallow rules ----------
+
+priv fn hooks_rule_in(rules: Vec<str>, s: str)->bool {
+    for r in rules {
+        if r==s { return true }
+    }
+    false
+}
+
+// Removes matching allow-rule strings, preserving all unrelated bytes.
+priv fn hooks_disallow(src: str, path: str, rules: Vec<str>)->Option<str> fails {BFailure} {
+    let _=hooks_parse_root(src,path)?
+    let b:[u8]=src
+    let rs=jws(b,0u64)
+    let re=jskip_value(b,rs)
+    let pm=match jfind_member(src,b,rs,re,"permissions",path)? {
+        .Some(m)=>m,
+        .None=>return .None,
+    }
+    if pm.vs>=b.len || b[pm.vs]==110u8 { return .None }
+    if b[pm.vs]!=123u8 {
+        fail hooks_refuse("Can't read ${path}: its permissions value isn't an object, so nothing was changed.")
+    }
+    let am=match jfind_member(src,b,pm.vs,pm.ve,"allow",path)? {
+        .Some(m)=>m,
+        .None=>return .None,
+    }
+    if am.vs>=b.len || b[am.vs]==110u8 { return .None }
+    if b[am.vs]!=91u8 {
+        fail hooks_refuse("Can't read ${path}: its permissions.allow value isn't an array, so nothing was changed.")
+    }
+    let items=jarray_spans(b,am.vs,am.ve)
+    let keep: Vec<bool>=Vec.new()
+    let repl: Vec<str>=Vec.new()
+    let removed=false
+    for idx in 0u64..items.len() {
+        let it=items[idx]
+        let raw=jraw(src,b,it.s,it.e)
+        let v=try { std.json.Value.parse(raw)? } catch { _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON, so nothing was changed.") }
+        if v is .Str{value} && hooks_rule_in(rules,value) {
+            keep.push(false)
+            removed=true
+        } else {
+            keep.push(true)
+        }
+        repl.push("")
+    }
+    if !removed { return .None }
+    let newarr=jrebuild_array(src,b,am.vs,am.ve,items,repl,keep)
+    .Some(jreplace(src,am.vs,am.ve,newarr))
+}
+
+// ---------- uninstall transform ----------
+
+priv fn hooks_uninstall_config(src: str, path: str, agent: str)->HookUninst fails {BFailure} {
+    let _=hooks_parse_root(src,path)?
+    let b:[u8]=src
+    let rs=jws(b,0u64)
+    let re=jskip_value(b,rs)
+    let hooksm=match jfind_member(src,b,rs,re,"hooks",path)? {
+        .Some(m)=>m,
+        .None=>return HookUninst{removed:false,delete_file:false,content:src.clone()},
+    }
+    if hooksm.vs>=b.len || b[hooksm.vs]!=123u8 {
+        fail hooks_refuse("Can't read ${path}: its hooks value isn't an object, so nothing was changed.")
+    }
+    let event=if agent=="cursor" {"stop"} else {"Stop"}
+    let eventm=match jfind_member(src,b,hooksm.vs,hooksm.ve,event,path)? {
+        .Some(m)=>m,
+        .None=>return HookUninst{removed:false,delete_file:false,content:src.clone()},
+    }
+    if eventm.vs>=b.len || b[eventm.vs]!=91u8 {
+        fail hooks_refuse("Can't read ${path}: its hooks.${event} value isn't an array, so nothing was changed.")
+    }
+    let items=jarray_spans(b,eventm.vs,eventm.ve)
+    let keep: Vec<bool>=Vec.new()
+    let repl: Vec<str>=Vec.new()
+    let removed=false
+    if agent=="cursor" {
+        for idx in 0u64..items.len() {
+            let it=items[idx]
+            let raw=jraw(src,b,it.s,it.e)
+            let v=try { std.json.Value.parse(raw)? } catch { _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON, so nothing was changed.") }
+            if !v.is_object() {
+                fail hooks_refuse("Can't read ${path}: a hook entry isn't an object, so nothing was changed.")
+            }
+            let ours=hooks_command_of(v.clone()) is .Some(cmd) && hooks_ours(cmd)
+            if ours {
+                keep.push(false); removed=true
+            } else { keep.push(true) }
+            repl.push("")
+        }
+    } else {
+        for idx in 0u64..items.len() {
+            let it=items[idx]
+            let raw=jraw(src,b,it.s,it.e)
+            let v=try { std.json.Value.parse(raw)? } catch { _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON, so nothing was changed.") }
+            if !v.is_object() {
+                fail hooks_refuse("Can't read ${path}: a hook group isn't an object, so nothing was changed.")
+            }
+            let gb:[u8]=raw
+            let gs=0u64
+            let ge=raw.len
+            let ghm=match jfind_member(raw,gb,gs,ge,"hooks",path)? {
+                .Some(m)=>m,
+                .None=>{
+                    // A group with no hooks has none to keep; Board's `without` drops it.
+                    keep.push(false); repl.push(""); continue
+                },
+            }
+            if !(ghm.vs<gb.len && gb[ghm.vs]==91u8) {
+                if ghm.vs<gb.len && gb[ghm.vs]==110u8 {
+                    keep.push(false); repl.push(""); continue
+                }
+                fail hooks_refuse("Can't read ${path}: a hook group's hooks value isn't an array, so nothing was changed.")
+            }
+            let hitems=jarray_spans(gb,ghm.vs,ghm.ve)
+            let hkeep: Vec<bool>=Vec.new()
+            let hrepl: Vec<str>=Vec.new()
+            let hremoved=false
+            let hkept=0u64
+            for jdx in 0u64..hitems.len() {
+                let hi=hitems[jdx]
+                let hraw=jraw(raw,gb,hi.s,hi.e)
+                let hv=try { std.json.Value.parse(hraw)? } catch { _=>fail hooks_refuse("Can't read ${path}: it isn't valid JSON, so nothing was changed.") }
+                if !hv.is_object() {
+                    fail hooks_refuse("Can't read ${path}: a hook entry isn't an object, so nothing was changed.")
+                }
+                let ours=hooks_command_of(hv.clone()) is .Some(cmd) && hooks_ours(cmd)
+                if ours {
+                    hkeep.push(false); hrepl.push(""); hremoved=true
+                } else {
+                    hkeep.push(true); hrepl.push(""); hkept+=1u64
+                }
+            }
+            if hkept==0u64 {
+                keep.push(false); repl.push("")
+                if hremoved { removed=true }
+            } else if hremoved {
+                let newhooks=jrebuild_array(raw,gb,ghm.vs,ghm.ve,hitems,hrepl,hkeep)
+                let newgroup=jreplace(raw,ghm.vs,ghm.ve,newhooks)
+                keep.push(true); repl.push(newgroup); removed=true
+            } else {
+                keep.push(true); repl.push("")
+            }
+        }
+    }
+    if !removed {
+        return HookUninst{removed:false,delete_file:false,content:src.clone()}
+    }
+    let newevent=jrebuild_array(src,b,eventm.vs,eventm.ve,items,repl,keep)
+    let anykept=false
+    for k in keep { if k { anykept=true } }
+    if anykept {
+        let next=jreplace(src,eventm.vs,eventm.ve,newevent)
+        return HookUninst{removed:true,delete_file:false,content:next}
+    }
+    let resthooks=jrebuild_object_without(src,b,hooksm.vs,hooksm.ve,event,path)?
+    let after=jreplace(src,hooksm.vs,hooksm.ve,resthooks)
+    // Root keys other than hooks/version, and hooks keys other than this event.
+    let root_items=jobject_spans(b,rs,re)
+    let rest=0u64
+    for idx in 0u64..root_items.len() {
+        let it=root_items[idx]
+        let ks=it.s
+        let ke=jstr_end(b,ks)
+        let key=jdecode_string(jraw(src,b,ks,ke),path)?
+        if key!="hooks" && key!="version" { rest+=1u64 }
+    }
+    let hooks_items=jobject_spans(b,hooksm.vs,hooksm.ve)
+    let rest_hooks=0u64
+    for idx in 0u64..hooks_items.len() {
+        let it=hooks_items[idx]
+        let ks=it.s
+        let ke=jstr_end(b,ks)
+        let key=jdecode_string(jraw(src,b,ks,ke),path)?
+        if key!=event { rest_hooks+=1u64 }
+    }
+    if rest==0u64 && rest_hooks==0u64 {
+        return HookUninst{removed:true,delete_file:true,content:""}
+    }
+    HookUninst{removed:true,delete_file:false,content:after}
+}
+
+// ---------- command ----------
+
+priv fn hooks_agent_valid(name: str)->bool {
+    name=="claude" || name=="codex" || name=="cursor" || name=="pi"
+}
+
+fn bcmd_hooks(words: Vec<str>, _typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.os.Libc} fails {BFailure} {
+    let action=if words.len()>1u64 { words[1].clone() } else { "" }
+    if action!="uninstall" {
+        let gone=if action=="" { "`plasma hooks` is gone. Turn-end hooks were removed." } else { "`plasma hooks ${action.clone()}` is gone. Turn-end hooks were removed." }
+        let f=bf_usage(gone, "unknown_command")
+        f.next_why.push("Clear an earlier install")
+        let rec: Vec<str>=Vec.new(); rec.push("plasma"); rec.push("hooks"); rec.push("uninstall")
+        f.next_cmd.push(rec)
+        fail f
+    }
+    let agents: Vec<str>=Vec.new()
+    if words.len()>2u64 {
+        for i in 2u64..words.len() {
+            let name=words[i].clone()
+            if !hooks_agent_valid(name.clone()) {
+                fail bf_usage("Unknown agent ${name}. The agents are claude, codex, cursor, pi.", "invalid_arguments")
+            }
+            agents.push(name)
+        }
+    } else {
+        agents.push("claude"); agents.push("codex"); agents.push("cursor"); agents.push("pi")
+    }
+    let home=hooks_home_required()?
+    let width=0u64
+    for a in agents {
+        let n=hooks_display(a).len
+        if n>width { width=n }
+    }
+    let changes: Vec<HookChange>=Vec.new()
+    for a in agents {
+        let agent=a.clone()
+        let path=hooks_agent_file(agent.clone(),home)
+        let shape=hooks_shape(agent.clone())
+        let read_opt=if shape=="extension" { hooks_read_file(path.clone(),false)? } else { hooks_read_file(path.clone(),true)? }
+        let srcfile=match read_opt {
+            .Some(f)=>f,
+            .None=>{
+                changes.push(HookChange{agent:agent.clone(),installed:false,removed:false,file:path.clone(),target:"",delete_file:false,write_file:false,content:"",allow_path:"",allow_target:"",allow_write:false,allow_content:""})
+                continue
+            },
+        }
+        let src=srcfile.content.clone()
+        let target=srcfile.target.clone()
+        let installed_opt=if shape=="extension" {
+            hooks_installed_extension(src.clone())
+        } else {
+            hooks_installed_config(src.clone(),agent.clone(),path.clone())?
+        }
+        let cmd=match installed_opt {
+            .Some(c)=>c,
+            .None=>{
+                changes.push(HookChange{agent:agent.clone(),installed:false,removed:false,file:path.clone(),target:"",delete_file:false,write_file:false,content:"",allow_path:"",allow_target:"",allow_write:false,allow_content:""})
+                continue
+            },
+        }
+        if shape=="extension" {
+            changes.push(HookChange{agent:agent.clone(),installed:true,removed:true,file:path.clone(),target:target.clone(),delete_file:true,write_file:false,content:"",allow_path:"",allow_target:"",allow_write:false,allow_content:""})
+            continue
+        }
+        let cli=hooks_cli_of(cmd.clone())
+        let mut_src=src.clone()
+        let allow_path=""
+        let allow_target=""
+        let allow_content=""
+        let allow_write=false
+        if agent=="claude" {
+            let rules: Vec<str>=Vec.new()
+            let subs=["reply","post","read","channels","update"]
+            for sub in subs { rules.push("Bash(${cli} ${sub.clone()}:*)") }
+            match hooks_disallow(mut_src.clone(),path.clone(),rules)? {
+                .Some(nextsrc)=>{ mut_src=nextsrc },
+                .None=>{},
+            }
+        } else if agent=="cursor" && cli=="vb" {
+            let ap=hooks_cursor_allow_file(home)
+            let rules: Vec<str>=Vec.new(); rules.push("Shell(vb)")
+            match hooks_read_file(ap.clone(),true)? {
+                .Some(asrc)=>{
+                    match hooks_disallow(asrc.content.clone(),ap.clone(),rules)? {
+                        .Some(nextasrc)=>{ allow_path=ap.clone(); allow_target=asrc.target.clone(); allow_content=nextasrc; allow_write=true },
+                        .None=>{},
+                    }
+                },
+                .None=>{},
+            }
+        }
+        let res=hooks_uninstall_config(mut_src.clone(),path.clone(),agent.clone())?
+        changes.push(HookChange{agent:agent.clone(),installed:true,removed:res.removed,file:path.clone(),target:target.clone(),delete_file:res.delete_file,write_file:res.removed && !res.delete_file,content:res.content,allow_path:allow_path,allow_target:allow_target,allow_write:allow_write,allow_content:allow_content})
+    }
+    let json=bflag_bool(flags,"json")
+    let human_rows: Vec<std.json.Value>=Vec.new()
+    let rows: Vec<std.json.Value>=Vec.new()
+    for ch in changes {
+        if ch.allow_write { let _=hooks_write_file(ch.allow_target.clone(),ch.allow_path.clone(),ch.allow_content.clone())? }
+        if ch.delete_file { let _=hooks_delete_file(ch.file.clone())? }
+        else if ch.write_file { let _=hooks_write_file(ch.target.clone(),ch.file.clone(),ch.content.clone())? }
+        if json {
+            let o=std.json.object()
+            o.push("agent",text(ch.agent.clone()))
+            o.push("outcome",text(if ch.removed {"removed"} else {"unchanged"}))
+            if ch.installed { o.push("file",text(ch.file.clone())) } else { o.push("file",std.json.Value.Null) }
+            rows.push(o.finish())
+        } else {
+            let o=std.json.object()
+            o.push("name",text(hooks_display(ch.agent.clone())))
+            o.push("removed",.Bool{value:ch.removed})
+            if ch.installed { o.push("file",text(hooks_tilde(home,ch.file.clone()))) } else { o.push("file",std.json.Value.Null) }
+            human_rows.push(o.finish())
+        }
+    }
+    if json {
+        bwrite_out(std.json.encode(bfmt_hooks_result(rows)))
+    } else {
+        bwrite_raw("${bfmt_hooks(human_rows)}\n")
+    }
+    0u8
+}

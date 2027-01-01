@@ -105,11 +105,12 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     info=member.json_call("/api/session");assert info["state"]=="signedIn";member.csrf=info["csrf"]
     assert info["actor"]["id"]!=owner.json_call("/api/session")["actor"]["id"]
 
-    # Pre-Keyring caller headers are refused with 403 on all three routes.
+    # Caller narrowing/profile headers are parsed on upload routes; malformed
+    # and retired header names are refused, never ignored.
     preflight={"name":"header.bin","type":"application/octet-stream","size":4}
-    for header_name,header_value in (("X-Board-Can","*=read"),("X-Board-Profile","helper")):
+    for header_name,header_value,code in (("X-Board-Can","*=nope","invalid_scope"),("X-Board-Profile","not a profile","invalid_profile"),("X-Board-Scope","*=read","invalid_scope")):
         st,raw,_=call(owner,base+"/attachments/uploads","POST",preflight,{header_name:header_value})
-        assert st==403 and error_code(raw)=="forbidden",(header_name,st,raw)
+        assert st==400 and error_code(raw)==code,("start",header_name,st,raw)
 
     data=b"direct upload bytes"
     digest=base64.b64encode(hashlib.sha256(data).digest()).decode()
@@ -147,11 +148,14 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     assert message_answers[0]==message_answers[1]==message_answers[2],message_answers
     assert actor_answers[0]==actor_answers[1]==actor_answers[2],actor_answers
 
+    # Finish parses the headers but, like Board ownUpload, needs no post there:
+    # read-only and a same-person profile both reach the pending-file check.
+    st,raw,_=finish(owner,ticket["id"],headers={"X-Board-Can":"*=read"})
+    assert st==409 and error_code(raw)=="not_uploaded",(st,raw)
+    st,raw,_=finish(owner,ticket["id"],headers={"X-Board-Profile":"helper"})
+    assert st==409 and error_code(raw)=="not_uploaded",(st,raw)
     for header_name,header_value in (("X-Board-Can","*=read"),("X-Board-Profile","helper")):
-        hdr={header_name:header_value}
-        st,raw,_=finish(owner,ticket["id"],headers=hdr)
-        assert st==403 and error_code(raw)=="forbidden",(header_name,st,raw)
-        st,raw=put(ticket,data,headers_extra=hdr)
+        st,raw=put(ticket,data,headers_extra={header_name:header_value})
         assert st==403 and error_code(raw)=="forbidden",(header_name,st,raw)
 
     # Hidden restricted channels are absent from every browser-facing surface,
@@ -314,6 +318,140 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     st,raw,_=call(owner,base+"/grants/default/update","POST",{"can":{"*":"all"}})
     assert st==200,(st,raw[:300])
 
+    # Narrowing/profiles on upload (POST /attachments), uploadStart and uploadFinish.
+    owner_actor=owner.json_call("/api/session")["actor"]["id"]
+    def raw_upload(actor,body,headers=None,channel="integration",name="file.bin"):
+        h=actor.headers(True)
+        h.update({"Content-Type":"application/octet-stream","X-Board-Channel":channel,"X-Board-Filename":name})
+        if headers:h.update(headers)
+        return bench.request(port,base+"/attachments","POST",body,h,30)
+    def download(actor,att,headers=None):
+        h=actor.headers(False)
+        if headers:h.update(headers)
+        return bench.request(port,base+"/attachments/"+att,"GET",None,h,30)
+    for header_name,header_value,code in (("X-Board-Can","*=nope","invalid_scope"),("X-Board-Profile","not a profile","invalid_profile"),("X-Board-Scope","*=read","invalid_scope")):
+        hdr={header_name:header_value}
+        st,raw,_=finish(owner,"AAAAAAAAAAAAAAAAAAAAAA",headers=hdr)
+        assert st==400 and error_code(raw)==code,("finish",header_name,st,raw)
+        st,raw,_=raw_upload(owner,b"x",hdr)
+        assert st==400 and error_code(raw)==code,("upload",header_name,st,raw)
+
+    # Read-only cannot upload or start; post elsewhere may start, but linking
+    # still needs post in the destination channel.
+    st,raw,_=call(owner,base+"/attachments/uploads","POST",preflight,{"X-Board-Can":"*=read"})
+    assert st==403 and error_code(raw)=="forbidden",(st,raw)
+    st,raw,_=raw_upload(owner,b"x",{"X-Board-Can":"*=read"})
+    assert st==403 and error_code(raw)=="forbidden",(st,raw)
+    owner.json_call(base+"/channels","POST",{"path":"elsewhere"})
+    narrow={"X-Board-Can":"elsewhere/=post"}
+    narrow_post={"X-Board-Can":"elsewhere/=read,post"}
+    st,raw,_=raw_upload(owner,b"wrong channel",narrow,name="denied.bin")
+    assert st==403 and error_code(raw)=="forbidden",(st,raw)
+    st,raw,_=raw_upload(owner,b"narrow upload",narrow_post,channel="elsewhere",name="allowed.bin")
+    assert st==201,(st,raw[:300])
+    st,raw,_=call(owner,base+"/attachments/uploads","POST",preflight,narrow)
+    assert st==200,(st,raw[:300]); scoped=json.loads(raw)
+    assert put(scoped,b"post")[0]==200
+    st,raw,_=finish(owner,scoped["id"],headers=narrow)
+    assert st==201,(st,raw[:300])
+    st,raw,_=call(owner,base+"/messages","POST",{"channel":"integration","text":"wrong target","attachments":[scoped["id"]]},narrow_post)
+    assert st==403 and error_code(raw)=="forbidden",(st,raw)
+    st,raw,_=call(owner,base+"/messages","POST",{"channel":"elsewhere","text":"read only target","attachments":[scoped["id"]]},{"X-Board-Can":"elsewhere/=read"})
+    assert st==403 and error_code(raw)=="forbidden",(st,raw)
+    st,got,_=download(owner,scoped["id"])
+    assert st==200 and got==b"post",(st,got[:80])
+    st,raw,_=call(owner,base+"/messages","POST",{"channel":"elsewhere","text":"allowed target","attachments":[scoped["id"]]},narrow_post)
+    assert st==201,(st,raw[:300]); scoped_msg=json.loads(raw)["message"]
+    assert scoped_msg["attachments"][0]["id"]==scoped["id"],scoped_msg
+    st,got,_=download(member,scoped["id"])
+    assert st==200 and got==b"post",(st,got[:80])
+
+    # The uploader is the acting profile. Board owns an upload by principal
+    # (a2.ts:865,870,873-874; blob.ts:77,183), so another profile of the same
+    # person may finish/link/read it, while another principal cannot.
+    profile_preflight={"name":"profile.bin","type":"application/octet-stream","size":len(b"profile bytes")}
+    st,raw,_=call(owner,base+"/attachments/uploads","POST",profile_preflight,{"X-Board-Profile":"draft"})
+    assert st==200,(st,raw[:300]); drafted=json.loads(raw)
+    assert db_query(root,env,pg,"SELECT owner_actor_id FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,drafted["id"]))==[(owner_actor+"+draft",)]
+    assert put(drafted,b"profile bytes")[0]==200
+    st,raw,_=finish(member,drafted["id"],headers={"X-Board-Profile":"helper"})
+    assert st==404 and error_code(raw)=="upload_not_found",(st,raw)
+    st,raw,_=finish(owner,drafted["id"],headers={"X-Board-Profile":"review"})
+    assert st==201,(st,raw[:300])
+    st,got,_=download(owner,drafted["id"],{"X-Board-Profile":"review"})
+    assert st==200 and got==b"profile bytes",(st,got[:80])
+    st,raw,_=download(member,drafted["id"])
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    st,raw,_=call(owner,base+"/messages","POST",{"channel":"integration","text":"profile direct link","attachments":[drafted["id"]]},{"X-Board-Profile":"review"})
+    assert st==201,(st,raw[:300]); profile_msg=json.loads(raw)["message"]
+    assert profile_msg["by"]["actor"]==owner_actor+"+review" and profile_msg["by"]["profile"]=="review",profile_msg["by"]
+    st,got,_=download(member,drafted["id"])
+    assert st==200 and got==b"profile bytes",(st,got[:80])
+    st,raw,_=raw_upload(owner,b"regular profile",{"X-Board-Profile":"draft"},name="draft.txt")
+    assert st==201,(st,raw[:300]); regular=json.loads(raw)["attachment"]
+    assert db_query(root,env,pg,"SELECT owner_actor_id FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,regular["id"]))==[(owner_actor+"+draft",)]
+    st,raw,_=call(owner,base+"/messages","POST",{"channel":"integration","text":"profile regular link","attachments":[regular["id"]]},{"X-Board-Profile":"review"})
+    assert st==201,(st,raw[:300])
+
+    # GET/HEAD/Range parse the same claims: attached files use their channel,
+    # own staged files remain visible to the uploader principal.
+    st,got,_=download(owner,drafted["id"],{"X-Board-Can":"integration/=read"})
+    assert st==200 and got==b"profile bytes",(st,got[:80])
+    st,raw,_=download(owner,drafted["id"],{"X-Board-Can":"elsewhere/=read"})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    missing_raw=download(owner,"AAAAAAAAAAAAAAAAAAAAAA",{"X-Board-Can":"elsewhere/=read"})[1]
+    assert raw==missing_raw,(raw,missing_raw)
+    for header_name,header_value,code in (("X-Board-Can","*=nope","invalid_scope"),("X-Board-Profile","not a profile","invalid_profile"),("X-Board-Scope","*=read","invalid_scope")):
+        hdr={header_name:header_value}
+        st,raw,_=download(owner,drafted["id"],hdr)
+        assert st==400 and error_code(raw)==code,("get",header_name,st,raw)
+        st,raw,_=bench.request(port,base+"/attachments/"+drafted["id"],"HEAD",None,{**owner.headers(False),**hdr},30)
+        assert st==400 and raw==b"",("head",header_name,st,raw[:200])
+    st,got,_=download(owner,drafted["id"],{"X-Board-Can":"integration/=read","Range":"bytes=0-1"})
+    assert st==206 and got==b"pr",(st,got)
+    st,raw,_=download(owner,drafted["id"],{"X-Board-Can":"elsewhere/=read","Range":"bytes=0-1"})
+    assert st==404 and error_code(raw)=="attachment_not_found",(st,raw)
+    for hdr,status in (({"X-Board-Can":"integration/=read"},200),({"X-Board-Can":"elsewhere/=read"},404)):
+        st,body,heads=bench.request(port,base+"/attachments/"+drafted["id"],"HEAD",None,{**owner.headers(False),**hdr},30)
+        assert st==status and body==b"",(hdr,st,body[:100],heads)
+    own=start(owner,preflight)
+    assert put(own,b"own!")[0]==200
+    st,raw,_=finish(owner,own["id"])
+    assert st==201,(st,raw[:300])
+    for hdr in ({"X-Board-Can":"elsewhere/=read"},{"X-Board-Profile":"review","X-Board-Can":"elsewhere/=read"}):
+        st,got,_=download(owner,own["id"],hdr)
+        assert st==200 and got==b"own!",(hdr,st,got[:80])
+
+    # A linked file in a restricted channel stays hidden without explicit access
+    # and follows narrowing for the member who has it.
+    private_id="fixture-private-files"; private_path="private-files"
+    db_query(root,env,pg,"INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES (?,?,?,?,?)",(ws,private_id,private_path,1,"restricted"))
+    db_query(root,env,pg,"INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES (?,?,?)",(ws,private_id,owner_actor))
+    st,raw,_=raw_upload(owner,b"private file",channel=private_path,name="private.txt")
+    assert st==201,(st,raw[:300]); private_att=json.loads(raw)["attachment"]
+    st,raw,_=call(owner,base+"/messages","POST",{"channel":private_path,"text":"private linked","attachments":[private_att["id"]]})
+    assert st==201,(st,raw[:300])
+    for actor,hdr in ((member,None),(member,{"X-Board-Can":"private-files/=read"}),(owner,{"X-Board-Can":"integration/=read"})):
+        st,raw,_=download(actor,private_att["id"],hdr)
+        assert st==404 and error_code(raw)=="attachment_not_found",(hdr,st,raw)
+    st,got,_=download(owner,private_att["id"],{"X-Board-Can":"private-files/=read"})
+    assert st==200 and got==b"private file",(st,got[:80])
+
+    # Board ownUpload finishes by read + ownership even after the grant narrowed
+    # or the request is narrowed to read; the post right is checked at linking.
+    changed=start(owner,{"name":"changed.bin","type":"application/octet-stream","size":6})
+    assert put(changed,b"revoke")[0]==200
+    st,raw,_=call(owner,base+"/grants/default/update","POST",{"can":{"*":["read"]}})
+    assert st==200,(st,raw[:300])
+    st,raw,_=finish(owner,changed["id"])
+    assert st==201,(st,raw[:300])
+    st,raw,_=call(owner,base+"/grants/default/update","POST",{"can":{"*":"all"}})
+    assert st==200,(st,raw[:300])
+    narrow_finish=start(owner,{"name":"read-finish.bin","type":"application/octet-stream","size":4})
+    assert put(narrow_finish,b"read")[0]==200
+    st,raw,_=finish(owner,narrow_finish["id"],headers={"X-Board-Can":"*=read"})
+    assert st==201,(st,raw[:300])
+
     # MCP channel list uses the same restricted ACL and never returns it.
     redirect="http://127.0.0.1:38080/callback"
     client=bench.dcr_register(owner,"Direct upload hidden check",redirect,["board:read"])
@@ -347,6 +485,33 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
     member.csrf=member.json_call("/api/session")["csrf"]
     assert_hidden(member,"admin-*grant",can_list_grants=True)
     assert_channel_locked(member,"admin-*grant")
+
+    # Every staged read rechecks the live workspace principal. Cover an
+    # ordinary staged upload in a visible channel and a direct staged upload in
+    # quarantine; channel narrowing away from the staging channel still allows
+    # the uploader principal to read its own staged file.
+    st,raw,_=raw_upload(member,b"member ordinary staged",channel="integration",name="member-staged.txt")
+    assert st==201,(st,raw[:300]); member_ordinary=json.loads(raw)["attachment"]
+    st,raw,_=call(member,base+"/attachments/uploads","POST",{"name":"member-direct.bin","type":"application/octet-stream","size":len(b"member direct staged")})
+    assert st==200,(st,raw[:300]); member_direct_ticket=json.loads(raw)
+    assert put(member_direct_ticket,b"member direct staged")[0]==200
+    st,raw,_=finish(member,member_direct_ticket["id"])
+    assert st==201,(st,raw[:300]); member_direct=json.loads(raw)["attachment"]
+    for att,body,label in ((member_ordinary,b"member ordinary staged","ordinary"),(member_direct,b"member direct staged","direct")):
+        assert db_query(root,env,pg,"SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,att["id"]))==[("staged",)],label
+        st,got,_=download(member,att["id"],{"X-Board-Can":"elsewhere/=read"})
+        assert st==200 and got==body,(label,st,got[:80])
+    db_query(root,env,pg,"UPDATE memberships SET active=FALSE WHERE workspace_id=? AND user_id=?",(ws,member_user))
+    try:
+        for att,body,label in ((member_ordinary,b"member ordinary staged","ordinary"),(member_direct,b"member direct staged","direct")):
+            st,got,_=download(member,att["id"])
+            assert st!=200 and got!=body,(label,st,got[:80])
+            assert st in (401,403,404),(label,st,got[:80])
+    finally:
+        db_query(root,env,pg,"UPDATE memberships SET active=TRUE WHERE workspace_id=? AND user_id=?",(ws,member_user))
+    for att,body,label in ((member_ordinary,b"member ordinary staged","ordinary"),(member_direct,b"member direct staged","direct")):
+        st,got,_=download(member,att["id"])
+        assert st==200 and got==body,(label,st,got[:80])
 
     # Size mismatch and checksum mismatch are rejected and stay quarantined.
     expected_digest=base64.b64encode(hashlib.sha256(b"good").digest()).decode()
@@ -395,15 +560,84 @@ def check_direct_uploads(owner,browser,base,port,root,env,pg,ws):
         else:
             raise AssertionError("abandoned S3 object remained")
 
-    # Limits: well-formed over-limit size is 413 too_large; malformed,
-    # non-positive and bad checksum start bodies are 400 invalid_request.
+    # Limits: well-formed size over Board's 100 MiB start cap is 400
+    # invalid_request; malformed, non-positive and bad checksum start bodies
+    # are 400 invalid_request too. A lower operator upload.max_bytes cap stays
+    # an operator-only 413 too_large check.
     st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"too.bin","type":"application/octet-stream","size":100*1024*1024+1})
-    assert st==413 and error_code(raw)=="too_large",(st,raw)
+    assert st==400 and error_code(raw)=="invalid_request",(st,raw)
     for bad in ({"size":0},{"size":-1},{"size":"100"},{"size":1.5},{"name":"missing.bin","type":"application/octet-stream"}):
         st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"bad.bin","type":"application/octet-stream",**bad})
         assert st==400 and error_code(raw)=="invalid_request",(bad,st,raw)
     st,raw,_=call(owner,base+"/attachments/uploads","POST",{"name":"bad.bin","type":"application/octet-stream","size":1,"sha256":"not-base64"})
     assert st==400 and error_code(raw)=="invalid_request",(st,raw)
+
+    # Two OAuth apps of the same human are distinct principals: neither may
+    # finish, read or link the other's staged uploads (principal_of differs).
+    redirect="http://127.0.0.1:38080/callback"
+    scopes=["board:read","message:write","attachment:write"]
+    def app(name):
+        client=bench.dcr_register(owner,name,redirect,scopes)
+        _,verifier,code=bench.dcr_enroll(owner,client,redirect,scopes,channels="x:3")
+        fields={"grant_type":"authorization_code","client_id":client,"redirect_uri":redirect,"resource":owner.origin+"/mcp","code":code,"code_verifier":verifier}
+        st,raw,_=bench.request(port,"/oauth/token","POST",urlencode(fields).encode(),{"Content-Type":"application/x-www-form-urlencoded"},30)
+        assert st==200,(name,st,raw[:300]); token=json.loads(raw)["access_token"]
+        actor,grant=bench.dcr_actor_grant(owner,ws,client)
+        return token,actor,grant
+    def rpc_response(token,name,args):
+        body={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"name":name,"arguments":args}}
+        headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2026-07-28","Mcp-Method":"tools/call","Mcp-Name":name}
+        return bench.request(port,"/mcp","POST",json.dumps(body).encode(),headers,30)
+    def rpc(token,name,args):
+        st,raw,_=rpc_response(token,name,args)
+        assert st==200,(name,st,raw[:300])
+        return json.loads(raw)["result"]
+    def tool(token,name,args):
+        result=rpc(token,name,args)
+        assert not result.get("isError"),(name,args,result)
+        return result["structuredContent"]
+    def refusal(token,name,args,code):
+        result=rpc(token,name,args)
+        assert result.get("isError") and result["content"][0]["text"]==code,(name,args,result)
+    token_a,actor_a,grant_a=app("Upload app A")
+    token_b,actor_b,grant_b=app("Upload app B")
+    assert actor_a!=actor_b and actor_a.split("+",1)[0]!=actor_b.split("+",1)[0],(actor_a,actor_b)
+    app_data=b"app a file"
+    uploaded=tool(token_a,"board_attachment_upload",{"channel":"integration","name":"app-a.txt","mediaType":"text/plain","data":base64.b64encode(app_data).decode()})["attachment"]
+    refusal(token_b,"board_attachment_get",{"id":uploaded["id"],"offset":0},"not_found")
+    refusal(token_b,"board_attachment_download_url",{"id":uploaded["id"]},"not_found")
+    refusal(token_b,"board_post",{"channel":"integration","text":"cross-app link","attachments":[uploaded["id"]],"idempotencyKey":"cross-app-link"},"not_found")
+    assert db_query(root,env,pg,"SELECT count(*) FROM messages WHERE text=?",("cross-app link",))[0][0]==0
+    assert tool(token_a,"board_attachment_get",{"id":uploaded["id"],"offset":0})["data"]==base64.b64encode(app_data).decode()
+    pending=tool(token_a,"board_attachment_upload_url",{"channel":"integration","name":"app-a-transfer.txt","mediaType":"application/octet-stream","size":4,"sha256":hashlib.sha256(b"data").hexdigest()})
+    transfer_headers=pending["transfer"]["headers"]
+    transfer_path=urlsplit(pending["transfer"]["url"]).path
+    st,raw,_=bench.request(port,transfer_path,"PUT",b"data",{"X-Board-Transfer":transfer_headers["X-Board-Transfer"],"Content-Type":"application/octet-stream","Authorization":"Bearer "+token_b},30)
+    assert st==403,(st,raw[:200])
+    finished=tool(token_a,"board_attachment_upload_url",{"channel":"integration","name":"app-a-finish.txt","mediaType":"application/octet-stream","size":4,"sha256":hashlib.sha256(b"done").hexdigest()})
+    st,raw,_=bench.request(port,urlsplit(finished["transfer"]["url"]).path,"PUT",b"done",{"X-Board-Transfer":finished["transfer"]["headers"]["X-Board-Transfer"],"Content-Type":"application/octet-stream"},30)
+    assert st==200,(st,raw[:300])
+    refusal(token_b,"board_attachment_get",{"id":finished["attachment_id"],"offset":0},"not_found")
+    refusal(token_b,"board_reply",{"parent":profile_msg["id"],"text":"cross-app reply","attachments":[finished["attachment_id"]],"idempotencyKey":"cross-app-reply"},"not_found")
+
+    # A revoked OAuth grant stops an app from reading its staged file over MCP
+    # and from using /mcp/files tickets minted before the revocation.
+    token_c,actor_c,grant_c=app("Revoked upload app")
+    revoked_data=b"revoked app staged"
+    revoked_att=tool(token_c,"board_attachment_upload",{"channel":"integration","name":"revoked-staged.txt","mediaType":"text/plain","data":base64.b64encode(revoked_data).decode()})["attachment"]
+    assert db_query(root,env,pg,"SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",(ws,revoked_att["id"]))==[("staged",)]
+    assert tool(token_c,"board_attachment_get",{"id":revoked_att["id"],"offset":0})["data"]==base64.b64encode(revoked_data).decode()
+    minted_download=tool(token_c,"board_attachment_download_url",{"id":revoked_att["id"]})
+    minted_upload=tool(token_c,"board_attachment_upload_url",{"channel":"integration","name":"revoked-upload.txt","mediaType":"application/octet-stream","size":4,"sha256":hashlib.sha256(b"late").hexdigest()})
+    st,raw,_=owner.call("/api/grants/revoke","POST",{"workspaceId":ws,"grantId":grant_c})
+    assert st==204,(st,raw[:300])
+    st,raw,_=rpc_response(token_c,"board_attachment_get",{"id":revoked_att["id"],"offset":0})
+    assert st==401 and revoked_data not in raw,(st,raw[:300])
+    st,raw,_=bench.request(port,urlsplit(minted_download["transfer"]["url"]).path,"GET",None,{"X-Board-Transfer":minted_download["transfer"]["headers"]["X-Board-Transfer"]},30)
+    assert st==401 and revoked_data not in raw,(st,raw[:300])
+    st,raw,_=bench.request(port,urlsplit(minted_upload["transfer"]["url"]).path,"PUT",b"late",{"X-Board-Transfer":minted_upload["transfer"]["headers"]["X-Board-Transfer"],"Content-Type":"application/octet-stream"},30)
+    assert st==401,(st,raw[:300])
+    assert db_query(root,env,pg,"SELECT count(*) FROM attachments WHERE workspace_id=? AND name=?",(ws,"revoked-upload.txt"))[0][0]==0
     return {"linked":made,"member":member,"hidden_path":HIDDEN,"restricted_path":restricted_path,"legacy_path":LEGACY}
 
 def main():

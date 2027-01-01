@@ -4,6 +4,7 @@ namespace plasma.messages
 // final canonical text in its existing writer before any durable message write.
 pub fn validate_structured(scope:plasma.db.sqlite.Scope,text:str) needs {sql.Db} fails {Error,sql.Error} {
     try {plasma.schemas.validate_text(scope,text)?} catch {
+        plasma.schemas.Error.Detailed{status,code,message}=>fail Error.Detailed{status,code:code.clone(),message:message.clone()},
         plasma.schemas.Error.NotFound=>fail Error.SchemaNotFound,
         plasma.schemas.Error.InvalidBlock=>fail Error.InvalidBlock,
         plasma.schemas.Error.InvalidRequest|plasma.schemas.Error.InvalidId|plasma.schemas.Error.InvalidSchema|plasma.schemas.Error.ReservedSchema|plasma.schemas.Error.Immutable|plasma.schemas.Error.TooManySchemas|plasma.schemas.Error.Corrupt=>fail Error.Corrupt,
@@ -13,7 +14,7 @@ pub fn validate_structured(scope:plasma.db.sqlite.Scope,text:str) needs {sql.Db}
 
 priv fn project_structured(scope:plasma.db.sqlite.Scope,text:str)->Vec<plasma.schemas.Block> needs {sql.Db} fails {Error,sql.Error} {
     try {plasma.schemas.projected_blocks(scope,text)?} catch {
-        plasma.schemas.Error.NotFound|plasma.schemas.Error.InvalidBlock|plasma.schemas.Error.InvalidRequest|plasma.schemas.Error.InvalidId|plasma.schemas.Error.InvalidSchema|plasma.schemas.Error.ReservedSchema|plasma.schemas.Error.Immutable|plasma.schemas.Error.TooManySchemas|plasma.schemas.Error.Corrupt=>fail Error.Corrupt,
+        plasma.schemas.Error.Detailed{status:_,code:_,message:_}|plasma.schemas.Error.NotFound|plasma.schemas.Error.InvalidBlock|plasma.schemas.Error.InvalidRequest|plasma.schemas.Error.InvalidId|plasma.schemas.Error.InvalidSchema|plasma.schemas.Error.ReservedSchema|plasma.schemas.Error.Immutable|plasma.schemas.Error.TooManySchemas|plasma.schemas.Error.Corrupt=>fail Error.Corrupt,
         _=>?,
     }
 }

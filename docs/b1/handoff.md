@@ -30,7 +30,7 @@ Do not accept arbitrary client-supplied channel IDs as the trusted ID argument.
 | read own membership | membership(p,request_id,ws) | workspace.read |
 | list workspace members | list_memberships(p,request_id,ws,after_id,limit) | membership.list, admin/owner |
 | GET /channels | list_channels(p,request_id,ws,prefix,after_path,limit) | channel.list + channel.read |
-| POST /channels | create_channel(p,request_id,ws,id,path) | channel.create, admin/owner |
+| POST /channels | ensure_channel / create_channel | channel.create: read+post at path (member+; scopes, grants, role and x-board-can clipped; Board writes.ts:894-897) |
 | POST /channels/rename | rename_channel(p,request_id,ws,old_path,new_path) | channel.update, admin/owner + current channel visibility |
 | internal channel lookup | read_channel(p,request_id,ws,path) | channel.read |
 
