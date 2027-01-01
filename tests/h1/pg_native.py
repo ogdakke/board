@@ -6,6 +6,7 @@ only the database driver, disposable role/database and readback connection
 change. No SQLite fallback or fixture mocks are accepted.
 """
 import base64
+import importlib.util
 import json
 import os
 import secrets
