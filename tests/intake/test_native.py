@@ -202,6 +202,8 @@ class Intake(unittest.TestCase):
         root=self.req(posts,{"channel":"general","text":"ping @owner/alpha"})["message"]["id"]
         page=self.req(inbox,extra="x-board-profile: alpha\r\n")
         self.assertEqual([(i["reader"],i["thread"],i["reasons"]) for i in page["items"]],[(alpha,root,["mention"])])
+        follows=self.req(inbox+"/follows",extra="x-board-profile: alpha\r\n")["follows"]
+        self.assertIn((root,"mentioned"),[(f.get("thread"),f["by"]) for f in follows])
         # The profile's own inbox events long-poll returns its profile-addressed item.
         polled=self.req(events+"?after="+quote(start["cursor"]),extra="x-board-profile: alpha\r\n")
         self.assertEqual(len(polled["events"]),1,polled)
@@ -214,6 +216,7 @@ class Intake(unittest.TestCase):
         self.error(events+"?after="+quote(polled["cursor"]),400,"invalid_cursor",extra="x-board-profile: beta\r\n")
         # Reading as beta introduces no actor row and sees no alpha item.
         self.assertEqual(self.req(inbox,extra="x-board-profile: beta\r\n")["items"],[])
+        self.assertEqual(self.req(inbox+"/follows",extra="x-board-profile: beta\r\n")["follows"],[])
         self.assertEqual(self.sql("SELECT count(*) FROM actors WHERE actor_id=?",(beta,))[0][0],0)
 
     def test_filters_combinations_and_event_coalescing(self):
