@@ -26,33 +26,70 @@ pub fn reactions(scope:Scope,id:str,limit:i64) -> Vec<Reaction> needs { sql.Db }
 
 @derive(sql.Row)
 pub struct MessageLabel {pub message_id:str,pub key:str,pub value:str}
-// Per-message key order and 500 cap preserved with one windowed query.
+// Per-message key order/500 cap preserved with one windowed query, total rows
+// across chunks bounded by 500 per requested live message, and each statement
+// paged at most 4096 rows (the PostgreSQL driver row frame cap).
 pub fn labels_for_messages(scope:Scope,ids:Vec<str>) -> Vec<MessageLabel> needs { sql.Db } fails { sql.Error } {
     let out:Vec<MessageLabel>=[]
     let ws=scope.workspace_id
+    let cap=500u64*ids.len()
     let start=0u64
-    while start<ids.len() {
-        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+    while start<ids.len() && out.len()<cap {
+        let end=if start+1000u64<ids.len() {start+1000u64} else {ids.len()}
         let chunk:Vec<str>=[]
         for i in start..end {chunk.push(ids[i].clone())}
-        for row in select<MessageLabel>(scope,sql"SELECT message_id,key,value FROM (SELECT message_id,key,value,ROW_NUMBER() OVER(PARTITION BY message_id ORDER BY key) AS rn FROM labels WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)}) l WHERE rn<=500 ORDER BY message_id,key")?.view_of() {out.push(row.clone())}
+        let after_message=""
+        let after_key=""
+        while out.len()<cap {
+            let remaining=cap-out.len()
+            let limit=if remaining>4096u64 {4096i64} else {remaining.to_i64()}
+            let rows=select<MessageLabel>(scope,sql"SELECT l.message_id,l.key,l.value FROM (SELECT message_id,key,value,ROW_NUMBER() OVER(PARTITION BY message_id ORDER BY key) AS rn FROM labels WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)}) l WHERE l.rn<=500 AND (l.message_id>$after_message OR (l.message_id=$after_message AND l.key>$after_key)) ORDER BY l.message_id,l.key LIMIT $limit")?
+            let got=rows.len()
+            for row in rows.view_of() {out.push(row.clone())}
+            if got<limit.to_u64() {break}
+            let last=rows[got-1u64]
+            after_message=last.message_id.clone()
+            after_key=last.key.clone()
+        }
         start=end
     }
     out
 }
 @derive(sql.Row)
 pub struct MessageReaction {pub message_id:str,pub emoji:str,pub actor_id:str}
-// Canonical reaction order, bounded just past the full 1 MiB projection budget
-// so an oversized projection still fails deterministically in message order.
+// Canonical reaction order, bounded by TOTAL rows across chunks just past the
+// full 1 MiB projection budget (minimum cost 64 per row). An oversized page
+// still fails deterministically with ReactionProjectionTooLarge while loading
+// at most 16385 rows, never per-message rows multiplied by page size. Each
+// statement pages at most 4096 rows (the PostgreSQL driver row frame cap).
 pub fn reactions_for_messages(scope:Scope,ids:Vec<str>) -> Vec<MessageReaction> needs { sql.Db } fails { sql.Error } {
     let out:Vec<MessageReaction>=[]
     let ws=scope.workspace_id
+    let cap=16385u64
     let start=0u64
-    while start<ids.len() {
-        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+    while start<ids.len() && out.len()<cap {
+        let end=if start+511u64<ids.len() {start+511u64} else {ids.len()}
         let chunk:Vec<str>=[]
         for i in start..end {chunk.push(ids[i].clone())}
-        for row in select<MessageReaction>(scope,sql"SELECT message_id,emoji,actor_id FROM (SELECT message_id,emoji,actor_id,ROW_NUMBER() OVER(PARTITION BY message_id ORDER BY emoji,actor_id) AS rn FROM reactions WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)}) r WHERE rn<=16385 ORDER BY message_id,emoji,actor_id")?.view_of() {out.push(row.clone())}
+        let after_message=""
+        let after_emoji=""
+        let after_actor=""
+        while out.len()<cap {
+            let remaining=cap-out.len()
+            let limit=if remaining>4096u64 {4096i64} else {remaining.to_i64()}
+            let rows:Vec<MessageReaction>=if after_message=="" {
+                select<MessageReaction>(scope,sql"SELECT message_id,emoji,actor_id FROM reactions WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)} ORDER BY message_id,emoji,actor_id LIMIT $limit")?
+            } else {
+                select<MessageReaction>(scope,sql"SELECT message_id,emoji,actor_id FROM reactions WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)} AND (message_id>$after_message OR (message_id=$after_message AND (emoji>$after_emoji OR (emoji=$after_emoji AND actor_id>$after_actor)))) ORDER BY message_id,emoji,actor_id LIMIT $limit")?
+            }
+            let got=rows.len()
+            for row in rows.view_of() {out.push(row.clone())}
+            if got<limit.to_u64() {break}
+            let last=rows[got-1u64]
+            after_message=last.message_id.clone()
+            after_emoji=last.emoji.clone()
+            after_actor=last.actor_id.clone()
+        }
         start=end
     }
     out

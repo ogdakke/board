@@ -47,31 +47,51 @@ queries: bounded but proportional to task roots.
 `search_threads` and `active_search_threads` now:
 
 - authenticate once (`browser_context`) and resolve the workspace row once per
-  page; channel pages consume the channel rule once, and thread/search rows reuse
-  that context with the per-channel target built from the channel rows loaded
-  in the same transaction. Missing channels still fail `corrupt` in message
-  order; hidden, narrowed and restricted channels still take the same decision
-  path as the single-message helper (`channel_target_known` mirrors
+  page; channel pages consume `workspace.read` outside the channel-error catch
+  (so non-members and removed members still get the old 404 refusal rather than
+  an empty 200 page), then consume the channel rule once. Thread/search rows
+  reuse that context with the per-channel target built from the channel rows
+  loaded in the same transaction. Missing channels still fail `corrupt` in
+  message order; hidden, narrowed and restricted channels still take the same
+  decision path as the single-message helper (`channel_target_known` mirrors
   `channel_target`).
-- load page support rows with set queries: `messages_by_ids`, channels and
-  `channel_access` for the exact channel set, `page_actors` (authors, profile
-  roots and task owner humans), `unsynced_for_messages`,
-  `reactions_for_messages` (canonical order, bounded past the 1 MiB reaction
-  budget), `labels_for_messages` (per-message key order/500 cap),
-  `attached_to_messages` (per-message 11-row sentinel), `tasks_for_messages`,
-  `task_setters_for`, `dependencies_for` (per-task 21 cap), dependency messages,
-  dependency tasks and `all_schema_versions` only when a non-builtin fence is
-  present.
+- restore per-row authorization in pure CPU: every channel page row calls
+  `batch_auth_message(...,"message.read")`; every labeled/list/search/active
+  thread row calls `("thread.read")` for its root and `("message.read")` for its
+  last reply; `read_thread_page` authorizes its requested message and root
+  `thread.read` plus every reply `message.read`. `batch_view` refuses any row not
+  marked authorized, and refuses a restricted channel missing from the page's
+  explicit-access set; `src/messages/read_batch_tests.blood` locks that guard.
+- load page support rows with set queries and group them once into maps:
+  channels and `channel_access` for the exact channel set, `page_actors`
+  (authors, profile roots and task owner humans), `unsynced_for_messages`,
+  `reactions_for_messages` (canonical order, total across chunks capped at
+  16385 rows just past the 1 MiB reaction budget), `labels_for_messages`
+  (per-message key order/500 cap, total across chunks bounded by 500 per live
+  message), `attached_to_messages` (per-message 11-row sentinel, total bounded
+  by 11 per live message; labels/attachments chunk at 1000 ids and reactions at
+  511 ids to keep keyset paging within PostgreSQL's 1024-parameter cap, and
+  each SQL statement returns at most the PostgreSQL driver's 4096-row frame),
+  `tasks_for_messages`,
+  `task_setters_for`,
+  `dependencies_for` (per-task 21 cap), dependency messages, dependency tasks
+  and `all_schema_versions` only when a non-builtin fence is present. Deleted
+  messages are excluded before reaction, label, attachment and task loading so
+  stale rows cannot increase page work.
 - validate and build views in message order, preserving deleted/tombstone
-  empties, reaction budget order/error, attachment and task corruption checks,
-  and the same JSON output fields. PostgreSQL's 1024-bind-parameter cap is
-  handled by bounded 1022-id chunks per statement, so a 2000-reply full page
-  executes 28 read-transaction statements (23 for 10/50/200/500 replies);
-  no per-reply work remains. The 10 vs 200 regression test asserts identical
-  counts: 23 read-transaction statements, 35 including the HTTP credential
-  refresh transaction. The test excludes database connection setup statements
-  from the SQL execution count; raw PostgreSQL duration lines can also contain
-  connection setup lines when a fixture opens a new connection.
+  empties, reaction budget order/error (`ReactionProjectionTooLarge`, same
+  413 `response_too_large` as the single-message path), attachment and task
+  corruption checks, and the same JSON output fields. All per-row lookups use
+  hash maps keyed by channel/message/actor/task ids; grouped reactions, labels,
+  dependencies and attachments are stored once per parent instead of scanning
+  all rows per message. PostgreSQL's 1024-bind-parameter cap is handled by
+  bounded 1022-id chunks per statement, so a 2000-reply full page executes 28
+  read-transaction statements (23 for 10/50/200/500 replies); no per-reply SQL
+  work remains. The 10 vs 200 regression test asserts identical counts: 23
+  read-transaction statements, 35 including the HTTP credential refresh
+  transaction. The test excludes database connection setup statements from the
+  SQL execution count; raw PostgreSQL duration lines can also contain connection
+  setup lines when a fixture opens a new connection.
 - keep root/replies projection in one batch for `read_thread_page`, one batch per
   channel/thread/search page. Cross-channel search rows authorize each row's own
   loaded channel; no channel decision is inherited across channels.

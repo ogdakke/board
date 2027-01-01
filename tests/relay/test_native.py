@@ -610,6 +610,19 @@ def suite(owner, base, port, connection):
     assert json.loads(nraw)["older"] is None and json.loads(mraw)["older"] is None
     th, traw, _ = bench.request(port, posts + "/" + rb_root["id"] + "?limit=10", "GET", None, {**owner.headers(), "x-board-can": "alpha=read"}, 30)[:3]
     assert th == 404 and json.loads(traw)["error"]["code"] in {"message_not_found", "not_found"}, (th, traw[:200])
+    # A non-member and a removed member get the same 404 channel_not_found on
+    # channel pages and labeled threads; workspace.read is consumed outside the
+    # channel refusal catch, matching the old binary on both databases.
+    nonmember, nonmember_id = enroll("intruder", "intruder@example.invalid", "member")
+    with connection() as (db, mark):
+        member_user = db.execute(f"SELECT user_id FROM actors WHERE actor_id={mark}", (member_id,)).fetchone()[0]
+        nonmember_user = db.execute(f"SELECT user_id FROM actors WHERE actor_id={mark}", (nonmember_id,)).fetchone()[0]
+        db.execute(f"UPDATE memberships SET active=FALSE WHERE workspace_id={mark} AND user_id={mark}", (ws, member_user))
+        db.execute(f"DELETE FROM memberships WHERE workspace_id={mark} AND user_id={mark}", (ws, nonmember_user))
+    for who in (member, nonmember):
+        for path in (posts + "?channel=read-batch&limit=10", base + "/threads?channel=read-batch&limit=50"):
+            st, raw, _ = bench.request(port, path, "GET", None, who.headers(), 30)
+            assert st == 404 and json.loads(raw)["error"]["code"] == "channel_not_found", (path, st, raw[:200])
     print(json.dumps({"relayNative": "pass"}), flush=True)
 
 def main():

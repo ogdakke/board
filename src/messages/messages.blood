@@ -495,146 +495,139 @@ priv fn page(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:s
 }
 
 // --- Page read batching -------------------------------------------------
-// One browser context and one channel authorization per page; every row is
-// held to the same current snapshot and the same per-channel rule. Supporting
-// rows are loaded in set queries and validated in message order, preserving
-// the exact error and reaction-budget order of the single-message projection.
+// One browser context and one workspace resolution per page. Every row is
+// held to the same current snapshot and still consumes its own message/thread
+// operation through the page context; channel rows and grouped support rows
+// are loaded once in bounded set queries. Supporting rows are validated in
+// message order, preserving the exact error and reaction-budget order of the
+// single-message projection.
 priv struct PageAuth {
     ctx: plasma.auth.policy.AuthContext,
     ws: str,
     workspace_exists: bool,
-    channels: Vec<plasma.db.sqlite.Channel>,
-    allowed: Vec<str>,
+    channels: Map<str, plasma.db.sqlite.Channel>,
+    allowed: Map<str, bool>,
+    authorized: Map<str, bool>,
 }
 priv struct ChannelAuth {
     auth: PageAuth,
     channel: plasma.db.sqlite.Channel,
 }
 priv struct PageData {
-    channels: Vec<plasma.db.sqlite.Channel>,
-    allowed: Vec<str>,
-    actors: Vec<plasma.db.sqlite.Actor>,
-    unsynced: Vec<str>,
-    reactions: Vec<plasma.db.sqlite.MessageReaction>,
-    labels: Vec<plasma.db.sqlite.MessageLabel>,
-    attachments: Vec<plasma.db.sqlite.Attachment>,
-    tasks: Vec<plasma.db.sqlite.Task>,
-    setters: Vec<plasma.db.sqlite.PageTaskSetters>,
-    deps: Vec<plasma.db.sqlite.PageDependency>,
-    dep_messages: Vec<plasma.db.sqlite.Message>,
-    dep_tasks: Vec<plasma.db.sqlite.Task>,
-    schemas: Vec<plasma.db.sqlite.RegisteredSchema>,
-}
-priv fn batch_has(xs:Vec<str>,value:str) -> bool {
-    for x in xs.view_of() {if x==value {return true}}
-    false
-}
-priv fn batch_channel(rows:Vec<plasma.db.sqlite.Channel>,id:str) -> Option<plasma.db.sqlite.Channel> {
-    for row in rows.view_of() {if row.channel_id==id {return .Some(row.clone())}}
-    .None
-}
-priv fn batch_actor(rows:Vec<plasma.db.sqlite.Actor>,id:str) -> Option<plasma.db.sqlite.Actor> {
-    for row in rows.view_of() {if row.actor_id==id {return .Some(row.clone())}}
-    .None
-}
-priv fn batch_human_actor(rows:Vec<plasma.db.sqlite.Actor>,user_id:str) -> Option<plasma.db.sqlite.Actor> {
-    for row in rows.view_of() {
-        if row.kind=="human" && row.user_id is .Some(uid) && uid==user_id {return .Some(row.clone())}
-    }
-    .None
-}
-priv fn batch_message(rows:Vec<plasma.db.sqlite.Message>,id:str) -> Option<plasma.db.sqlite.Message> {
-    for row in rows.view_of() {if row.message_id==id {return .Some(row.clone())}}
-    .None
-}
-priv fn batch_find_message(rows:Vec<plasma.db.sqlite.Message>,id:str) -> plasma.db.sqlite.Message fails {Error} {
-    if !valid_id(id) {fail Error.InvalidRequest}
-    let .Some(m)=batch_message(rows,id) else {fail Error.MessageNotFound}
-    m
-}
-priv fn batch_task(rows:Vec<plasma.db.sqlite.Task>,id:str) -> Option<plasma.db.sqlite.Task> {
-    for row in rows.view_of() {if row.root_message_id==id {return .Some(row.clone())}}
-    .None
-}
-priv fn batch_setters(rows:Vec<plasma.db.sqlite.PageTaskSetters>,id:str) -> Option<plasma.db.sqlite.PageTaskSetters> {
-    for row in rows.view_of() {if row.task_id==id {return .Some(row.clone())}}
-    .None
+    channels: Map<str, plasma.db.sqlite.Channel>,
+    allowed: Map<str, bool>,
+    actors: Map<str, plasma.db.sqlite.Actor>,
+    human_actors: Map<str, plasma.db.sqlite.Actor>,
+    unsynced: Map<str, bool>,
+    reactions: Map<str, Vec<plasma.db.sqlite.MessageReaction>>,
+    labels: Map<str, Vec<plasma.db.sqlite.MessageLabel>>,
+    attachments: Map<str, Vec<plasma.db.sqlite.Attachment>>,
+    tasks: Map<str, plasma.db.sqlite.Task>,
+    setters: Map<str, plasma.db.sqlite.PageTaskSetters>,
+    deps: Map<str, Vec<plasma.db.sqlite.PageDependency>>,
+    dep_messages: Map<str, plasma.db.sqlite.Message>,
+    dep_tasks: Map<str, plasma.db.sqlite.Task>,
+    schemas: Map<str, plasma.db.sqlite.RegisteredSchema>,
 }
 priv fn batch_auth(ctx:plasma.auth.policy.AuthContext,ws:str,exists:bool,channels:Vec<plasma.db.sqlite.Channel>,allowed:Vec<str>) -> PageAuth {
-    PageAuth{ctx:ctx.clone(),ws:ws.clone(),workspace_exists:exists,channels:channels.clone(),allowed:allowed.clone()}
+    let chmap=Map.new<str,plasma.db.sqlite.Channel>()
+    for row in channels.view_of() {chmap.insert(row.channel_id.clone(),row.clone())}
+    let amap=Map.new<str,bool>()
+    for id in allowed.view_of() {amap.insert(id.clone(),true)}
+    PageAuth{ctx:ctx.clone(),ws:ws.clone(),workspace_exists:exists,channels:chmap,allowed:amap,authorized:Map.new<str,bool>()}
 }
 priv fn batch_add_channel(auth:PageAuth,row:plasma.db.sqlite.Channel,allowed:bool) -> PageAuth {
     let channels=auth.channels.clone()
-    let allowed_list=auth.allowed.clone()
-    if batch_channel(channels.clone(),row.channel_id.clone()) is .None {channels.push(row.clone())}
-    if allowed && row.visibility=="restricted" && !batch_has(allowed_list,row.channel_id.clone()) {allowed_list.push(row.channel_id.clone())}
-    PageAuth{ctx:auth.ctx.clone(),ws:auth.ws.clone(),workspace_exists:auth.workspace_exists,channels:channels,allowed:allowed_list}
+    let allowed_map=auth.allowed.clone()
+    if !channels.contains_str(row.channel_id) {channels.insert(row.channel_id.clone(),row.clone())}
+    if allowed && row.visibility=="restricted" {allowed_map.insert(row.channel_id.clone(),true)}
+    PageAuth{ctx:auth.ctx.clone(),ws:auth.ws.clone(),workspace_exists:auth.workspace_exists,channels:channels,allowed:allowed_map,authorized:auth.authorized.clone()}
 }
 priv fn batch_extend_auth(scope:plasma.db.sqlite.Scope,auth:PageAuth,msgs:Vec<plasma.db.sqlite.Message>) -> PageAuth needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
     let channels=auth.channels.clone()
-    let allowed_list=auth.allowed.clone()
+    let allowed_map=auth.allowed.clone()
     let missing:Vec<str>=[]
+    let mseen=Map.new<str,bool>()
     for m in msgs.view_of() {
-        if batch_channel(channels.clone(),m.channel_id.clone()) is .None && !batch_has(missing,m.channel_id.clone()) {missing.push(m.channel_id.clone())}
+        if !channels.contains_str(m.channel_id) && !mseen.contains_str(m.channel_id) {
+            mseen.insert(m.channel_id.clone(),true)
+            missing.push(m.channel_id.clone())
+        }
     }
-    if missing.len()==0u64 {return PageAuth{ctx:auth.ctx.clone(),ws:auth.ws.clone(),workspace_exists:auth.workspace_exists,channels:channels,allowed:allowed_list}}
+    if missing.len()==0u64 {return PageAuth{ctx:auth.ctx.clone(),ws:auth.ws.clone(),workspace_exists:auth.workspace_exists,channels:channels,allowed:allowed_map,authorized:auth.authorized.clone()}}
     let made=plasma.db.sqlite.channels_by_ids(scope,missing)?
-    for ch in made.view_of() {channels.push(ch.clone())}
+    for ch in made.view_of() {channels.insert(ch.channel_id.clone(),ch.clone())}
     let restricted:Vec<str>=[]
+    let rseen=Map.new<str,bool>()
     for ch in made.view_of() {
-        if ch.visibility=="restricted" && !batch_has(restricted,ch.channel_id.clone()) {restricted.push(ch.channel_id.clone())}
+        if ch.visibility=="restricted" && !rseen.contains_str(ch.channel_id) {
+            rseen.insert(ch.channel_id.clone(),true)
+            restricted.push(ch.channel_id.clone())
+        }
     }
     if restricted.len()>0u64 {
         if auth.ctx.principal is .Some(p) {
             let access=plasma.db.sqlite.channel_access_ids(scope,restricted,p.actor_id.clone())?
-            for r in access.view_of() {if !batch_has(allowed_list,r.channel_id.clone()) {allowed_list.push(r.channel_id.clone())}}
+            for r in access.view_of() {allowed_map.insert(r.channel_id.clone(),true)}
         }
     }
-    PageAuth{ctx:auth.ctx.clone(),ws:auth.ws.clone(),workspace_exists:auth.workspace_exists,channels:channels,allowed:allowed_list}
+    PageAuth{ctx:auth.ctx.clone(),ws:auth.ws.clone(),workspace_exists:auth.workspace_exists,channels:channels,allowed:allowed_map,authorized:auth.authorized.clone()}
 }
-priv fn batch_channel_target(ws:str,exists:bool,ctx:plasma.auth.policy.AuthContext,channels:Vec<plasma.db.sqlite.Channel>,allowed:Vec<str>,channel_id:str) -> plasma.auth.policy.Target fails {Error,plasma.workspaces.Error} {
-    let .Some(ch)=batch_channel(channels,channel_id) else {fail Error.Corrupt}
-    let ok=ch.visibility=="restricted" && batch_has(allowed,ch.channel_id.clone())
+priv fn batch_channel_target(ws:str,exists:bool,ctx:plasma.auth.policy.AuthContext,channels:Map<str,plasma.db.sqlite.Channel>,allowed:Map<str,bool>,channel_id:str) -> plasma.auth.policy.Target fails {Error,plasma.workspaces.Error} {
+    let .Some(ch)=channels.get_view_str(channel_id) else {fail Error.Corrupt}
+    let ok=ch.visibility=="restricted" && allowed.contains_str(ch.channel_id)
     plasma.workspaces.channel_target_known(ws,exists,ctx,ch,ok)?
 }
-priv fn batch_auth_message(auth:PageAuth,m:plasma.db.sqlite.Message,op:str) -> plasma.auth.policy.ActorAttribution fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError} {
-    let t=batch_channel_target(auth.ws.clone(),auth.workspace_exists,auth.ctx,auth.channels.clone(),auth.allowed.clone(),m.channel_id.clone())?
+// Pure authorization for one message row. Marking the row here keeps a
+// second, unavoidable guard in batch_view: no row can be projected unless its
+// own operation was consumed and its channel is readable.
+priv fn batch_auth_message(mut auth:PageAuth,m:plasma.db.sqlite.Message,op:str) -> plasma.auth.policy.ActorAttribution fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError} {
+    let t=batch_channel_target(auth.ws,auth.workspace_exists,auth.ctx,auth.channels,auth.allowed,m.channel_id)?
     t.object_id=.Some(m.message_id.clone())
     t.owner_actor_id=.Some(m.actor_id.clone())
-    plasma.workspaces.consume(auth.ctx,op,t)?
+    let actor=plasma.workspaces.consume(auth.ctx,op,t)?
+    auth.authorized.insert(m.message_id.clone(),true)
+    actor
+}
+priv fn batch_channel_path_after_workspace(scope:plasma.db.sqlite.Scope,auth:PageAuth,path:str,op:str) -> (PageAuth,plasma.workspaces.AuthorizedChannel) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    let .Some(row)=plasma.db.sqlite.channel_path(scope,path)? else {fail plasma.workspaces.Error.ChannelNotFound}
+    let allowed=if row.visibility=="restricted" {
+        let .Some(p)=auth.ctx.principal else {fail plasma.workspaces.Error.AuthUnavailable}
+        plasma.db.sqlite.channel_access(scope,row.channel_id.clone(),p.actor_id.clone())?
+    } else {false}
+    let t=plasma.workspaces.channel_target_known(auth.ws.clone(),auth.workspace_exists,auth.ctx.clone(),row,allowed)?
+    let actor=plasma.workspaces.consume(auth.ctx,op,t)?
+    let next=batch_add_channel(auth,row,allowed)
+    (next,plasma.workspaces.AuthorizedChannel{channel:row,actor})
 }
 // Same checks and error mapping as workspaces.authorize_channel, reusing the
 // page context and its single workspace-resolution result.
 priv fn batch_channel_path(scope:plasma.db.sqlite.Scope,auth:PageAuth,path:str,op:str) -> (PageAuth,plasma.workspaces.AuthorizedChannel) needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if !plasma.workspaces.valid_syntax(path) {fail plasma.workspaces.Error.InvalidPath}
     let _=plasma.workspaces.consume(auth.ctx,"workspace.read",plasma.workspaces.workspace_target_known(auth.ws.clone(),auth.workspace_exists))?
-    let .Some(row)=plasma.db.sqlite.channel_path(scope,path)? else {fail plasma.workspaces.Error.ChannelNotFound}
-    let allowed=if row.visibility=="restricted" {
-        let .Some(p)=auth.ctx.principal else {fail plasma.workspaces.Error.AuthUnavailable}
-        plasma.db.sqlite.channel_access(scope,row.channel_id.clone(),p.actor_id.clone())?
-    } else {false}
-    let t=plasma.workspaces.channel_target_known(auth.ws.clone(),auth.workspace_exists,auth.ctx,row.clone(),allowed)?
-    let actor=plasma.workspaces.consume(auth.ctx,op,t)?
-    let next=batch_add_channel(auth,row.clone(),allowed)
-    (next,plasma.workspaces.AuthorizedChannel{channel:row,actor})
+    batch_channel_path_after_workspace(scope,auth,path,op)?
 }
+// A channel page consumes workspace.read OUTSIDE the channel-error catch, just
+// as the old channel_read_auth did: no workspace access is still an error, not
+// an empty page. Missing/hidden channels stay an empty page.
 priv fn batch_channel_read_auth(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,request_id:str,path:str) -> Option<ChannelAuth> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     if !plasma.workspaces.valid_syntax(path) {fail plasma.workspaces.Error.InvalidPath}
     let ctx=plasma.workspaces.browser_context(scope,p,request_id)?
     let ws=plasma.db.sqlite.workspace(scope)
     let exists=plasma.db.sqlite.workspace_exists(scope)?
     let auth=batch_auth(ctx,ws,exists,[],[])
-    let (next,row)=try {batch_channel_path(scope,auth,path,"channel.read")?} catch {
+    let _=plasma.workspaces.consume(auth.ctx,"workspace.read",plasma.workspaces.workspace_target_known(auth.ws.clone(),auth.workspace_exists))?
+    let (next,row)=try {batch_channel_path_after_workspace(scope,auth,path,"channel.read")?} catch {
         plasma.auth.policy.AuthError.NotFound=>return .None,
         plasma.workspaces.Error.ChannelNotFound=>return .None,
         _=>?,
     }
     .Some(ChannelAuth{auth:next,channel:row.channel})
 }
-priv fn batch_actor_via(actors:Vec<plasma.db.sqlite.Actor>,a:plasma.db.sqlite.Actor) -> Option<ActorVia> {
-    if plasma.auth.accounts.profile_path(a.actor_id.clone()) is .None {return .None}
-    let principal=plasma.auth.accounts.principal_id(a.actor_id.clone())
-    if batch_actor(actors,principal.clone()) is .Some(p) {
+priv fn batch_actor_via(actors:Map<str,plasma.db.sqlite.Actor>,a:plasma.db.sqlite.Actor) -> Option<ActorVia> {
+    if plasma.auth.accounts.profile_path(a.actor_id) is .None {return .None}
+    let principal=plasma.auth.accounts.principal_id(a.actor_id)
+    if actors.get_view_str(principal) is .Some(p) {
         let name=if p.handle==principal || p.handle=="" {p.display_name.clone()} else {p.handle.clone()}
         return .Some(ActorVia{name:name,environment:.None})
     }
@@ -644,7 +637,7 @@ priv fn batch_actor_via(actors:Vec<plasma.db.sqlite.Actor>,a:plasma.db.sqlite.Ac
     if at>0u64 && at<bs.len {return .Some(ActorVia{name:std.text.from_utf8_slice(bs[..at]) ?? return .None,environment:.None})}
     .None
 }
-priv fn batch_actor_view(actors:Vec<plasma.db.sqlite.Actor>,a:plasma.db.sqlite.Actor) -> ActorView {
+priv fn batch_actor_view(actors:Map<str,plasma.db.sqlite.Actor>,a:plasma.db.sqlite.Actor) -> ActorView {
     let via=batch_actor_via(actors,a)
     ActorView{id:a.actor_id.clone(),kind:if a.kind=="human" {"person"} else {a.kind.clone()},handle:a.handle.clone(),name:a.display_name.clone(),avatar:a.avatar.clone(),verified:true,via:via}
 }
@@ -652,32 +645,35 @@ priv fn batch_reactions(data:PageData,m:plasma.db.sqlite.Message,budget:u64) -> 
     let out:Vec<ReactionView>=[]
     if m.deleted {return out}
     let remaining=budget
-    for r in data.reactions.view_of() {
-        if r.message_id!=m.message_id {continue}
-        let cost=reaction_cost(r.emoji.clone(),r.actor_id.clone())
-        if cost>remaining {fail Error.ReactionProjectionTooLarge}
-        remaining-=cost
-        out.push(ReactionView{emoji:r.emoji.clone(),actor_id:r.actor_id.clone()})
+    if data.reactions.get_view_str(m.message_id) is .Some(rows) {
+        for i in 0u64..rows.len() {
+            let r=rows[i]
+            let cost=reaction_cost(r.emoji,r.actor_id)
+            if cost>remaining {fail Error.ReactionProjectionTooLarge}
+            remaining-=cost
+            out.push(ReactionView{emoji:r.emoji.clone(),actor_id:r.actor_id.clone()})
+        }
     }
     out
 }
 priv fn batch_labels(data:PageData,m:plasma.db.sqlite.Message) -> Vec<LabelView> {
     let out:Vec<LabelView>=[]
     if m.deleted {return out}
-    for l in data.labels.view_of() {
-        if l.message_id==m.message_id && l.key!="board.task" {out.push(LabelView{key:l.key.clone(),value:l.value.clone()})}
+    if data.labels.get_view_str(m.message_id) is .Some(rows) {
+        for i in 0u64..rows.len() {
+            let l=rows[i]
+            if l.key!="board.task" {out.push(LabelView{key:l.key.clone(),value:l.value.clone()})}
+        }
     }
     out
 }
 priv fn batch_attachments(data:PageData,m:plasma.db.sqlite.Message) -> Vec<AttachmentView> fails {Error} {
     let out:Vec<AttachmentView>=[]
     if m.deleted {return out}
-    let rows:Vec<plasma.db.sqlite.Attachment>=[]
-    for a in data.attachments.view_of() {
-        if a.message_id is .Some(mid) && mid==m.message_id {rows.push(a.clone())}
-    }
+    let .Some(rows)=data.attachments.get_view_str(m.message_id) else {return out}
     if rows.len()>10u64 {fail Error.Corrupt}
-    for a in rows.view_of() {
+    for i in 0u64..rows.len() {
+        let a=rows[i]
         let size=a.size ?? fail Error.Corrupt
         if size<0i64 || size>104857600i64 || a.channel_id!=m.channel_id || a.message_id!=.Some(m.message_id.clone()) || a.checksum.is_none() {fail Error.Corrupt}
         out.push(AttachmentView{id:a.attachment_id.clone(),name:a.name.clone(),media_type:a.media_type.clone(),size:size.to_u64()})
@@ -690,11 +686,8 @@ priv fn batch_blocks(data:PageData,text:str) -> Vec<plasma.schemas.Block> fails 
         let valid=if plasma.schemas.builtin(block.schema.clone(),block.version) is .Some(_) {
             plasma.schemas.valid_builtin_value(block.schema.clone(),block.version,block.data.clone())
         } else {
-            let hit:Option<plasma.db.sqlite.RegisteredSchema>=.None
-            for row in data.schemas.view_of() {
-                if row.name==block.schema && row.version==block.version {hit=.Some(row.clone())}
-            }
-            if hit is .Some(row) {
+            let key="${block.schema}@${block.version}"
+            if data.schemas.get_view_str(key) is .Some(row) {
                 let v=try {std.json.decode_value_bytes(row.definition_json,32u64)?} catch {_=>fail Error.Corrupt}
                 if !plasma.schemas.valid_definition(v) {fail Error.Corrupt}
                 plasma.schemas.valid_value(v,block.data.clone())
@@ -704,7 +697,7 @@ priv fn batch_blocks(data:PageData,text:str) -> Vec<plasma.schemas.Block> fails 
     }
     out
 }
-priv fn batch_task_target(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,ws:str,exists:bool,channels:Vec<plasma.db.sqlite.Channel>,allowed:Vec<str>,m:plasma.db.sqlite.Message,t:plasma.db.sqlite.Task) -> plasma.auth.policy.Target fails {Error,plasma.workspaces.Error} {
+priv fn batch_task_target(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,ws:str,exists:bool,channels:Map<str,plasma.db.sqlite.Channel>,allowed:Map<str,bool>,m:plasma.db.sqlite.Message,t:plasma.db.sqlite.Task) -> plasma.auth.policy.Target fails {Error,plasma.workspaces.Error} {
     let tgt=batch_channel_target(ws,exists,ctx,channels,allowed,m.channel_id.clone())?
     let lease:Option<plasma.auth.policy.Lease>=if t.state=="claimed" {
         let .Some(actor)=t.claim_actor_id.clone() else {fail Error.Corrupt}
@@ -718,18 +711,20 @@ priv fn batch_task_target(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.Au
     tgt
 }
 priv fn batch_task_view(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,ws:str,exists:bool,data:PageData,m:plasma.db.sqlite.Message,t:plasma.db.sqlite.Task) -> plasma.tasks.TaskView needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError} {
-    let .Some(ch)=batch_channel(data.channels,m.channel_id.clone()) else {fail Error.Corrupt}
+    let .Some(ch)=data.channels.get_view_str(m.channel_id) else {fail Error.Corrupt}
     let deps:Vec<str>=[]
-    for dep in data.deps.view_of() {
-        if dep.task_id!=m.message_id {continue}
-        if batch_message(data.dep_messages,dep.depends_on_id.clone()) is .Some(dm) {
-            if !dm.deleted {
-                if batch_task(data.dep_tasks,dep.depends_on_id.clone()) is .Some(dt) {
-                    let dtgt=batch_task_target(scope,ctx,ws,exists,data.channels,data.allowed,dm,dt)?
-                    if plasma.auth.policy.authorize(ctx,"task.read",dtgt) is .Allowed(permit) {
-                        let .Some(binding)=plasma.auth.policy.request_binding(ctx,"task.read",dtgt) else {fail Error.Corrupt}
-                        if plasma.auth.policy.consume_permit(move permit,binding).is_none() {fail Error.Corrupt}
-                        deps.push(dep.depends_on_id.clone())
+    if data.deps.get_view_str(m.message_id) is .Some(rows) {
+        for i in 0u64..rows.len() {
+            let dep=rows[i]
+            if data.dep_messages.get_view_str(dep.depends_on_id) is .Some(dm) {
+                if !dm.deleted {
+                    if data.dep_tasks.get_view_str(dep.depends_on_id) is .Some(dt) {
+                        let dtgt=batch_task_target(scope,ctx,ws,exists,data.channels,data.allowed,dm,dt)?
+                        if plasma.auth.policy.authorize(ctx,"task.read",dtgt) is .Allowed(permit) {
+                            let .Some(binding)=plasma.auth.policy.request_binding(ctx,"task.read",dtgt) else {fail Error.Corrupt}
+                            if plasma.auth.policy.consume_permit(move permit,binding).is_none() {fail Error.Corrupt}
+                            deps.push(dep.depends_on_id.clone())
+                        }
                     }
                 }
             }
@@ -740,8 +735,8 @@ priv fn batch_task_view(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.Auth
         let .Some(until)=t.claim_until_ms else {fail Error.Corrupt}
         if until>plasma.db.sqlite.clock_ms(scope) {.Some(plasma.tasks.ClaimView{actor:actor,until_ms:until})} else {.None}
     } else {.None}
-    let set=batch_setters(data.setters,m.message_id.clone())
-    let owner_actor=match batch_human_actor(data.actors,t.owner_user_id.clone()) {
+    let set=data.setters.get_view_str(m.message_id)
+    let owner_actor=match data.human_actors.get_view_str(t.owner_user_id) {
         .Some(a)=>a.actor_id.clone(),
         .None=>t.owner_user_id.clone(),
     }
@@ -751,7 +746,7 @@ priv fn batch_task_view(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.Auth
 }
 priv fn batch_task_project(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.AuthContext,ws:str,exists:bool,data:PageData,m:plasma.db.sqlite.Message) -> Option<plasma.tasks.TaskView> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.policy.AuthError} {
     if m.deleted || m.root_id.is_some() {return .None}
-    let .Some(t)=batch_task(data.tasks,m.message_id.clone()) else {return .None}
+    let .Some(t)=data.tasks.get_view_str(m.message_id) else {return .None}
     let tgt=batch_task_target(scope,ctx,ws,exists,data.channels,data.allowed,m,t)?
     let seen:Option<bool>=try {plasma.workspaces.consume(ctx,"task.read",tgt)?;.Some(true)} catch {
         plasma.auth.policy.AuthError.Forbidden=>.None,
@@ -761,61 +756,125 @@ priv fn batch_task_project(scope:plasma.db.sqlite.Scope,ctx:plasma.auth.policy.A
     if seen.is_none() {return .None}
     .Some(batch_task_view(scope,ctx,ws,exists,data,m,t)?)
 }
-priv fn batch_load(scope:plasma.db.sqlite.Scope,auth:PageAuth,msgs:Vec<plasma.db.sqlite.Message>) -> PageData needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
+priv fn batch_load(scope:plasma.db.sqlite.Scope,auth:PageAuth,msgs:Vec<plasma.db.sqlite.Message>) -> PageData needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let ids:Vec<str>=[]
-    for m in msgs.view_of() {if !batch_has(ids,m.message_id.clone()) {ids.push(m.message_id.clone())}}
-    let tasks=plasma.db.sqlite.tasks_for_messages(scope,ids.clone())?
+    let live_ids:Vec<str>=[]
+    let idseen=Map.new<str,bool>()
+    for m in msgs.view_of() {
+        if !idseen.contains_str(m.message_id) {
+            let id=m.message_id.clone()
+            idseen.insert(id.clone(),true)
+            ids.push(id.clone())
+            if !m.deleted {live_ids.push(id)}
+        }
+    }
+    let tasks:Vec<plasma.db.sqlite.Task>=if live_ids.len()>0u64 {plasma.db.sqlite.tasks_for_messages(scope,live_ids)?} else {[]}
     let task_ids:Vec<str>=[]
-    for t in tasks.view_of() {if !batch_has(task_ids,t.root_message_id.clone()) {task_ids.push(t.root_message_id.clone())}}
-    let setters:Vec<plasma.db.sqlite.PageTaskSetters>=if task_ids.len()>0u64 {plasma.db.sqlite.task_setters_for(scope,task_ids.clone())?} else {[]}
+    let tseen=Map.new<str,bool>()
+    for t in tasks.view_of() {
+        if !tseen.contains_str(t.root_message_id) {
+            tseen.insert(t.root_message_id.clone(),true)
+            task_ids.push(t.root_message_id.clone())
+        }
+    }
+    let setters:Vec<plasma.db.sqlite.PageTaskSetters>=if task_ids.len()>0u64 {plasma.db.sqlite.task_setters_for(scope,task_ids)?} else {[]}
     let deps:Vec<plasma.db.sqlite.PageDependency>=if task_ids.len()>0u64 {plasma.db.sqlite.dependencies_for(scope,task_ids)?} else {[]}
     let dep_ids:Vec<str>=[]
-    for d in deps.view_of() {if !batch_has(dep_ids,d.depends_on_id.clone()) {dep_ids.push(d.depends_on_id.clone())}}
-    let dep_messages:Vec<plasma.db.sqlite.Message>=if dep_ids.len()>0u64 {plasma.db.sqlite.messages_by_ids(scope,dep_ids.clone())?} else {[]}
+    let dseen=Map.new<str,bool>()
+    for d in deps.view_of() {
+        if !dseen.contains_str(d.depends_on_id) {
+            dseen.insert(d.depends_on_id.clone(),true)
+            dep_ids.push(d.depends_on_id.clone())
+        }
+    }
+    let dep_messages:Vec<plasma.db.sqlite.Message>=if dep_ids.len()>0u64 {plasma.db.sqlite.messages_by_ids(scope,dep_ids)?} else {[]}
     let dep_task_ids:Vec<str>=[]
-    for dm in dep_messages.view_of() {if !dm.deleted && !batch_has(dep_task_ids,dm.message_id.clone()) {dep_task_ids.push(dm.message_id.clone())}}
+    let dtseen=Map.new<str,bool>()
+    for dm in dep_messages.view_of() {
+        if !dm.deleted && !dtseen.contains_str(dm.message_id) {
+            dtseen.insert(dm.message_id.clone(),true)
+            dep_task_ids.push(dm.message_id.clone())
+        }
+    }
     let dep_tasks:Vec<plasma.db.sqlite.Task>=if dep_task_ids.len()>0u64 {plasma.db.sqlite.tasks_for_messages(scope,dep_task_ids)?} else {[]}
     let channels=auth.channels.clone()
     let allowed=auth.allowed.clone()
     let missing:Vec<str>=[]
+    let mseen=Map.new<str,bool>()
     for dm in dep_messages.view_of() {
-        if batch_channel(channels.clone(),dm.channel_id.clone()) is .None && !batch_has(missing,dm.channel_id.clone()) {missing.push(dm.channel_id.clone())}
+        if !channels.contains_str(dm.channel_id) && !mseen.contains_str(dm.channel_id) {
+            mseen.insert(dm.channel_id.clone(),true)
+            missing.push(dm.channel_id.clone())
+        }
     }
     if missing.len()>0u64 {
         let made=plasma.db.sqlite.channels_by_ids(scope,missing)?
-        for ch in made.view_of() {channels.push(ch.clone())}
+        for ch in made.view_of() {channels.insert(ch.channel_id.clone(),ch.clone())}
         let restricted:Vec<str>=[]
+        let rseen=Map.new<str,bool>()
         for ch in made.view_of() {
-            if ch.visibility=="restricted" && !batch_has(restricted,ch.channel_id.clone()) {restricted.push(ch.channel_id.clone())}
+            if ch.visibility=="restricted" && !rseen.contains_str(ch.channel_id) {
+                rseen.insert(ch.channel_id.clone(),true)
+                restricted.push(ch.channel_id.clone())
+            }
         }
         if restricted.len()>0u64 {
             if auth.ctx.principal is .Some(p) {
                 let access=plasma.db.sqlite.channel_access_ids(scope,restricted,p.actor_id.clone())?
-                for r in access.view_of() {if !batch_has(allowed,r.channel_id.clone()) {allowed.push(r.channel_id.clone())}}
+                for r in access.view_of() {allowed.insert(r.channel_id.clone(),true)}
             }
         }
     }
     let actor_ids:Vec<str>=[]
     let user_ids:Vec<str>=[]
+    let aseen=Map.new<str,bool>()
+    let useen=Map.new<str,bool>()
     for m in msgs.view_of() {
-        if !batch_has(actor_ids,m.actor_id.clone()) {actor_ids.push(m.actor_id.clone())}
-        let root=plasma.auth.accounts.principal_id(m.actor_id.clone())
-        if !batch_has(actor_ids,root.clone()) {actor_ids.push(root)}
+        if !aseen.contains_str(m.actor_id) {aseen.insert(m.actor_id.clone(),true);actor_ids.push(m.actor_id.clone())}
+        let root=plasma.auth.accounts.principal_id(m.actor_id)
+        if !aseen.contains_str(root) {aseen.insert(root.clone(),true);actor_ids.push(root)}
     }
     for m in dep_messages.view_of() {
-        if !batch_has(actor_ids,m.actor_id.clone()) {actor_ids.push(m.actor_id.clone())}
-        let root=plasma.auth.accounts.principal_id(m.actor_id.clone())
-        if !batch_has(actor_ids,root.clone()) {actor_ids.push(root)}
+        if !aseen.contains_str(m.actor_id) {aseen.insert(m.actor_id.clone(),true);actor_ids.push(m.actor_id.clone())}
+        let root=plasma.auth.accounts.principal_id(m.actor_id)
+        if !aseen.contains_str(root) {aseen.insert(root.clone(),true);actor_ids.push(root)}
     }
-    for t in tasks.view_of() {if !batch_has(user_ids,t.owner_user_id.clone()) {user_ids.push(t.owner_user_id.clone())}}
-    for t in dep_tasks.view_of() {if !batch_has(user_ids,t.owner_user_id.clone()) {user_ids.push(t.owner_user_id.clone())}}
-    let actors=plasma.db.sqlite.page_actors(scope,actor_ids,user_ids)?
-    let unsynced_rows=plasma.db.sqlite.unsynced_for_messages(scope,ids.clone())?
-    let unsynced:Vec<str>=[]
-    for u in unsynced_rows.view_of() {unsynced.push(u.message_id.clone())}
-    let reactions=plasma.db.sqlite.reactions_for_messages(scope,ids.clone())?
-    let labels=plasma.db.sqlite.labels_for_messages(scope,ids.clone())?
-    let attachments=plasma.db.sqlite.attached_to_messages(scope,ids)?
+    for t in tasks.view_of() {
+        if !useen.contains_str(t.owner_user_id) {useen.insert(t.owner_user_id.clone(),true);user_ids.push(t.owner_user_id.clone())}
+    }
+    for t in dep_tasks.view_of() {
+        if !useen.contains_str(t.owner_user_id) {useen.insert(t.owner_user_id.clone(),true);user_ids.push(t.owner_user_id.clone())}
+    }
+    let actor_rows=plasma.db.sqlite.page_actors(scope,actor_ids,user_ids)?
+    let actors=Map.new<str,plasma.db.sqlite.Actor>()
+    let human_actors=Map.new<str,plasma.db.sqlite.Actor>()
+    for a in actor_rows.view_of() {
+        actors.insert(a.actor_id.clone(),a.clone())
+        if a.kind=="human" {
+            if a.user_id is .Some(uid) {human_actors.insert(uid.clone(),a.clone())}
+        }
+    }
+    let unsynced_rows=plasma.db.sqlite.unsynced_for_messages(scope,ids)?
+    let unsynced=Map.new<str,bool>()
+    for u in unsynced_rows.view_of() {unsynced.insert(u.message_id.clone(),true)}
+    let reactions=Map.new<str,Vec<plasma.db.sqlite.MessageReaction>>()
+    if live_ids.len()>0u64 {
+        let rows=plasma.db.sqlite.reactions_for_messages(scope,live_ids)?
+        for r in rows.view_of() {reactions.push_entry(r.message_id.clone(),r.clone())}
+    }
+    let labels=Map.new<str,Vec<plasma.db.sqlite.MessageLabel>>()
+    if live_ids.len()>0u64 {
+        let rows=plasma.db.sqlite.labels_for_messages(scope,live_ids)?
+        for l in rows.view_of() {labels.push_entry(l.message_id.clone(),l.clone())}
+    }
+    let attachments=Map.new<str,Vec<plasma.db.sqlite.Attachment>>()
+    if live_ids.len()>0u64 {
+        let rows=plasma.db.sqlite.attached_to_messages(scope,live_ids)?
+        for a in rows.view_of() {
+            let mid=a.message_id ?? fail Error.Corrupt
+            attachments.push_entry(mid.clone(),a.clone())
+        }
+    }
     let need_schemas=false
     for m in msgs.view_of() {
         if !m.deleted {
@@ -824,17 +883,34 @@ priv fn batch_load(scope:plasma.db.sqlite.Scope,auth:PageAuth,msgs:Vec<plasma.db
             }
         }
     }
-    let schemas:Vec<plasma.db.sqlite.RegisteredSchema>=if need_schemas {plasma.db.sqlite.all_schema_versions(scope)?} else {[]}
-    PageData{channels:channels,allowed:allowed,actors:actors,unsynced:unsynced,reactions:reactions,labels:labels,attachments:attachments,tasks:tasks,setters:setters,deps:deps,dep_messages:dep_messages,dep_tasks:dep_tasks,schemas:schemas}
+    let schemas=Map.new<str,plasma.db.sqlite.RegisteredSchema>()
+    if need_schemas {
+        let rows=plasma.db.sqlite.all_schema_versions(scope)?
+        for row in rows.view_of() {schemas.insert("${row.name}@${row.version}",row.clone())}
+    }
+    let task_map=Map.new<str,plasma.db.sqlite.Task>()
+    for t in tasks.view_of() {task_map.insert(t.root_message_id.clone(),t.clone())}
+    let setter_map=Map.new<str,plasma.db.sqlite.PageTaskSetters>()
+    for s in setters.view_of() {setter_map.insert(s.task_id.clone(),s.clone())}
+    let dep_map=Map.new<str,Vec<plasma.db.sqlite.PageDependency>>()
+    for d in deps.view_of() {dep_map.push_entry(d.task_id.clone(),d.clone())}
+    let dep_message_map=Map.new<str,plasma.db.sqlite.Message>()
+    for m in dep_messages.view_of() {dep_message_map.insert(m.message_id.clone(),m.clone())}
+    let dep_task_map=Map.new<str,plasma.db.sqlite.Task>()
+    for t in dep_tasks.view_of() {dep_task_map.insert(t.root_message_id.clone(),t.clone())}
+    PageData{channels:channels,allowed:allowed,actors:actors,human_actors:human_actors,unsynced:unsynced,reactions:reactions,labels:labels,attachments:attachments,tasks:task_map,setters:setter_map,deps:dep_map,dep_messages:dep_message_map,dep_tasks:dep_task_map,schemas:schemas}
 }
-priv fn batch_view(scope:plasma.db.sqlite.Scope,auth:PageAuth,data:PageData,m:plasma.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
-    let .Some(ch)=batch_channel(data.channels,m.channel_id.clone()) else {fail Error.Corrupt}
-    let .Some(actor)=batch_actor(data.actors,m.actor_id.clone()) else {fail Error.Corrupt}
-    let author=AuthorView{actor:m.actor_id.clone(),principal:principal_of(actor.clone()),profile:batch_actor_view(data.actors,actor)}
+priv fn batch_view(scope:plasma.db.sqlite.Scope,auth:PageAuth,data:PageData,m:plasma.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.policy.AuthError} {
+    if !auth.authorized.contains_str(m.message_id) {fail plasma.auth.policy.AuthError.NotFound}
+    let .Some(ach)=auth.channels.get_view_str(m.channel_id) else {fail plasma.auth.policy.AuthError.NotFound}
+    if ach.visibility=="restricted" && !auth.allowed.contains_str(ach.channel_id) {fail plasma.auth.policy.AuthError.NotFound}
+    let .Some(ch)=data.channels.get_view_str(m.channel_id) else {fail Error.Corrupt}
+    let .Some(actor)=data.actors.get_view_str(m.actor_id) else {fail Error.Corrupt}
+    let author=AuthorView{actor:m.actor_id.clone(),principal:.Some(plasma.auth.accounts.principal_id(m.actor_id.clone())),profile:batch_actor_view(data.actors,actor)}
     let task:Option<plasma.tasks.TaskView>=try {batch_task_project(scope,auth.ctx,auth.ws.clone(),auth.workspace_exists,data,m)?} catch {_=>fail Error.Corrupt}
-    MessageView{id:m.message_id.clone(),no_sync:batch_has(data.unsynced,m.message_id.clone()),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:batch_reactions(data,m,budget)?,task:task,attachments:batch_attachments(data,m)?,labels:batch_labels(data,m),blocks:if m.deleted {[]} else {batch_blocks(data,m.text.clone())?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+    MessageView{id:m.message_id.clone(),no_sync:data.unsynced.contains_str(m.message_id),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:batch_reactions(data,m,budget)?,task:task,attachments:batch_attachments(data,m)?,labels:batch_labels(data,m),blocks:if m.deleted {[]} else {batch_blocks(data,m.text.clone())?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
 }
-priv fn batch_views(scope:plasma.db.sqlite.Scope,auth:PageAuth,data:PageData,rows:Vec<plasma.db.sqlite.Message>,budget:u64) -> (Vec<MessageView>,u64) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+priv fn batch_views(scope:plasma.db.sqlite.Scope,auth:PageAuth,data:PageData,rows:Vec<plasma.db.sqlite.Message>,budget:u64) -> (Vec<MessageView>,u64) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error,plasma.auth.policy.AuthError} {
     let messages:Vec<MessageView>=[]
     let remaining=budget
     for m in rows.view_of() {
@@ -843,6 +919,16 @@ priv fn batch_views(scope:plasma.db.sqlite.Scope,auth:PageAuth,data:PageData,row
         messages.push(v)
     }
     (messages,remaining)
+}
+priv fn batch_message_map(rows:Vec<plasma.db.sqlite.Message>) -> Map<str,plasma.db.sqlite.Message> {
+    let map=Map.new<str,plasma.db.sqlite.Message>()
+    for row in rows.view_of() {map.insert(row.message_id.clone(),row.clone())}
+    map
+}
+priv fn batch_find_message(rows:Map<str,plasma.db.sqlite.Message>,id:str) -> plasma.db.sqlite.Message fails {Error} {
+    if !valid_id(id) {fail Error.InvalidRequest}
+    let .Some(m)=rows.get_cloned_str(id) else {fail Error.MessageNotFound}
+    m
 }
 
 pub fn list_channel(p:plasma.auth.accounts.Principal,request_id:str,ws:str,path:str,after:Option<str>,limit:i64) -> Page needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
@@ -928,10 +1014,10 @@ pub fn list_channel_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,
             plasma.db.sqlite.list_channel_messages_before(scope,channel.channel_id.clone(),want.clone(),plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit)?
         } else {plasma.db.sqlite.latest_channel_messages(scope,channel.channel_id.clone(),want.clone(),limit)?}
         let auth=batch_extend_auth(scope,auth,rows.clone())?
-        // channel_read_auth consumed the exact channel's read rule once for this page.
+        for m in rows.view_of() {let _=batch_auth_message(mut auth,m,"message.read")?}
         let oldest:Option<plasma.db.sqlite.TimelineKey>=if rows.len()==0u64 {.None} else {.Some(plasma.db.sqlite.TimelineKey{ms:rows[0u64].created_ms,id:rows[0u64].message_id.clone()})}
-        let data=batch_load(scope,auth.clone(),rows.clone())?
-        let (messages,_)=batch_views(scope,auth.clone(),data,rows.clone(),reaction_budget())?
+        let data=batch_load(scope,auth,rows.clone())?
+        let (messages,_)=batch_views(scope,auth,data,rows.clone(),reaction_budget())?
         let next:Option<str>=if rows.len()==0u64 {.None} else {.Some(rows[rows.len()-1u64].message_id.clone())}
         let out=Page{messages:messages,next_after:next,older:.None,event_head:plasma.db.sqlite.head(scope)?.last_seq}
         if out.next_after is .None {
@@ -977,9 +1063,9 @@ pub fn read_thread_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,i
         } else {false}
         let allowed_ids:Vec<str>=if allowed {[mch.channel_id.clone()]} else {[]}
         let auth=batch_auth(ctx,wsv,exists,[mch.clone()],allowed_ids)
-        let _=batch_auth_message(auth,m,"thread.read")?
+        let _=batch_auth_message(mut auth,m,"thread.read")?
         let root=root_of(scope,m)?
-        let _=batch_auth_message(auth,root,"thread.read")?
+        let _=batch_auth_message(mut auth,root,"thread.read")?
         let rows=if after is .Some(a) {
             let .Some(cursor)=plasma.db.sqlite.message(scope,a)? else {fail Error.MessageNotFound}
             if cursor.thread_id!=root.thread_id || cursor.channel_id!=root.channel_id {fail Error.InvalidRequest}
@@ -989,11 +1075,11 @@ pub fn read_thread_page(p:plasma.auth.accounts.Principal,request_id:str,ws:str,i
             plasma.db.sqlite.list_thread_replies_before(scope,root.message_id.clone(),plasma.db.sqlite.TimelineKey{ms:k.ms,id:k.id.clone()},limit)?
         } else {plasma.db.sqlite.latest_thread_replies(scope,root.message_id.clone(),limit)?}
         let auth=batch_extend_auth(scope,auth,rows.clone())?
-        for row in rows.view_of() {let _=batch_auth_message(auth,row,"message.read")?}
+        for row in rows.view_of() {let _=batch_auth_message(mut auth,row,"message.read")?}
         let oldest:Option<plasma.db.sqlite.TimelineKey>=if rows.len()==0u64 {.None} else {.Some(plasma.db.sqlite.TimelineKey{ms:rows[0u64].created_ms,id:rows[0u64].message_id.clone()})}
         let payload:Vec<plasma.db.sqlite.Message>=[root.clone()]
         for row in rows.view_of() {payload.push(row.clone())}
-        let data=batch_load(scope,auth.clone(),payload.clone())?
+        let data=batch_load(scope,auth,payload.clone())?
         let (views,_)=batch_views(scope,auth,data,payload,reaction_budget())?
         let v=views[0u64].clone()
         let page_messages:Vec<MessageView>=[]
@@ -1082,32 +1168,35 @@ pub fn list_labeled_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:s
         }
         let rows=plasma.db.sqlite.list_channel_threads(scope,ch.channel_id.clone(),wants.clone(),key,limit)?
         let msg_ids:Vec<str>=[]
+        let msg_seen=Map.new<str,bool>()
         for row in rows.view_of() {
-            if !batch_has(msg_ids,row.root_id.clone()) {msg_ids.push(row.root_id.clone())}
-            if row.replies>0i64 && !batch_has(msg_ids,row.last_id.clone()) {msg_ids.push(row.last_id.clone())}
+            if !msg_seen.contains_str(row.root_id) {msg_seen.insert(row.root_id.clone(),true);msg_ids.push(row.root_id.clone())}
+            if row.replies>0i64 && !msg_seen.contains_str(row.last_id) {msg_seen.insert(row.last_id.clone(),true);msg_ids.push(row.last_id.clone())}
         }
         let found:Vec<plasma.db.sqlite.Message>=if msg_ids.len()>0u64 {plasma.db.sqlite.messages_by_ids(scope,msg_ids)?} else {[]}
         let auth=batch_extend_auth(scope,auth,found.clone())?
+        let found_map=batch_message_map(found)
         let load_msgs:Vec<plasma.db.sqlite.Message>=[]
         for row in rows.view_of() {
-            if batch_message(found,row.root_id.clone()) is .Some(root) {load_msgs.push(root)}
+            if found_map.get_cloned_str(row.root_id) is .Some(root) {load_msgs.push(root)}
             if row.replies>0i64 {
-                if batch_message(found,row.last_id.clone()) is .Some(lastm) {load_msgs.push(lastm)}
+                if found_map.get_cloned_str(row.last_id) is .Some(lastm) {load_msgs.push(lastm)}
             }
         }
-        let data=batch_load(scope,auth.clone(),load_msgs)?
+        let data=batch_load(scope,auth,load_msgs)?
         let summaries:Vec<ThreadSummary>=[]
         let next:Option<ThreadCursor>=.None
         let remaining=reaction_budget()
         for row in rows.view_of() {
-            let root=batch_find_message(found,row.root_id.clone())?
+            let root=batch_find_message(found_map,row.root_id)?
             if root.channel_id!=ch.channel_id || root.root_id is .Some(_) || row.replies<0 {fail Error.Corrupt}
+            let _=batch_auth_message(mut auth,root,"thread.read")?
             let first=batch_view(scope,auth,data,root,remaining)?
             remaining-=used_reaction_budget(first)
             let last:Option<MessageView>=if row.replies==0i64 {.None} else {
-                let m=batch_find_message(found,row.last_id.clone())?
+                let m=batch_find_message(found_map,row.last_id)?
                 if m.thread_id!=root.thread_id {fail Error.Corrupt}
-                if m.channel_id!=ch.channel_id {let _=batch_auth_message(auth,m.clone(),"message.read")?}
+                let _=batch_auth_message(mut auth,m,"message.read")?
                 let final=batch_view(scope,auth,data,m,remaining)?
                 remaining-=used_reaction_budget(final)
                 .Some(final)
@@ -1183,31 +1272,35 @@ pub fn search_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:str,fil
         }
         let rows=plasma.db.sqlite.search_thread_summaries(scope,viewer.clone(),criteria.clone(),key,limit)?
         let msg_ids:Vec<str>=[]
+        let msg_seen=Map.new<str,bool>()
         for row in rows.view_of() {
-            if !batch_has(msg_ids,row.root_id.clone()) {msg_ids.push(row.root_id.clone())}
-            if row.replies>0i64 && !batch_has(msg_ids,row.last_id.clone()) {msg_ids.push(row.last_id.clone())}
+            if !msg_seen.contains_str(row.root_id) {msg_seen.insert(row.root_id.clone(),true);msg_ids.push(row.root_id.clone())}
+            if row.replies>0i64 && !msg_seen.contains_str(row.last_id) {msg_seen.insert(row.last_id.clone(),true);msg_ids.push(row.last_id.clone())}
         }
         let found:Vec<plasma.db.sqlite.Message>=if msg_ids.len()>0u64 {plasma.db.sqlite.messages_by_ids(scope,msg_ids)?} else {[]}
         let auth=batch_extend_auth(scope,auth,found.clone())?
+        let found_map=batch_message_map(found)
         let load_msgs:Vec<plasma.db.sqlite.Message>=[]
         for row in rows.view_of() {
-            if batch_message(found,row.root_id.clone()) is .Some(root) {load_msgs.push(root)}
+            if found_map.get_cloned_str(row.root_id) is .Some(root) {load_msgs.push(root)}
             if row.replies>0i64 {
-                if batch_message(found,row.last_id.clone()) is .Some(lastm) {load_msgs.push(lastm)}
+                if found_map.get_cloned_str(row.last_id) is .Some(lastm) {load_msgs.push(lastm)}
             }
         }
-        let data=batch_load(scope,auth.clone(),load_msgs)?
+        let data=batch_load(scope,auth,load_msgs)?
         let summaries:Vec<ThreadSummary>=[]
         let next:Option<ThreadCursor>=.None
         let remaining=reaction_budget()
         for row in rows.view_of() {
-            let root=batch_find_message(found,row.root_id.clone())?
+            let root=batch_find_message(found_map,row.root_id)?
             if root.root_id is .Some(_) || row.replies<0 {fail Error.Corrupt}
+            let _=batch_auth_message(mut auth,root,"thread.read")?
             let first=batch_view(scope,auth,data,root,remaining)?
             remaining-=used_reaction_budget(first)
             let last:Option<MessageView>=if row.replies==0i64 {.None} else {
-                let m=batch_find_message(found,row.last_id.clone())?
+                let m=batch_find_message(found_map,row.last_id)?
                 if m.channel_id!=root.channel_id || m.thread_id!=root.thread_id {fail Error.Corrupt}
+                let _=batch_auth_message(mut auth,m,"message.read")?
                 let final=batch_view(scope,auth,data,m,remaining)?
                 remaining-=used_reaction_budget(final)
                 .Some(final)
@@ -1250,7 +1343,7 @@ pub fn active_search_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:
             .Message(id)=>{
                 let anchor=find_message(scope,id)?
                 let auth2=batch_extend_auth(scope,auth.clone(),[anchor.clone()])?
-                let _=batch_auth_message(auth2.clone(),anchor.clone(),"message.read")?
+                let _=batch_auth_message(mut auth2,anchor,"message.read")?
                 let seq=active_anchor(scope,anchor)?
                 (seq,auth2)
             },
@@ -1262,32 +1355,36 @@ pub fn active_search_threads(p:plasma.auth.accounts.Principal,request_id:str,ws:
         let viewer=plasma.db.sqlite.Viewer.Human{user_id:p.user_id.clone(),actor_id:p.actor_id.clone(),reach:plasma.workspaces.reach(p)}
         let rows=plasma.db.sqlite.active_search_summaries(scope,viewer,criteria,after,through,limit)?
         let msg_ids:Vec<str>=[]
+        let msg_seen=Map.new<str,bool>()
         for row in rows.view_of() {
-            if !batch_has(msg_ids,row.root_id.clone()) {msg_ids.push(row.root_id.clone())}
-            if row.replies>0i64 && !batch_has(msg_ids,row.last_id.clone()) {msg_ids.push(row.last_id.clone())}
+            if !msg_seen.contains_str(row.root_id) {msg_seen.insert(row.root_id.clone(),true);msg_ids.push(row.root_id.clone())}
+            if row.replies>0i64 && !msg_seen.contains_str(row.last_id) {msg_seen.insert(row.last_id.clone(),true);msg_ids.push(row.last_id.clone())}
         }
         let found:Vec<plasma.db.sqlite.Message>=if msg_ids.len()>0u64 {plasma.db.sqlite.messages_by_ids(scope,msg_ids)?} else {[]}
         let auth=batch_extend_auth(scope,auth,found.clone())?
+        let found_map=batch_message_map(found)
         let load_msgs:Vec<plasma.db.sqlite.Message>=[]
         for row in rows.view_of() {
-            if batch_message(found,row.root_id.clone()) is .Some(root) {load_msgs.push(root)}
+            if found_map.get_cloned_str(row.root_id) is .Some(root) {load_msgs.push(root)}
             if row.replies>0i64 {
-                if batch_message(found,row.last_id.clone()) is .Some(lastm) {load_msgs.push(lastm)}
+                if found_map.get_cloned_str(row.last_id) is .Some(lastm) {load_msgs.push(lastm)}
             }
         }
-        let data=batch_load(scope,auth.clone(),load_msgs)?
+        let data=batch_load(scope,auth,load_msgs)?
         let summaries:Vec<ThreadSummary>=[]
         let remaining=reaction_budget()
         let scanned=after
         for row in rows.view_of() {
             if summaries.len()>=limit.to_u64() {return ActiveThreadSummaryPage{threads:summaries,cursor_seq:scanned}}
-            let root=batch_find_message(found,row.root_id.clone())?
+            let root=batch_find_message(found_map,row.root_id)?
             if root.channel_id!=row.channel_id || root.root_id.is_some() || row.replies<0i64 || row.activity_seq<=scanned || row.activity_seq>through {fail Error.Corrupt}
+            let _=batch_auth_message(mut auth,root,"thread.read")?
             let first=batch_view(scope,auth,data,root,remaining)?
             remaining-=used_reaction_budget(first)
             let last:Option<MessageView>=if row.replies==0i64 {.None} else {
-                let m=batch_find_message(found,row.last_id.clone())?
+                let m=batch_find_message(found_map,row.last_id)?
                 if m.channel_id!=root.channel_id || m.thread_id!=root.thread_id {fail Error.Corrupt}
+                let _=batch_auth_message(mut auth,m,"message.read")?
                 let final=batch_view(scope,auth,data,m,remaining)?
                 remaining-=used_reaction_budget(final)
                 .Some(final)
