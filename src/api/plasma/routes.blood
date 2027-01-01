@@ -41,6 +41,7 @@ priv const TYPING_START: u32 = 22037u32
 priv const TYPING_LIST: u32 = 22038u32
 priv const EVENTS_ROUTE: u32 = 22039u32
 priv const INBOX_EVENTS_ROUTE: u32 = 22040u32
+priv const GET_TASK_BATCH: u32 = 22041u32
 
 priv const LIST_BOARD_GRANTS: u32 = 22111u32
 priv const CREATE_BOARD_GRANT: u32 = 22112u32
@@ -54,7 +55,7 @@ priv const GET_SCHEMA: u32 = 22118u32
 priv const CREATE_SCHEMA: u32 = 22119u32
 
 pub fn owns(route_id: u32) -> bool {
-    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||route_id==EVENTS_ROUTE||route_id==INBOX_EVENTS_ROUTE||(route_id>=LIST_BOARD_GRANTS&&route_id<=EXPLAIN_BOARD_GRANT)||(route_id>=LIST_SCHEMAS&&route_id<=CREATE_SCHEMA)
+    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||route_id==EVENTS_ROUTE||route_id==INBOX_EVENTS_ROUTE||route_id==GET_TASK_BATCH||(route_id>=LIST_BOARD_GRANTS&&route_id<=EXPLAIN_BOARD_GRANT)||(route_id>=LIST_SCHEMAS&&route_id<=CREATE_SCHEMA)
 }
 
 pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
@@ -103,6 +104,7 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     add_route(mut b, .Get, "/workspaces/{workspace}/me/inbox/follows", LIST_FOLLOWS, 0u64)?
     add_route(mut b, .Post, "/workspaces/{workspace}/messages/{id}/labels", WRITE_LABELS, 131072u64)?
     add_route(mut b, .Post, "/workspaces/{workspace}/tasks/batch", CREATE_TASK_BATCH, 1048576u64)?
+    add_route(mut b, .Get, "/workspaces/{workspace}/tasks/batch/{id}", GET_TASK_BATCH, 0u64)?
     add_route(mut b,.Post,"/workspaces/{workspace}/messages/{id}/typing",TYPING_START,8192u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/typing",TYPING_LIST,0u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/events",EVENTS_ROUTE,0u64)?
