@@ -614,7 +614,8 @@ def run_backend(binary, old_binary, venv, revision, scratch, pg_native, backend,
                     before_cursor = team.events()["cursor"]
                     live_stream = Stream(port, base + "/events/stream", owner_cookie)
                     assert live_stream.status == 200
-                    rb1 = team.post(flow_ch, "ROLLBACK_CREATED_SECRET_" + secrets.token_hex(4))
+                    rb1_text = "ROLLBACK_CREATED_SECRET_" + secrets.token_hex(4)
+                    rb1 = team.post(flow_ch, rb1_text)
                     first_frame = live_stream.frame_with(lambda f: f["event"] == "envelope")
                     stream_cursor = first_frame["id"]
                     rb1_edited = "ROLLBACK_EDITED_SECRET_" + secrets.token_hex(4)
@@ -676,6 +677,88 @@ def run_backend(binary, old_binary, venv, revision, scratch, pg_native, backend,
                         "sse_resume_kinds": kinds_sse,
                     }
                     print(f"ROLLBACK {tag} after_kinds={kinds_after} last_events={len(last_events)} sse_kinds={len(kinds_sse)}", flush=True)
+                    # ---- 1b. Round trip: old binary deletes rb1 without scrubbing its state rows ----
+                    deleted_old = team.delete(rb1["id"], team.revision(rb1["id"]))
+                    assert deleted_old.get("deleted") is True and deleted_old.get("text") == "", deleted_old
+                    raw_states = team.sql_query(
+                        "SELECT state_json FROM event_states s JOIN events e ON e.workspace_id=s.workspace_id AND e.seq=s.seq "
+                        "WHERE s.workspace_id=? AND e.subject_id=? AND (e.subject_type='message' OR e.subject_type='task')",
+                        (team.ws, rb1["id"]),
+                    )
+                    state_blob = json.dumps([row[0] for row in raw_states])
+                    assert rb1_text in state_blob and rb1_edited in state_blob, ("old delete unexpectedly scrubbed", len(raw_states))
+                    metrics["rollback_roundtrip_old_delete"] = {"state_rows": len(raw_states), "old_text_still_in_state_rows": True}
+                # New binary reads again after old binary's unscrubbed delete.
+                team.env["BOARD_MIGRATIONS"] = "check"
+                with serving(team, binary):
+                    status_rt_after, raw_rt_after = team.events_raw({"channel": flow_ch, "after": before_cursor, "all": "true"})
+                    assert status_rt_after == 200, (status_rt_after, raw_rt_after[:300])
+                    assert rb1_text not in raw_rt_after and rb1_edited not in raw_rt_after, "roundtrip after leak"
+                    rt_after = json.loads(raw_rt_after)["events"]
+                    assert any(e.get("message") and e["message"]["id"] == rb1["id"] for e in rt_after), "roundtrip after missing rb1"
+                    status_rt_last, raw_rt_last = team.events_raw({"channel": flow_ch, "last": "50", "all": "true"})
+                    assert status_rt_last == 200, (status_rt_last, raw_rt_last[:300])
+                    assert rb1_text not in raw_rt_last and rb1_edited not in raw_rt_last, "roundtrip last leak"
+                    rt_last = json.loads(raw_rt_last)["events"]
+                    assert any(e.get("message") and e["message"]["id"] == rb1["id"] for e in rt_last), "roundtrip last missing rb1"
+                    filter_results = {}
+                    for qname, query in (
+                        ("after_initial", {"channel": flow_ch, "text": rb1_text, "after": before_cursor, "all": "true"}),
+                        ("after_edited", {"channel": flow_ch, "text": rb1_edited, "after": before_cursor, "all": "true"}),
+                        ("last_initial", {"channel": flow_ch, "text": rb1_text, "last": "50", "all": "true"}),
+                        ("last_edited", {"channel": flow_ch, "text": rb1_edited, "last": "50", "all": "true"}),
+                    ):
+                        status_f, raw_f = team.events_raw(query)
+                        assert status_f == 200, (qname, status_f, raw_f[:200])
+                        assert rb1_text not in raw_f and rb1_edited not in raw_f, (qname, "secret leaked")
+                        assert json.loads(raw_f)["events"] == [], (qname, raw_f[:300])
+                        filter_results[qname] = 0
+                    rt_msg = team.api("/messages/" + rb1["id"])["message"]
+                    assert rt_msg.get("deleted") is True and rt_msg.get("text") == "", rt_msg
+                    rt_stream = Stream(port, base + "/events/stream", owner_cookie, {"Last-Event-ID": stream_cursor})
+                    assert rt_stream.status == 200, rt_stream.status
+                    rt_sse_kinds = []
+                    rt_sse_frames = 0
+                    got_rb1_delete = False
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        f = rt_stream.frame_with(lambda f: f["event"] in ("envelope", "reset", "closed"), timeout=5)
+                        assert f["event"] == "envelope", f
+                        rt_sse_frames += 1
+                        assert rb1_text not in f.get("data", "") and rb1_edited not in f.get("data", ""), ("SSE leak", f)
+                        env_data = json.loads(f["data"])
+                        rt_sse_kinds.append(env_data["kind"])
+                        if env_data["kind"] == "message.deleted" and env_data["subject"]["id"] == rb1["id"]:
+                            got_rb1_delete = True
+                            break
+                    rt_stream.close()
+                    assert got_rb1_delete, rt_sse_kinds
+                    rt_thread = mcp_tool(team, agent_read_token, "thread_get", {"id": rb1["id"]})
+                    rt_search1 = mcp_tool(team, agent_read_token, "search", {"query": rb1_text})
+                    rt_search2 = mcp_tool(team, agent_read_token, "search", {"query": rb1_edited})
+                    rt_pages = []
+                    rt_page = mcp_tool(team, agent_read_token, "events_replay", {"start": "retained", "limit": 50})
+                    rt_pages.append(rt_page)
+                    rt_cursors = set()
+                    for _ in range(24):
+                        cur = rt_page.get("cursor")
+                        if cur in rt_cursors:
+                            break
+                        rt_cursors.add(cur)
+                        rt_page = mcp_tool(team, agent_read_token, "events_replay", {"cursor": cur, "limit": 50})
+                        rt_pages.append(rt_page)
+                    mcp_blob = json.dumps({"thread": rt_thread, "search1": rt_search1, "search2": rt_search2, "pages": rt_pages})
+                    assert rb1_text not in mcp_blob and rb1_edited not in mcp_blob, "MCP leak"
+                    assert rt_search1.get("messages") == [] and rt_search2.get("messages") == [], (rt_search1, rt_search2)
+                    rt_root = rt_thread.get("root", {})
+                    assert rt_root.get("deleted") is True and rt_root.get("text") == "", rt_root
+                    metrics["rollback_roundtrip_new_reads"] = {
+                        "after_events": len(rt_after), "last_events": len(rt_last),
+                        "text_filter_results": filter_results, "sse_frames": rt_sse_frames,
+                        "sse_kinds": rt_sse_kinds, "mcp_replay_pages": len(rt_pages),
+                        "secrets_absent": True,
+                    }
+                    print(f"ROUNDTRIP {tag} old_delete_unscrubbed_states={metrics['rollback_roundtrip_old_delete']['state_rows']} after={len(rt_after)} last={len(rt_last)} sse_frames={rt_sse_frames} mcp_pages={len(rt_pages)}", flush=True)
 
     report["backends"].append(metrics)
 
