@@ -41,8 +41,21 @@ class Intake(unittest.TestCase):
                 if value:self.cookies[name]=value
                 else:self.cookies.pop(name,None)
         return r
-    def req(self,target,body=None,**kwargs):
-        r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],200,r["body"][:300]);return json.loads(r["body"])
+    def req(self,target,body=None,status=None,**kwargs):
+        if status is None:
+            # Board CREATED set includes post: serve.ts:96,1250; post-id.test.ts:21.
+            status=201 if body is not None and target.endswith("/messages") else 200
+        r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:300]);return json.loads(r["body"])
+    def channel(self,path,created=True):
+        # Pinned Board serve.ts:1249-1250 returns 201 only when createChannel
+        # says created=true, else 200; writes.ts:913-915 sets created; channels
+        # test channels.test.ts:15,42 checks [200,false] vs [201,true].
+        r=self.raw(self.route("/channels"),{"path":path})
+        self.assertEqual(r["status"],201 if created else 200,r["body"][:300])
+        body=json.loads(r["body"])
+        self.assertEqual(body.get("created"),created,r["body"][:300])
+        self.assertEqual(body["channel"]["path"],path)
+        return body
     def error(self,target,status,code,body=None,**kwargs):
         r=self.raw(target,body,**kwargs);self.assertEqual(r["status"],status,r["body"][:300]);self.assertEqual(json.loads(r["body"])["error"]["code"],code)
     def route(self,path):return self.base+path
@@ -71,7 +84,7 @@ class Intake(unittest.TestCase):
     def test_follow_provenance_post_mention_and_paths(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
         owner=self.owner
-        for path in ["general","other","tree","tree/sub","www","www/site"]:self.req(channels,{"path":path})
+        for path in ["general","other","tree","tree/sub","www","www/site"]:self.channel(path)
         member=self.member();mid=member[2]
         # A repeated asked follow keeps the follow and its how.
         self.switch(member)
@@ -135,7 +148,7 @@ class Intake(unittest.TestCase):
         # read both forms; touching a row converts/removes only that row.
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
         owner=self.owner
-        for path in ["legacy","tree","tree/child"]:self.req(channels,{"path":path})
+        for path in ["legacy","tree","tree/child"]:self.channel(path)
         member=self.member();mid=member[2];self.switch(member)
         legacy_id=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"legacy"))[0][0]
         tree_id=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"tree"))[0][0]
@@ -203,7 +216,7 @@ class Intake(unittest.TestCase):
         # the untouched path row.
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
         owner=self.owner
-        for path in ["legacy","legacysub"]:self.req(channels,{"path":path})
+        for path in ["legacy","legacysub"]:self.channel(path)
         member=self.member();mid=member[2];self.switch(member)
         legacy_id=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"legacy"))[0][0]
         sub_id=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"legacysub"))[0][0]
@@ -237,8 +250,8 @@ class Intake(unittest.TestCase):
         # legacy rows continue to cover the moved channels. Each name appears
         # once and each writes to its own path/channel.
         self.switch(owner)
-        self.req(channels,{"path":"legacy"})
-        self.req(channels,{"path":"legacysub"})
+        self.channel("legacy")
+        self.channel("legacysub")
         old_post=self.req(posts,{"channel":"legacy","text":"new channel old name"})["message"]["id"]
         old_sub=self.req(posts,{"channel":"legacysub","text":"new subtree old name"})["message"]["id"]
         self.switch(member)
@@ -251,7 +264,7 @@ class Intake(unittest.TestCase):
     def test_follows_page_channels_first_then_threads(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox")
         owner=self.owner
-        for path in ["alpha","beta","beta/child"]:self.req(channels,{"path":path})
+        for path in ["alpha","beta","beta/child"]:self.channel(path)
         member=self.member();self.switch(member)
         self.req(inbox+"/follow",{"channel":"beta/"})
         self.req(inbox+"/follow",{"channel":"alpha"})
@@ -268,10 +281,15 @@ class Intake(unittest.TestCase):
         self.assertEqual([f.get("thread") for f in second["follows"]],[threads[0]])
         self.assertIsNone(second["older"])
 
+    def test_channel_create_status_new_and_existing(self):
+        first=self.channel("status-check")
+        again=self.channel("status-check",created=False)
+        self.assertEqual(first["channel"]["id"],again["channel"]["id"])
+
     def test_filters_combinations_and_event_coalescing(self):
         channels=self.route("/channels");posts=self.route("/messages");inbox=self.route("/me/inbox");events=inbox+"/events"
         owner=self.owner
-        self.req(channels,{"path":"general"})
+        self.channel("general")
         member=self.member();self.switch(member);self.req(inbox+"/follow",{"channel":"general"})
         self.switch(owner);one=self.req(posts,{"channel":"general","text":"one","labels":{"kind":"bug","area":"ui"}})["message"]["id"]
         two=self.req(posts,{"channel":"general","text":"two","labels":{"kind":"bug","area":"api"}})["message"]["id"]
