@@ -127,11 +127,13 @@ pub struct DelegationRequest {
 }
 // Patterns computed inside the authoritative grant-write transaction from the
 // stored grant and the validated proposal. `spots` are the stored/grant rule
-// patterns that checkGrantChange tests under each changed/revoked pattern.
+// patterns that checkGrantChange tests under each changed/revoked pattern;
+// `everyone` is the proposed state's `everyone` rules for admission.
 pub struct GrantWrite {
     pub changed: Vec<str>,
     pub revoked: Vec<str>,
     pub spots: Vec<str>,
+    pub everyone: Vec<CanLine>,
 }
 
 pub struct Target {

@@ -166,59 +166,36 @@ priv fn under_spot(spot:str,pattern:str)->bool {
     let stem=std.text.strip_suffix(pattern,"/") ?? return false
     spot==stem || std.text.starts_with(spot,pattern)
 }
-priv fn path_under(path:str,base:str)->bool {
-    if path==base {return true}
-    if path.len()<=base.len() {return false}
-    let bs:[u8]=path
-    if bs[base.len()]!=47u8 {return false}
-    std.text.starts_with(path,base)
-}
-priv fn can_at(c:Can,permission:str,path:str,below:bool)->bool {
+priv fn can_bits(c:Can,path:str)->i64 {
     for r in c.rules {
-        if r.path=="" {return has(r.gives,permission)}
-        if r.below {
-            if path_under(path,r.path) {return has(r.gives,permission)}
-        } else if !below && r.path==path {
-            return has(r.gives,permission)
+        if covers(r,path) {
+            let bits=0i64
+            for p in PERMISSIONS {if has(r.gives,p) {bits=bits|can_verb(p)}}
+            return bits
         }
     }
-    false
+    0i64
 }
 priv fn grant_under(spot:str,w:GrantWrite)->bool {
     for p in w.changed {if under_spot(spot,p) {return true}}
     for p in w.revoked {if under_spot(spot,p) {return true}}
     false
 }
-priv fn rule_under(rule:CanRule,w:GrantWrite)->bool {
-    if rule.path=="" {return false}
-    for p in w.changed {
-        if p=="*" {return true}
-        if std.text.ends_with(p,"/") {
-            let stem=std.text.strip_suffix(p,"/") ?? ""
-            if rule.below {
-                if rule.path!=stem && std.text.starts_with(rule.path,p) {return true}
-            } else if rule.path==stem || std.text.starts_with(rule.path,p) {return true}
-        }
-    }
-    for p in w.revoked {
-        if p=="*" {return true}
-        if std.text.ends_with(p,"/") {
-            let stem=std.text.strip_suffix(p,"/") ?? ""
-            if rule.below {
-                if rule.path!=stem && std.text.starts_with(rule.path,p) {return true}
-            } else if rule.path==stem || std.text.starts_with(rule.path,p) {return true}
-        }
-    }
-    false
+priv fn grant_spot_reach(c:Can,owner:bool,own:BoardAccess,g:GrantWrite,spot:str)->bool {
+    if !grant_under(spot,g) {return true}
+    if !can_gives(c,"manage",spot) {return false}
+    owner || (board_at_pattern(own,spot)&CAN_MANAGE)!=0i64
+}
+priv fn grant_admits(ctx:AuthContext,c:Can,owner:bool,everyone:BoardAccess,spot:str)->bool {
+    let given=board_at_pattern(everyone,spot)
+    if given==0i64 {return true}
+    let scope=can_bits(c,spot)
+    let caller=if owner {scope} else {board_at_pattern(ctx.board_access,spot)&scope}
+    (caller & given)==given
 }
 priv fn own_access(a:BoardAccess)->BoardAccess {
     let lines:Vec<CanLine>=[]
     for l in a.lines {if l.level>1i64 {lines.push(l.clone())}}
-    BoardAccess{workspace_id:a.workspace_id.clone(),admitted:a.admitted,lines}
-}
-priv fn own_subtrees(a:BoardAccess)->BoardAccess {
-    let lines:Vec<CanLine>=[]
-    for l in a.lines {if l.pattern=="*" || std.text.ends_with(l.pattern,"/") {lines.push(l.clone())}}
     BoardAccess{workspace_id:a.workspace_id.clone(),admitted:a.admitted,lines}
 }
 priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
@@ -253,7 +230,6 @@ priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
             }
             let owner=match ctx.membership {.Some(m)=>m.role=="owner",.None=>false}
             let own=own_access(ctx.board_access)
-            let own_tree=own_subtrees(ctx.board_access)
             for pat in g.changed {
                 if !can_gives(c,"manage",pat) {return .Some(.Forbidden)}
                 if !owner {
@@ -269,24 +245,38 @@ priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
                 }
             }
             for spot in g.spots {
-                if !grant_under(spot,g) {continue}
-                if !can_gives(c,"manage",spot) {return .Some(.Forbidden)}
-                if !owner && (board_at_pattern(own,spot)&CAN_MANAGE)==0i64 {return .Some(.Forbidden)}
+                if !grant_spot_reach(c,owner,own,g,spot) {return .Some(.Forbidden)}
+            }
+            for spot in g.changed {
+                if !grant_spot_reach(c,owner,own,g,spot) {return .Some(.Forbidden)}
+            }
+            for spot in g.revoked {
+                if !grant_spot_reach(c,owner,own,g,spot) {return .Some(.Forbidden)}
             }
             for l in ctx.board_access.lines {
-                let spot=l.pattern
-                if !grant_under(spot,g) {continue}
-                if !can_gives(c,"manage",spot) {return .Some(.Forbidden)}
-                if !owner && (board_at_pattern(own,spot)&CAN_MANAGE)==0i64 {return .Some(.Forbidden)}
+                if !grant_spot_reach(c,owner,own,g,l.pattern) {return .Some(.Forbidden)}
             }
             for rule in c.rules {
-                if !rule_under(rule,g) {continue}
-                if rule.below {
-                    if !can_at(c,"manage",rule.path,true) {return .Some(.Forbidden)}
-                    if !owner && (board_at_pattern(own_tree,rule.path)&CAN_MANAGE)==0i64 {return .Some(.Forbidden)}
-                } else {
-                    if !can_at(c,"manage",rule.path,false) {return .Some(.Forbidden)}
-                    if !owner && (board_at_pattern(own,rule.path)&CAN_MANAGE)==0i64 {return .Some(.Forbidden)}
+                let spot=if rule.path=="" {"*"} else if rule.below {"${rule.path}/"} else {rule.path.clone()}
+                if !grant_spot_reach(c,owner,own,g,spot) {return .Some(.Forbidden)}
+            }
+            if g.changed.len()>0u64 {
+                let everyone=BoardAccess{workspace_id:ctx.board_access.workspace_id.clone(),admitted:true,lines:g.everyone.clone()}
+                for spot in g.spots {
+                    if !grant_admits(ctx,c,owner,everyone,spot) {return .Some(.Forbidden)}
+                }
+                for spot in g.changed {
+                    if !grant_admits(ctx,c,owner,everyone,spot) {return .Some(.Forbidden)}
+                }
+                for spot in g.revoked {
+                    if !grant_admits(ctx,c,owner,everyone,spot) {return .Some(.Forbidden)}
+                }
+                for l in ctx.board_access.lines {
+                    if !grant_admits(ctx,c,owner,everyone,l.pattern) {return .Some(.Forbidden)}
+                }
+                for rule in c.rules {
+                    let spot=if rule.path=="" {"*"} else if rule.below {"${rule.path}/"} else {rule.path.clone()}
+                    if !grant_admits(ctx,c,owner,everyone,spot) {return .Some(.Forbidden)}
                 }
             }
             .None

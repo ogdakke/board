@@ -41,23 +41,29 @@ against the patterns the write actually changes:
 
 ### Implemented shape in Plasma
 
-1. `Target.grant_write: Option<GrantWrite>` carries the `changed`, `revoked`
-   and stored `spots` lists, computed inside the same authoritative transaction
-   from the stored grant and the validated proposal. Board-grant writes now use
-   explicit `grant.board_create`, `grant.board_update` and `grant.board_revoke`
-   operations; `workspace.update` stays `.Everywhere`. A missing grant target
-   refuses even without narrowing. Agent `grant.create`/`grant.revoke` carry the
-   same metadata, with empty pattern sets keeping the conservative
-   manage-everywhere refusal.
+1. `Target.grant_write: Option<GrantWrite>` carries the `changed`, `revoked`,
+   stored `spots` and proposed-state `everyone` rules, computed inside the same
+   authoritative transaction from the stored grant and the validated proposal.
+   Board-grant writes now use explicit `grant.board_create`, `grant.board_update`
+   and `grant.board_revoke` operations; `workspace.update` stays `.Everywhere`.
+   A missing grant target refuses even without narrowing. Agent
+   `grant.create`/`grant.revoke` carry the same metadata, with empty pattern
+   sets keeping the conservative manage-everywhere refusal.
 2. `Needs.GrantWrite` requires `manage` at every changed/revoked pattern and at
    every more-specific stored or narrowing rule under one, for both the caller's
    `x-board-can` and the caller's stored `caller`/`own` access (owner keeps the
    existing Board owner bypass; restricted principals still need stored reach).
-   Empty pattern sets keep the strict `can_everywhere(c, "manage")` gate.
-3. Existing grant authority, membership, `everyone` admission and lockout checks
-   are unchanged; `grant.list` still requires `manage` at `*`, `credential.issue`
-   and `workspace.update` stay `.Everywhere`, and grant principals still reject
-   OIDC issuer kinds (no such issuer grant is admitted).
+   When a grant is made or widened, every permission `everyone` gives at any
+   tested spot must also be held by the narrowed caller (including owner
+   callers); revoke/removal is reach-only. Empty pattern sets keep the strict
+   `can_everywhere(c, "manage")` gate.
+3. After a stored grant is found for update/revoke, its stored patterns are
+   authorized as `revoked` before any principals or `can` are parsed. Missing
+   and out-of-reach grants therefore answer identically for valid and invalid
+   bodies, and create/batch refuse a narrowed caller with no `manage` before any
+   principal lookup. Existing grant authority, membership, lockout,
+   `grant.list` (`manage` at `*`), `credential.issue` and `workspace.update`
+   stay strict, and grant principals still reject OIDC issuer kinds.
 
 ### Tests
 
@@ -75,3 +81,24 @@ against the patterns the write actually changes:
 - Subtree pattern cases (`general/`, `general/sub`, `*`) and both SQLite and
   PostgreSQL, including a narrowed principal profile as well as the base
   principal.
+- Narrowed owner and admin admission on create/add/can/batch, missing vs
+  out-of-reach update parity with valid and invalid bodies, create/batch
+  manage-nowhere refusal before principal lookup, and narrowed `grant_lockout`
+  409 plus `lockMeOut` success on both databases.
+- Differential table (`tests/a5/http/grants_change_oracle.py`) comparing pinned
+  Board `checkGrantChange` and Plasma over patterns `*`, `general/`, `general`,
+  `general/sub`, `everyone` present/absent, none/subtree/exact/override
+  narrowing, owner/admin and create/add/remove/can/revoke. Any case Plasma
+  allows while Board refuses is a test failure; Plasma-stricter cases are
+  reported with their reason.
+- Verified on the exact candidate: 320 actual native HTTP grant-write
+  decisions matched pinned Board `checkGrantChange` (`200/200` 156 cases,
+  `403/403` 164 cases), with zero Plasma-allows/Board-refuses cases and zero
+  Plasma-stricter cases. The pinned source was
+  `b4e1cbd50fb5b745adf46b29b6fe4d2ae6c6a478`. A5 HTTP passed 41/41 on SQLite
+  and 41/41 on PostgreSQL; keyring grant authorization passed on both
+  databases, and profile suites passed 7/7 HTTP and 5/5 MCP on both. The admin
+  allowed-case fixture updates the admin's own named grant through the real
+  `/grants/{id}/update` route to `general/:all` before testing allowed create,
+  add, can and batch, so those cases and the lockout cases still run against
+  real stored grants.

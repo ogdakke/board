@@ -85,7 +85,7 @@ test "caller narrowing typing requires read and post" {
 
 priv fn grant_target(changed:Vec<str>,revoked:Vec<str>,spots:Vec<str>)->Target {
     let t=workspace_target()
-    t.grant_write=.Some(GrantWrite{changed:changed.clone(),revoked:revoked.clone(),spots:spots.clone()})
+    t.grant_write=.Some(GrantWrite{changed:changed.clone(),revoked:revoked.clone(),spots:spots.clone(),everyone:[]})
     t
 }
 
@@ -123,6 +123,25 @@ test "grant writes check stored own access under changed patterns" {
     ctx.board_access=BoardAccess{workspace_id:"w",admitted:true,lines}
     assert narrowed(ctx,grant_target(["general/"],["general/"],[]),"grant.board_update") is .None
     assert narrowed(ctx,grant_target(["*"],[],[]),"grant.board_update") is .Some(.Forbidden)
+}
+
+test "grant write admission checks everyone against narrowed caller" {
+    let .Some(subtree)=parse_can("general/=manage",|_:str|->bool {true}) else { assert false }
+    let ctx=owner_context(.Some(subtree.clone()))
+    let t=workspace_target()
+    t.grant_write=.Some(GrantWrite{changed:["general/"],revoked:[],spots:["general/","other/"],everyone:[CanLine{pattern:"other/",anchor_id:.None,permissions:CAN_READ,level:1i64}]})
+    assert narrowed(ctx,t,"grant.board_create") is .Some(.Forbidden)
+    let ok=workspace_target()
+    ok.grant_write=.Some(GrantWrite{changed:["general/"],revoked:[],spots:["general/"],everyone:[CanLine{pattern:"general/",anchor_id:.None,permissions:CAN_READ,level:1i64}]})
+    assert narrowed(ctx,ok,"grant.board_create") is .None
+    let revoke=workspace_target()
+    revoke.grant_write=.Some(GrantWrite{changed:[],revoked:["general/"],spots:["general/","other/"],everyone:[CanLine{pattern:"other/",anchor_id:.None,permissions:CAN_READ,level:1i64}]})
+    assert narrowed(ctx,revoke,"grant.board_revoke") is .None
+    let admin=owner_context(.Some(subtree.clone()))
+    admin.membership=.Some(Membership{id:"m",user_id:"u",workspace_id:"w",role:"admin",active:true})
+    admin.board_access=BoardAccess{workspace_id:"w",admitted:true,lines:[CanLine{pattern:"*",anchor_id:.None,permissions:CAN_ALL,level:2i64}]}
+    assert narrowed(admin,ok,"grant.board_create") is .None
+    assert narrowed(admin,t,"grant.board_create") is .Some(.Forbidden)
 }
 
 test "upload start anywhere follows Board post or sync rule" {

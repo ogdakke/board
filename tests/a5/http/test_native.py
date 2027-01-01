@@ -409,6 +409,119 @@ class HttpOAuth(unittest.TestCase):
         self.assertEqual(r["status"],200,r["body"][:200])
         self.assertEqual(self.json_response(r,200)["grant"]["can"],{"general/":["read"]})
 
+    def test_board_grant_narrowed_admission_changed_patterns(self):
+        path="/workspaces/"+self.ws+"/grants"
+        user=lambda uid:{"kind":"user","userId":uid}
+        def post(p,body,extra=""):
+            return self.request(p,method="POST",origin=ORIGIN,ctype="application/json",body=json.dumps(body),extra=f"X-Board-CSRF: {self.csrf}\r\n"+extra)
+        def listed():
+            return self.json_response(self.get(path,origin=ORIGIN),200)["grants"]
+        def make(body,extra=""):
+            r=post(path,body,extra);self.assertEqual(r["status"],200,r["body"][:200])
+            return self.json_response(r,200)["grant"]
+        everyone=make({"principals":[{"kind":"everyone"}],"can":{"other/":["read"]}})
+        narrower="x-board-can: general/=manage\r\n"
+        target=make({"principals":[user(self.uid)],"can":{"general/":["read"]}})
+        before=listed()
+        # A narrowed owner may reach general/ but may not admit everyone's other/ read.
+        for label,p,body in [
+            ("create",path,{"principals":[{"kind":"all-users"}],"can":{"general/":["read"]}}),
+            ("update add",path+"/"+target["id"]+"/update",{"add":[{"kind":"all-users"}]}),
+            ("update can",path+"/"+target["id"]+"/update",{"can":{"general/":["post"]}}),
+            ("batch",path+"/batch",{"grants":[{"principals":[{"kind":"all-users"}],"can":{"general/":["read"]}}]}),
+        ]:
+            r=post(p,body,narrower)
+            self.assertEqual(r["status"],403,(label,r["body"][:200]))
+            self.assertEqual(listed(),before,label)
+        uid,owner_session=self.as_grant_admin("admin")
+        admin_session=(self.cookies.copy(),self.csrf)
+        self.cookies,self.csrf=owner_session[0].copy(),owner_session[1]
+        admin_target=make({"principals":[user(uid)],"can":{"general/":["read"]}})
+        before=listed()
+        self.cookies,self.csrf=admin_session[0].copy(),admin_session[1]
+        for label,p,body in [
+            ("admin create",path,{"principals":[{"kind":"all-users"}],"can":{"general/":["read"]}}),
+            ("admin update add",path+"/"+admin_target["id"]+"/update",{"add":[{"kind":"all-users"}]}),
+            ("admin update can",path+"/"+admin_target["id"]+"/update",{"can":{"general/":["post"]}}),
+            ("admin batch",path+"/batch",{"grants":[{"principals":[{"kind":"all-users"}],"can":{"general/":["read"]}}]}),
+        ]:
+            r=post(p,body,narrower)
+            self.assertEqual(r["status"],403,(label,r["body"][:200]))
+            self.assertEqual(listed(),before,label)
+        # When the narrowing covers every permission everyone gives, writes pass.
+        self.cookies,self.csrf=owner_session[0].copy(),owner_session[1]
+        r=post(path+"/"+everyone["id"]+"/update",{"can":{"general/":["read"]}})
+        self.assertEqual(r["status"],200,r["body"][:200])
+        made=make({"principals":[{"kind":"all-users"}],"can":{"general/":["read"]}},narrower)
+        for p,body in [
+            (path+"/"+made["id"]+"/update",{"add":[user(uid)]}),
+            (path+"/"+made["id"]+"/update",{"can":{"general/":["post"]}}),
+            (path+"/batch",{"grants":[{"principals":[{"kind":"all-users"}],"can":{"general/":["read"]}}]}),
+        ]:
+            r=post(p,body,narrower);self.assertEqual(r["status"],200,r["body"][:200])
+        # Remove the named read-only rule that otherwise overrides this admin's
+        # stored manage at general/ before testing the allowed admission case.
+        r=post(path+"/"+admin_target["id"]+"/update",{"can":{"general/":"all"}})
+        self.assertEqual(r["status"],200,r["body"][:200])
+        self.cookies,self.csrf=admin_session[0].copy(),admin_session[1]
+        made=make({"principals":[{"kind":"all-users"}],"can":{"general/":["read"]}},narrower)
+        for p,body in [
+            (path+"/"+made["id"]+"/update",{"add":[user(uid)]}),
+            (path+"/"+made["id"]+"/update",{"can":{"general/":["post"]}}),
+            (path+"/batch",{"grants":[{"principals":[{"kind":"all-users"}],"can":{"general/":["read"]}}]}),
+        ]:
+            r=post(p,body,narrower);self.assertEqual(r["status"],200,r["body"][:200])
+
+    def test_board_grant_narrowed_update_order_and_missing_parity(self):
+        path="/workspaces/"+self.ws+"/grants"
+        def post(p,body,extra=""):
+            return self.request(p,method="POST",origin=ORIGIN,ctype="application/json",body=json.dumps(body),extra=f"X-Board-CSRF: {self.csrf}\r\n"+extra)
+        hidden=self.json_response(post(path,{"principals":[{"kind":"all-users"}],"can":{"hidden/":["read"]}}),200)["grant"]
+        narrowed="x-board-can: general/=manage\r\n"
+        before=self.json_response(self.get(path,origin=ORIGIN),200)["grants"]
+        bodies=[
+            {"can":{"hidden/":["post"]}},
+            {"add":[{"kind":"app","app":"uninstalled"}]},
+            {"can":{"*":"dance"}},
+            {"remove":[{"kind":"user","userId":"not-there"}]},
+        ]
+        for body in bodies:
+            missing=post(path+"/missing/update",body,narrowed)
+            out=post(path+"/"+hidden["id"]+"/update",body,narrowed)
+            self.assertEqual(missing["status"],403,missing["body"][:200])
+            self.assertEqual(out["status"],missing["status"],(body,out["body"][:200]))
+            self.assertEqual(out["body"],missing["body"],(body,out["body"][:200]))
+        self.assertEqual(self.json_response(self.get(path,origin=ORIGIN),200)["grants"],before)
+        # Create and batch refuse manage-nowhere before any principal lookup.
+        for extra in ("x-board-can: general=read\r\n","x-board-can: *=\r\n"):
+            bad={"principals":[{"kind":"app","app":"uninstalled"}],"can":{"general":["read"]}}
+            r=post(path,bad,extra)
+            self.assertEqual(r["status"],403,(extra,r["body"][:200]))
+            r=post(path+"/batch",{"grants":[bad]},extra)
+            self.assertEqual(r["status"],403,(extra,r["body"][:200]))
+            bad_kind={"principals":[{"kind":"unknown"}],"can":{"general":["read"]}}
+            r=post(path,bad_kind,extra)
+            self.assertEqual(r["status"],403,(extra,r["body"][:200]))
+
+    def test_board_grant_narrowed_lockout_and_lock_me_out(self):
+        path="/workspaces/"+self.ws+"/grants"
+        uid,owner_session=self.as_grant_admin("admin")
+        admin_session=(self.cookies.copy(),self.csrf)
+        def post_as(session,p,body,extra=""):
+            self.cookies,self.csrf=session[0].copy(),session[1]
+            return self.request(p,method="POST",origin=ORIGIN,ctype="application/json",body=json.dumps(body),extra=f"X-Board-CSRF: {self.csrf}\r\n"+extra)
+        lock={"principals":[{"kind":"everyone"}],"can":{"factory/":["read"],"factory/memory/":[]}}
+        narrowed="x-board-can: factory/=manage\r\n"
+        before=self.json_response(self.get(path,origin=ORIGIN),200)["grants"]
+        r=post_as(admin_session,path+"/batch",{"grants":[lock]},narrowed)
+        self.assertEqual(r["status"],409,r["body"][:200])
+        self.assertEqual(self.json_response(r,409)["error"]["code"],"grant_lockout")
+        self.assertEqual(self.json_response(self.get(path,origin=ORIGIN),200)["grants"],before)
+        r=post_as(admin_session,path+"/batch",{"grants":[lock],"lockMeOut":True},narrowed)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        grants=self.json_response(r,200)["grants"]
+        self.assertEqual([g["can"] for g in grants],[lock["can"]])
+
     def test_board_grant_narrowed_stored_own_refusal(self):
         path="/workspaces/"+self.ws+"/grants"
         uid,owner_session=self.as_grant_admin("admin")
