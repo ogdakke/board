@@ -51,9 +51,10 @@ priv fn block_data(v:std.json.Value)->bool {
 }
 priv fn found(source:str,id:str,start:u64,end:u64,unclosed:bool)->Found {
     let out=Found{id:id.clone(),source:source.clone(),start,end,block:.None,problem:.None}
-    if unclosed {out.problem=.Some("unclosed_fence");return out};let .Some(named)=parse_id(id) else {out.problem=.Some("invalid_schema_id");return out}
-    let .Some(v)=(try std.json.decode_value_bytes(source,64u64)).ok() else {out.problem=.Some("invalid_json");return out}
-    if !v.is_object()||!block_data(v) {out.problem=.Some("invalid_json_object");return out};out.block=.Some(Block{schema:named.name.clone(),version:named.version,data:v});out
+    if unclosed {out.problem=.Some("the ${id} block's fence never closes");return out}
+    let .Some(named)=parse_id(id) else {let shown=if id=="" {"json#"} else {id};out.problem=.Some("${shown} names no schema: one is name@version, like sandbox@1");return out}
+    let .Some(v)=(try std.json.decode_value_bytes(source,64u64)).ok() else {out.problem=.Some("the ${id} block isn't JSON");return out}
+    if !v.is_object()||!block_data(v) {out.problem=.Some("the ${id} block isn't a JSON object");return out};out.block=.Some(Block{schema:named.name.clone(),version:named.version,data:v});out
 }
 priv fn emit(mut result:Vec<Found>,text:[u8],to:Open,source_end:u64,end:u64,unclosed:bool) {
     if block_id(to.fence.info) is .Some(id) {let last=if source_end>to.content {source_end} else {to.content};result.push(found(slice(text[to.content..last]),id,to.start,end,unclosed))}

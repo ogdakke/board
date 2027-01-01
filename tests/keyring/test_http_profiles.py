@@ -300,6 +300,19 @@ class ProfileHttp(a5.HttpOAuth):
         self.assertEqual(r["status"],404,r["body"][:200])
         self.assertEqual(json.loads(r["body"])["error"]["code"],"message_not_found")
 
+    def test_narrowed_schema_read_allowed(self):
+        base="/workspaces/"+self.ws
+        narrow="x-board-can: general=read\r\n"
+        r=self.browser_get(base+"/schemas",narrow)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        self.assertEqual([x["id"] for x in self.json_response(r,200)["schemas"]],["git-commit@1","vercel-deployment@1"])
+        r=self.browser_get(base+"/schemas/git-commit@1",narrow)
+        self.assertEqual(r["status"],200,r["body"][:200])
+        self.assertEqual(self.json_response(r,200)["schema"]["id"],"git-commit@1")
+        # Registration still needs workspace manage everywhere.
+        r=self.browser_post(base+"/schemas",{"name":"narrowed","version":1,"schema":{"type":"object"}},narrow)
+        self.assertEqual(r["status"],403,r["body"][:200])
+
     def test_denied_and_invalid_writes_leave_no_profile(self):
         root_actor,root_handle=self.sql("SELECT actor_id,handle FROM actors WHERE user_id=?",(self.uid,))[0]
         base="/workspaces/"+self.ws

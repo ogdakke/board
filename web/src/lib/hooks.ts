@@ -51,10 +51,10 @@ export function useReconcile(error:unknown,reread:()=>void){
   const latest=useRef(reread);latest.current=reread
   useEffect(()=>{if(requiresReview(error))latest.current()},[error])
 }
-export function useAction(onSessionEnd?:()=>void){
+export function useAction(onSessionEnd?:()=>void, keepOnUnmount=false){
   const active=useRef<AbortController|null>(null)
   const [busy,setBusy]=useState(false),[error,setError]=useState<unknown>(null)
-  useEffect(()=>()=>active.current?.abort(),[])
+  useEffect(()=>()=>{if(!keepOnUnmount)active.current?.abort()},[keepOnUnmount])
   async function run<T>(fn:(signal:AbortSignal)=>Promise<T>,success:(data:T)=>void){
     if(active.current)return
     const c=new AbortController();active.current=c;setBusy(true);setError(null)

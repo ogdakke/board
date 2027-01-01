@@ -104,6 +104,38 @@ pub fn channel(scope: Scope,id: str) -> Option<Channel> needs { sql.Db } fails {
     one<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id=$id")?
 }
 
+pub fn workspace_exists(scope:Scope) -> bool needs { sql.Db } fails { sql.Error } {
+    workspace_record(scope)? is .Some(_)
+}
+pub fn channels_by_ids(scope:Scope,ids:Vec<str>) -> Vec<Channel> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<Channel>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND channel_id IN ${sql.list(chunk)} ORDER BY channel_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+@derive(sql.Row)
+pub struct AccessChannel {pub channel_id:str}
+pub fn channel_access_ids(scope:Scope,channel_ids:Vec<str>,actor_id:str) -> Vec<AccessChannel> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<AccessChannel>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<channel_ids.len() {
+        let end=if start+1020u64<channel_ids.len() {start+1020u64} else {channel_ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(channel_ids[i].clone())}
+        for row in select<AccessChannel>(scope,sql"SELECT channel_id FROM channel_access WHERE workspace_id=$ws AND actor_id=$actor_id AND channel_id IN ${sql.list(chunk)} ORDER BY channel_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+
 pub fn channel_path(scope: Scope,path: str) -> Option<Channel> needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     one<Channel>(scope,sql"SELECT channel_id,path,created_ms,visibility FROM channels WHERE workspace_id=$ws AND path=$path")?
@@ -229,6 +261,55 @@ pub fn message(scope:Scope,id:str) -> Option<Message> needs { sql.Db } fails { s
     let ws=scope.workspace_id
     one<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id=$id")?
 }
+@derive(sql.Row)
+priv struct ThreadWriter {pub actor_id:str}
+// Of duplicate-handle candidates, the one writer in this thread, if exactly one.
+pub fn thread_writer(scope:Scope,root_id:str,candidates:Vec<str>) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if candidates.len()==0u64 {return .None}
+    let ws=scope.workspace_id
+    let rows=select<ThreadWriter>(scope,sql"SELECT DISTINCT actor_id FROM messages WHERE workspace_id=$ws AND (message_id=$root_id OR root_id=$root_id) AND actor_id IN ${sql.list(candidates)}")?
+    if rows.len()!=1u64 {return .None}
+    .Some(rows[0u64].actor_id.clone())
+}
+
+pub fn messages_by_ids(scope:Scope,ids:Vec<str>) -> Vec<Message> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<Message>=[]
+    let ws=scope.workspace_id
+    let start=0u64
+    while start<ids.len() {
+        let end=if start+1022u64<ids.len() {start+1022u64} else {ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(ids[i].clone())}
+        for row in select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND message_id IN ${sql.list(chunk)} ORDER BY message_id")?.view_of() {out.push(row.clone())}
+        start=end
+    }
+    out
+}
+// Authors, profile roots and task owner humans for one page in one query.
+pub fn page_actors(scope:Scope,actor_ids:Vec<str>,user_ids:Vec<str>) -> Vec<Actor> needs { sql.Db } fails { sql.Error } {
+    let out:Vec<Actor>=[]
+    let start=0u64
+    while start<actor_ids.len() {
+        let end=if start+1022u64<actor_ids.len() {start+1022u64} else {actor_ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(actor_ids[i].clone())}
+        for row in select<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE actor_id IN ${sql.list(chunk)} ORDER BY actor_id")?.view_of() {if !page_actor_present(out,row.actor_id) {out.push(row.clone())}}
+        start=end
+    }
+    start=0u64
+    while start<user_ids.len() {
+        let end=if start+1022u64<user_ids.len() {start+1022u64} else {user_ids.len()}
+        let chunk:Vec<str>=[]
+        for i in start..end {chunk.push(user_ids[i].clone())}
+        for row in select<Actor>(scope,sql"SELECT actor_id,kind,user_id,handle,display_name,avatar,active FROM actors WHERE kind='human' AND user_id IN ${sql.list(chunk)} ORDER BY actor_id")?.view_of() {if !page_actor_present(out,row.actor_id) {out.push(row.clone())}}
+        start=end
+    }
+    out
+}
+priv fn page_actor_present(rows:Vec<Actor>,id:str) -> bool {
+    for row in rows.view_of() {if row.actor_id==id {return true}}
+    false
+}
 
 // The trusted service must already authorize exact channel. All pagination is
 // bounded; tie breaks use created_ms/message_id from same transaction.
@@ -247,8 +328,9 @@ pub fn list_thread_messages(scope:Scope,root_id:str,after:TimelineKey,limit:i64)
 // Client-facing thread reply page; filter root before LIMIT. Root-inclusive
 // list remains available to the write after-fence.
 pub fn list_thread_replies(scope:Scope,root_id:str,after:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
-    check_limit(limit)?
+    if limit<0i64 || limit>500i64 {fail Error.InvalidInput}
     let ws=scope.workspace_id
+    if limit==0i64 {return select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id")?}
     select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms>${after.ms} OR (created_ms=${after.ms} AND message_id>${after.id})) ORDER BY created_ms,message_id LIMIT $limit")?
 }
 
@@ -263,8 +345,9 @@ pub fn list_channel_messages_before(scope:Scope,channel_id:str,want:Option<Label
 // Client-facing thread reply window older than `before`; the root is excluded
 // by root_id, exactly like the forward reply page.
 pub fn list_thread_replies_before(scope:Scope,root_id:str,before:TimelineKey,limit:i64) -> Vec<Message> needs { sql.Db } fails { sql.Error,Error } {
-    check_limit(limit)?
+    if limit<0i64 || limit>500i64 {fail Error.InvalidInput}
     let ws=scope.workspace_id
+    if limit==0i64 {return select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms,message_id")?}
     select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id AND (created_ms<${before.ms} OR (created_ms=${before.ms} AND message_id<${before.id})) ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
 }
 
@@ -324,6 +407,10 @@ pub fn add_reaction(scope:Scope,id:str,emoji:str,actor_id:str) -> bool needs { s
 pub fn remove_reaction(scope:Scope,id:str,emoji:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id
     execute(scope,sql"DELETE FROM reactions WHERE workspace_id=$ws AND message_id=$id AND emoji=$emoji AND actor_id=$actor_id")? == 1
+}
+pub fn has_reaction(scope:Scope,id:str,emoji:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM reactions WHERE workspace_id=$ws AND message_id=$id AND emoji=$emoji AND actor_id=$actor_id")? > 0i64
 }
 
 pub fn set_label(scope:Scope,id:str,key:str,value:str) -> bool needs { sql.Db } fails { sql.Error } {
@@ -397,8 +484,9 @@ pub fn latest_thread_messages(scope:Scope,root_id:str,limit:i64) -> Vec<Message>
 // Client-facing thread reply page; filter root before LIMIT. Root-inclusive
 // list remains available to the write after-fence.
 pub fn latest_thread_replies(scope:Scope,root_id:str,limit:i64) -> Vec<Message> needs {sql.Db} fails {sql.Error,Error} {
-    check_limit(limit)?
+    if limit<0i64 || limit>500i64 {fail Error.InvalidInput}
     let ws=scope.workspace_id
+    if limit==0i64 {return select<Message>(scope,sql"SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id ORDER BY created_ms,message_id")?}
     select<Message>(scope,sql"SELECT * FROM (SELECT message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision FROM messages WHERE workspace_id=$ws AND root_id=$root_id ORDER BY created_ms DESC,message_id DESC LIMIT $limit) ORDER BY created_ms,message_id")?
 }
 

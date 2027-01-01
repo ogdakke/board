@@ -12,6 +12,7 @@ import argparse
 import collections
 import concurrent.futures
 import contextlib
+import errno
 import hashlib
 import http.client
 import json
@@ -204,10 +205,77 @@ def phase_sleep(monitor, seconds):
     return monitor.summary(start, time.monotonic())
 
 
+SAFE_STDERR_CODE = re.compile(r"^[a-z][a-z0-9]*: [A-Z0-9_]+$")
+
+
+class ServerStartupError(RuntimeError):
+    """Startup failure with only a redacted class and fixed product code.
+
+    Raw server logs stay in the private temporary file and are never included.
+    """
+
+    def __init__(self, message, *, status=None, codes=(), port_state="none",
+                 error_class="unknown", confirmed_address_in_use=False):
+        super().__init__(message)
+        self.status = status
+        self.codes = tuple(codes)
+        self.port_state = port_state
+        self.error_class = error_class
+        self.confirmed_address_in_use = confirmed_address_in_use
+
+
+def _safe_error_codes(logs):
+    """Read only fixed product error codes (never paths, URLs or secrets)."""
+    try:
+        logs.flush()
+        logs.seek(0)
+        text = logs.read(65_536).decode("utf-8", "replace")
+    except OSError:
+        return []
+    codes = []
+    for line in text.splitlines():
+        code = line.strip()
+        if SAFE_STDERR_CODE.match(code) and code not in codes:
+            codes.append(code)
+    return codes
+
+
+def _port_busy(port):
+    """True only when binding the loopback port currently fails EADDRINUSE."""
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", int(port)))
+            return False
+        except OSError as exc:
+            return exc.errno == errno.EADDRINUSE
+
+
+def _startup_error(status, logs, port):
+    codes = _safe_error_codes(logs)
+    busy = _port_busy(port) if port is not None else None
+    port_state = "none" if busy is None else ("in_use" if busy else "free")
+    # Occupied-port serve exits 70 and prints only the generic STARTUP_FAILED
+    # code; require both that exact code and current EADDRINUSE to retry.
+    confirmed = (status == 70 and "serve: STARTUP_FAILED" in codes and busy is True)
+    label = [f"exit_{status}"]
+    label.extend(c.replace(": ", ":") for c in codes)
+    if busy is not None:
+        label.append("port_" + port_state)
+    error_class = "+".join(label)
+    return ServerStartupError(
+        f"server exited before readiness (status {status}; class={error_class})",
+        status=status, codes=codes, port_state=port_state,
+        error_class=error_class, confirmed_address_in_use=confirmed)
+
+
 @contextlib.contextmanager
 def process(argv, cwd, env, port=None, startup_timeout=45, grace=10, interval=.1):
     """Only kill our own new process group; never touch any existing process."""
     with tempfile.TemporaryFile() as logs:
+        try:
+            os.fchmod(logs.fileno(), 0o600)
+        except OSError:
+            pass
         started = time.monotonic()
         p = subprocess.Popen([str(s) for s in argv], cwd=cwd, env=env,
                              stdin=subprocess.DEVNULL, stdout=logs, stderr=logs,
@@ -217,8 +285,7 @@ def process(argv, cwd, env, port=None, startup_timeout=45, grace=10, interval=.1
             if port is not None:
                 while True:
                     if p.poll() is not None:
-                        # Logs may contain secrets; only report exit status.
-                        raise RuntimeError(f"server exited before readiness (status {p.returncode})")
+                        raise _startup_error(p.returncode, logs, port)
                     if time.monotonic()-started > startup_timeout:
                         raise RuntimeError("server readiness timeout")
                     try:
@@ -240,6 +307,36 @@ def process(argv, cwd, env, port=None, startup_timeout=45, grace=10, interval=.1
                 except subprocess.TimeoutExpired:
                     os.killpg(p.pid, signal.SIGKILL)
                     p.wait(timeout=5)
+
+
+@contextlib.contextmanager
+def serve(binary, cwd, env, port, startup_timeout=60, grace=25,
+          max_attempts=3, interval=.1):
+    """Start serve, retrying a fresh port ONLY on confirmed EADDRINUSE.
+
+    Yields (proc, monitor, started, ready, port, origin). On retry the child
+    env and yielded origin are updated; callers must use the yielded port and
+    origin for all requests after entering the context.
+    """
+    child_env = dict(env)
+    attempt = 0
+    while True:
+        attempt += 1
+        origin = f"http://127.0.0.1:{port}"
+        child_env["BOARD_PORT"] = str(port)
+        if "BOARD_PUBLIC_URL" in child_env:
+            child_env["BOARD_PUBLIC_URL"] = origin
+        entered = False
+        try:
+            with process([binary, "serve"], cwd, child_env, port,
+                         startup_timeout, grace=grace, interval=interval) as started_proc:
+                entered = True
+                yield (*started_proc, port, origin)
+            return
+        except ServerStartupError as exc:
+            if entered or not exc.confirmed_address_in_use or attempt >= max_attempts:
+                raise
+            port = free_port()
 
 
 def execute(port, spec, total, concurrency, timeout):

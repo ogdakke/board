@@ -120,12 +120,12 @@ pub fn wire_access(ctx:AuthContext) -> Vec<PermissionsAt> {
 
 // The operation's permission in Vercel Board's words. An operation this does
 // not know is refused to a narrowed caller, never let through.
-priv enum Needs {Nothing,Read,TaskList,One(str),ReadAndOne(str),Owned,Everywhere,Root(str),Unknown,AnywherePost}
+priv enum Needs {Nothing,Read,TaskList,One(str),ReadAndOne(str),ReadAndPost,Owned,Everywhere,Root(str),Unknown,AnywherePost}
 priv fn needs(op:str) -> Needs {
     match op {
         // These say what the workspace holds; each channel's own content is
         // decided where it is read.
-        "workspace.list" | "workspace.read" | "channel.list" | "search" | "events.list" | "events.replay" | "events.stream" |
+        "workspace.list" | "workspace.read" | "schema.read" | "channel.list" | "search" | "events.list" | "events.replay" | "events.stream" |
         "skills.read" | "inbox.read_self" | "inbox.update_self" | "session.revoke_self" => .Nothing,
         "grant.list" => .Root("manage"),
         "channel.read" | "message.read" | "thread.read" | "attachment.read" | "task.read" | "actor.list" | "actor.discover" | "inbox.follow_read" => .Read,
@@ -133,23 +133,25 @@ priv fn needs(op:str) -> Needs {
         "task.list" => .TaskList,
         "message.create" | "message.reply" | "message.edit_self" | "message.delete_self" | "mention.write" | "task.create" |
         "attachment.upload" | "attachment.delete_self" => .One("post"),
+        // Board writes.ts:894-897: channel create needs read and post there, not manage.
+        "channel.create" => .ReadAndPost,
         // Board a2.ts:950-955: typing needs a readable channel and post there.
         "typing.write" => .ReadAndOne("post"),
         "attachment.upload_anywhere" => .AnywherePost,
         "reaction.write" => .One("react"),
         "label.write" | "task.claim" | "task.renew" | "task.release" | "task.complete" | "task.fail" | "task.block_claimed" | "task.observe_expiry" => .One("label"),
         "task.assign" | "task.dependency.edit" | "task.cancel" | "task.block" | "task.unblock" | "task.reopen" => .Owned,
-        "message.moderate" | "channel.create" | "channel.update" | "channel.delete" | "channel.access.update" => .One("manage"),
+        "message.moderate" | "channel.update" | "channel.delete" | "channel.access.update" => .One("manage"),
         // Plasma's conservative workspace-wide admin gate. Board differs for
         // grant writes: routes.ts:1582 and trust.ts:478/510/578 with
         // access.ts:518-528 require manage at the changed grant's patterns,
         // not manage everywhere. credential.issue has no Board route.
         "credential.issue" => .Everywhere,
         "grant.create" | "grant.revoke" | "workspace.update" => .Everywhere,
-        // Board schemas.ts:50-63 lets any admitted caller read schemas and
-        // requires manage at `*` to register one; the other membership and
-        // workspace lifecycle operations have no Board server route.
-        "schema.read" | "schema.create" | "membership.list" | "invite.create" | "invite.revoke" |
+        // Board schemas.ts:63 requires manage at `*` to register one; the
+        // other membership and workspace lifecycle operations have no Board
+        // server route.
+        "schema.create" | "membership.list" | "invite.create" | "invite.revoke" |
         "membership.change_role" | "membership.remove" | "workspace.create" | "workspace.delete" | "workspace.transfer_owner" => .Everywhere,
         _ => .Unknown,
     }
@@ -179,6 +181,11 @@ priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
             if at=="" {return .Some(.Forbidden)}
             if !can_gives(c,"read",at) {return .Some(.NotFound)}
             if !can_gives(c,p,at) {return .Some(.Forbidden)}
+            .None
+        },
+        .ReadAndPost=>{
+            if at=="" {return .Some(.Forbidden)}
+            if !can_gives(c,"read",at) || !can_gives(c,"post",at) {return .Some(.Forbidden)}
             .None
         },
         .AnywherePost=>if can_anywhere(c,"post") || can_anywhere(c,"sync") {.None} else {.Some(.Forbidden)},

@@ -1,0 +1,199 @@
+namespace plasma.sync.model
+
+// Pure decisions extracted from the pinned upstream board 4909290067f3c647939959e795be4f6fce93d401 a2/writes/foldSync.
+// This is *not* an API or a database repository. All existing associations and
+// permissions must be loaded in the same workspace transaction before use.
+@derive(Eq,std.Json)
+pub enum Error {Forbidden,Narrowed,BadKey,KeyTaken,BadAuthor,BadPerson,BadOrigin,AlreadySynced,NotSynced,NotTarget,DuplicateId,BadInbox,BadAttachment}
+@derive(Eq,std.Json)
+pub struct Entry {pub key:str,pub platform:str}
+@derive(Eq,std.Json)
+pub struct Author {pub actor:str,pub principal:str,pub profile:str,pub platform:str,pub person:Option<str>=.None}
+@derive(Eq,std.Json)
+pub struct Origin {pub channel:Option<str>=.None,pub thread:str,pub subthread:Option<str>=.None,pub message:str,pub context:Option<str>=.None}
+@derive(Eq,std.Json)
+pub struct ExternalMessage {pub thread:str,pub message:str}
+@derive(Eq,std.Json)
+pub enum FileState {Unknown,Refused,Stored(Vec<str>)}
+@derive(Eq,std.Json)
+pub struct Copy {pub owner:str,pub target:str,pub location:ExternalMessage,pub files:FileState=.Unknown}
+@derive(Eq,std.Json)
+pub struct Place {pub channel:str,pub re:Option<str>=.None,pub reply_to:Option<str>=.None}
+@derive(Eq,std.Json)
+pub struct Landed {pub id:str,pub author:Author,pub place:Place}
+@derive(Eq,std.Json)
+pub enum TargetKind {Channel,Thread}
+@derive(Eq,std.Json)
+pub struct Target {pub id:str,pub kind:TargetKind,pub external:Option<str>=.None}
+@derive(Eq,std.Json)
+pub struct OriginPlan {pub thread_claim:Option<str>,pub copy:Copy,pub locations:Vec<ExternalMessage>}
+@derive(Eq,std.Json)
+pub struct ReceiptPlan {pub thread_claim:Option<str>,pub copy:Copy,pub locations:Vec<ExternalMessage>}
+@derive(Eq,std.Json)
+pub struct InboxIdentity {pub workspace:str,pub owner:str,pub key:str,pub id:str}
+@derive(Eq,std.Json)
+pub struct InboxLane {pub workspace:str,pub owner:str,pub key:str,pub thread:str}
+
+pub fn units(s:str)->u64 {
+    let n=0u64
+    for c in std.text.chars(s) {n+=if c>65535u32 {2u64} else {1u64}}
+    n
+}
+priv fn bounded(s:str,min:u64,max:u64)->bool {let n=units(s);n>=min&&n<=max}
+priv fn owns(key:str,value:str)->bool {value.starts_with("${key}:")}
+priv fn location(key:str,value:str)->bool {bounded(value,3u64,300u64)&&owns(key,value)}
+pub fn valid_key(key:str)->bool {bounded(key,1u64,64u64)}
+priv fn key_of(target:str)->Option<str> {let p=target.split(":");if p.len()<2u64 {.None} else {.Some(p[0u64].clone())}}
+priv fn authenticates(id:str)->bool {
+    id.starts_with("vercel:")||id.starts_with("oidc:")||id.starts_with("local:")||id.starts_with("board:")||id.starts_with("github:repo:")
+}
+pub fn has_plus(s:str)->bool {for c in std.text.chars(s) {if c==43u32 {return true}};false}
+// Caller is a real signed principal; authority is checked by the repository,
+// never inferred from an external actor, person, target, or raw event.
+pub fn records_access(any_sync:bool,narrowed:bool) fails {Error} {
+    if !any_sync {fail Error.Forbidden}
+    if narrowed {fail Error.Narrowed}
+}
+// Registration replaces a principal's entries. `reserved` contains trusted
+// board-owned installed keys, not somebody else's remote registration.
+pub fn register_entries(entries:Vec<Entry>,reserved:Vec<str>,any_read:bool,any_sync:bool,narrowed:bool) fails {Error} {
+    if narrowed {fail Error.Narrowed}
+    if !any_read||(entries.len()>0u64&&!any_sync) {fail Error.Forbidden}
+    if entries.len()>32u64 {fail Error.BadKey}
+    for e in entries {
+        if !valid_key(e.key)||!bounded(e.platform,1u64,64u64) {fail Error.BadKey}
+        for k in reserved {if k==e.key {fail Error.KeyTaken}}
+    }
+}
+pub fn author_for(principal:str,entries:Vec<Entry>,from:Option<str>,id:str,person:Option<str>,signed_in:bool)->Author fails {Error} {
+    if principal.len==0u64||id.len==0u64||signed_in||authenticates(id) {fail Error.BadAuthor}
+    if person is .Some(p) {if !bounded(p,1u64,256u64)||has_plus(p) {fail Error.BadPerson}}
+    if from is .Some(k) {if !valid_key(k) {fail Error.BadKey}}
+    for e in entries {
+        if !valid_key(e.key) {continue}
+        if from is .Some(k) {if e.key!=k {continue}}
+        if owns(e.key,id) {
+            // External consumer of a self-hosted board: external identity is
+            // scoped to the importer, never the named person. `person` is the
+            // association anew, including None on an accepted later import.
+            return Author{actor:"${principal}+${id}",principal:principal.clone(),profile:id.clone(),platform:e.platform.clone(),person:person.clone()}
+        }
+    }
+    fail Error.Forbidden
+}
+pub fn same_author(a:Author,b:Author)->bool {a.actor==b.actor&&a.principal==b.principal&&a.profile==b.profile}
+// The production prose/structured-block parser supplies exact closed actor
+// mentions only. No raw regex or whole-text replacement is done here.
+pub fn imported_mention(principal:str,entries:Vec<Entry>,actor:str)->Option<str> {
+    for e in entries {if valid_key(e.key)&&owns(e.key,actor) {return .Some("@[${principal}+${actor}]")}}
+    .None
+}
+pub fn mention_text(original:str,rewritten:str)->str {if units(rewritten)>10000u64 {original.clone()} else {rewritten.clone()}}
+// Existing row is looked up by workspace + principal + import client ID.
+// Replay is independent of request text, labels, noSync, after, or origin, and
+// checks current channel + exact reply parent and exact authenticated author.
+pub fn replay(landed:Option<Landed>,author:Author,place:Place)->Option<str> fails {Error} {
+    let .Some(old)=landed else {return .None}
+    if old.place!=place||!same_author(old.author,author) {fail Error.DuplicateId}
+    .Some(old.id.clone())
+}
+priv fn locations(precise:ExternalMessage,grouped:str)->Vec<ExternalMessage> {
+    let out:Vec<ExternalMessage>=[precise.clone()]
+    if grouped!=precise.thread {out.push(ExternalMessage{thread:grouped.clone(),message:precise.message.clone()})}
+    out
+}
+// parent_thread is the *already authorized*, stable board thread ID for a
+// reply; None means a new root. existing_thread is the external grouped
+// thread's owner; exact_message is the precise platform tuple's owner.
+// The upstream fold writes a grouped alias for subthreads as well. The store
+// must enforce both alias and exact tuple collision safety in its transaction;
+// this model does not resolve a conflicting grouped alias.
+pub fn claim_origin(principal:str,from:Option<str>,origin:Origin,board_thread:str,parent_thread:Option<str>,existing_thread:Option<str>,exact_message:Option<str>)->OriginPlan fails {Error} {
+    let .Some(key)=from else {fail Error.BadOrigin}
+    if !valid_key(key)||!location(key,origin.thread)||!bounded(origin.message,1u64,300u64) {fail Error.BadOrigin}
+    if origin.channel is .Some(c) {if !location(key,c) {fail Error.BadOrigin}}
+    if origin.context is .Some(c) {if units(c)>300u64 {fail Error.BadOrigin}}
+    let exact=origin.thread.clone()
+    if origin.subthread is .Some(s) {
+        if !location(key,s)||!s.starts_with("${origin.thread}:") {fail Error.BadOrigin}
+        exact=s.clone()
+    }
+    if existing_thread is .Some(owner) {
+        if parent_thread!=.Some(owner.clone()) {fail Error.AlreadySynced}
+    } else if parent_thread.is_some() {fail Error.NotSynced}
+    if parent_thread is .Some(t) {if t!=board_thread {fail Error.NotSynced}}
+    if exact_message.is_some() {fail Error.AlreadySynced}
+    let precise=ExternalMessage{thread:exact,message:origin.message.clone()}
+    OriginPlan{thread_claim:if parent_thread.is_none() {.Some(origin.thread.clone())} else {.None},copy:Copy{owner:principal.clone(),target:origin.thread.clone(),location:precise.clone()},locations:locations(precise,origin.thread)}
+}
+// A thread attachment is a join or a channel destination. A channel can be
+// targeted by many roots; the resolved external thread is exclusive. A join
+// is not a delivery receipt and is allowed by current sync permission.
+pub fn attach_target(target:Target,thread:str,existing:bool,existing_owner:Option<str>)->bool fails {Error} {
+    if !bounded(target.id,3u64,300u64) {fail Error.BadOrigin}
+    if existing {return false}
+    if target.kind==.Thread && existing_owner.is_some()&&existing_owner!=.Some(thread.clone()) {fail Error.AlreadySynced}
+    true
+}
+// As with upstream, receipts for a delivery require a registered sync key +
+// existing target on this board thread, not an arbitrary external destination.
+// existing_thread and exact_message refer to the supplied external copy;
+// duplicate copies to the same Board message are harmless.
+pub fn delivery_receipt(principal:str,entries:Vec<Entry>,thread:str,message:str,is_root:bool,target:Target,target_exists:bool,external:ExternalMessage,existing_thread:Option<str>,exact_message:Option<str>)->ReceiptPlan fails {Error} {
+    let .Some(k)=key_of(target.id) else {fail Error.Forbidden}
+    let recognized=false
+    for e in entries {if valid_key(e.key)&&e.key==k {recognized=true;break}}
+    if !recognized {fail Error.Forbidden}
+    if !target_exists {fail Error.NotTarget}
+    if !location(k,target.id)||!location(k,external.thread)||!bounded(external.message,1u64,300u64) {fail Error.BadOrigin}
+    if existing_thread.is_some()&&existing_thread!=.Some(thread.clone()) {fail Error.AlreadySynced}
+    if exact_message.is_some()&&exact_message!=.Some(message.clone()) {fail Error.AlreadySynced}
+    let grouped=if target.external is .Some(x) {x.clone()} else {external.thread.clone()}
+    ReceiptPlan{thread_claim:if is_root&&target.kind==.Channel {.Some(external.thread.clone())} else {.None},copy:Copy{owner:principal.clone(),target:target.id.clone(),location:external.clone()},locations:locations(external,grouped)}
+}
+pub fn copy_visible(copy:Copy,owner:str,current_sync:bool)->bool {current_sync&&copy.owner==owner}
+pub fn copy_files(copy:Copy,owner:str,files:Option<Vec<str>>)->Copy fails {Error} {
+    if files is .Some(ids) {
+        if ids.len()>10u64 {fail Error.BadAttachment}
+        for id in ids {if !bounded(id,1u64,300u64) {fail Error.BadAttachment}}
+    }
+    if copy.owner!=owner {return copy.clone()}
+    // Missing receipt, explicit null (refused), and delivered [] differ.
+    let updated=copy.clone()
+    updated.files=if files is .Some(ids) {.Stored(ids.clone())} else {.Refused}
+    updated
+}
+// Raw per-message flag is independent of its root. Outbound delivery observes
+// the current root and message, not stale historic content, and prevents same
+// key loops. Existing copies/files/retry bookkeeping is separately durable.
+pub fn no_sync(flag:Option<bool>)->bool {if flag is .Some(v) {v} else {false}}
+pub fn deliver_post(root_deleted:bool,root_no_sync:bool,deleted:bool,message_no_sync:bool,from:Option<str>,origin_thread:Option<str>,target:Target)->bool {
+    if root_deleted||root_no_sync||deleted||message_no_sync {return false}
+    if origin_thread==.Some(target.id.clone()) {return false}
+    if from.is_some()&&from==key_of(target.id) {return false}
+    true
+}
+pub fn backfill_target(kind:TargetKind)->bool {kind==.Channel}
+// Special registered @sync queue, not a regular watcher tail: it also
+// receives thread target changes and its own writes, not delivery receipts.
+// The producer obtains current sync access from the event's message/root.
+pub fn sync_match(kind:str,registered_sync:bool,has_message:bool,current_sync:bool)->bool {
+    if !registered_sync||!has_message||!current_sync {return false}
+    kind=="message.posted"||kind=="message.edited"||kind=="message.deleted"||kind=="reaction.added"||kind=="reaction.removed"||kind=="labels.changed"||kind=="thread.synced"
+}
+// External inbox uses upstream owner/key/event-id dedup, workspace-bound here.
+// Raw JSON bytes are not touched by the identity validator or queue lane key.
+pub fn inbox_identity(workspace:str,owner:str,key:str,id:str,channel:str,thread:str,subthread:Option<str>)->(InboxIdentity,InboxLane) fails {Error} {
+    if workspace.len==0u64||owner.len==0u64||!valid_key(key)||!bounded(id,1u64,300u64)||!location(key,channel)||!location(key,thread) {fail Error.BadInbox}
+    if subthread is .Some(s) {if !location(key,s) {fail Error.BadInbox}}
+    (InboxIdentity{workspace:workspace.clone(),owner:owner.clone(),key:key.clone(),id:id.clone()},InboxLane{workspace:workspace.clone(),owner:owner.clone(),key:key.clone(),thread:thread.clone()})
+}
+// Copied link IDs are deduplicated across links; own attachments and distinct
+// copied IDs count against the same ten-file limit (upstream linksOf).
+pub fn copied_files(carried:u64,copied:Vec<str>)->Vec<str> fails {Error} {
+    let distinct:Vec<str>=[]
+    if carried>10u64 {fail Error.BadAttachment}
+    for id in copied {let seen=false;for old in distinct {if old==id {seen=true;break}};if !seen {distinct.push(id.clone())}}
+    if distinct.len()>10u64-carried {fail Error.BadAttachment}
+    distinct
+}

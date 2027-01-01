@@ -5,3 +5,4 @@ s3transfer==0.16.1
 python-dateutil==2.9.0.post0
 urllib3==2.8.1
 six==1.17.0
+jsonschema==4.26.0

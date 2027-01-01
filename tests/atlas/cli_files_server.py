@@ -6,11 +6,13 @@ headers (server bearer auth is not changed). Sends raw file bytes with no
 x-board-channel, content-type and x-board-filename, checks the returned 201
 attachment, staged read, message link and stored bytes. Also checks read-only
 role and x-board-can refusals leave no row/blob, another user cannot read or
-link a staged file and gets the missing-id answer, rights revoked between the
-two upload transactions leave the row unusable, and a file linked into a
-restricted channel is hidden from a non-member. Runs on SQLite and PostgreSQL.
+link a staged file and gets the missing-id answer, profile uploads honour
+x-board-profile and share by root principal, rights revoked between the two
+upload transactions leave the row unusable, a bounded expiry cleanup triggered
+by upload_unplaced removes only expired unlinked rows, and a file linked into
+a restricted channel is hidden from a non-member. Runs on SQLite and PostgreSQL.
 """
-import argparse, base64, contextlib, json, os, pathlib, secrets, sys, tempfile, urllib.parse
+import argparse, base64, contextlib, json, os, pathlib, secrets, sys, tempfile, time, urllib.parse
 from types import SimpleNamespace
 
 repo = pathlib.Path(__file__).parents[2].resolve()
@@ -112,6 +114,9 @@ def main():
                 return fixtures.db_query(root, env, pg,
                                          "SELECT count(*) FROM attachments WHERE workspace_id=?", (ws,))[0][0]
 
+            def blob_present(key):
+                return any(rel == key or rel.endswith("/" + key) for rel, _ in blob_state())
+
             payload = bytes(range(256)) * 4
             name = "Sp ace % ü.bin"
             st, raw = upload(browser, payload, name, "application/octet-stream")
@@ -124,7 +129,8 @@ def main():
             linked = browser.json_call(base + "/messages", "POST",
                                        {"channel": "integration", "text": "small linked", "attachments": [att["id"]]})
             need(linked["message"]["attachments"] == [att], linked)
-            st, got, _ = browser.call(base + "/attachments/" + att["id"])
+            linked_attachment_id = att["id"]
+            st, got, _ = browser.call(base + "/attachments/" + linked_attachment_id)
             need(st == 200 and got == payload, f"linked read {st}")
             # Empty file follows Board's invalid_request; exactly 4 MiB is accepted; 4 MiB + 1 is refused.
             st, raw = upload(browser, b"", "empty.bin")
@@ -150,6 +156,25 @@ def main():
             need(st == 403 and error_code(raw) == "forbidden", f"narrowed upload {st} {raw[:200]!r}")
             need(attachment_count() == rows_before and blob_state() == blobs_before,
                  "x-board-can read-only upload left a row or blob")
+
+            # Malformed profile/can and the retired x-board-scope header keep
+            # the exact other-route error and create nothing.
+            for bad_headers, expected_code in (
+                ({"X-Board-Can": "*=nope"}, "invalid_scope"),
+                ({"X-Board-Profile": "not a profile"}, "invalid_profile"),
+                ({"X-Board-Scope": "*=read"}, "invalid_scope"),
+            ):
+                rows_before = attachment_count(); blobs_before = blob_state()
+                st, raw = upload(browser, b"bad header upload", "bad-header.bin", headers_extra=bad_headers)
+                need(st == 400 and error_code(raw) == expected_code,
+                     f"bad header upload {bad_headers} {st} {raw[:200]!r}")
+                other_st, other_raw, _ = call(
+                    browser, base + "/messages", "POST",
+                    {"channel": "integration", "text": "bad header reference"}, headers=bad_headers)
+                need(other_st == st and other_raw == raw,
+                     f"bad header error differs from messages route: {bad_headers} {st} {raw[:200]!r} vs {other_st} {other_raw[:200]!r}")
+                need(attachment_count() == rows_before and blob_state() == blobs_before,
+                     f"bad header upload left a row or blob: {bad_headers}")
 
             # A second member cannot read or link another user's staged file, and
             # gets the exact same answer as for an id that does not exist.
@@ -180,6 +205,65 @@ def main():
                  "foreign staged link created a message")
             st, got, _ = browser.call(base + "/attachments/" + staged["id"])
             need(st == 200 and got == staged_bytes, f"owner lost staged read {st}")
+
+            # Pinned Board ownership: writeUpload records uploadedBy principal.id
+            # (a2.ts:865), ownUpload compares upload.uploadedBy === caller.id
+            # (blob.ts:77), and attachmentReadable/attachmentsFor pass the root
+            # principal (a2.ts:383-384, 464-468). A profile's actor id adds
+            # +profile (actors.ts:65-67) but the principal stays the same, so the
+            # same profile, root, and a sibling profile all read/link a staged
+            # upload. Plasma stores the acting profile actor as owner_actor_id
+            # and shares by principal_of.
+            profile_uploads = {}
+            for label, data in (("same", b"profile same"), ("root", b"profile root"),
+                                ("sibling", b"profile sibling")):
+                st, raw = upload(browser, data, f"profile-{label}.bin",
+                                 headers_extra={"X-Board-Profile": "alice"})
+                need(st == 201, f"profile upload {label} {st} {raw[:200]!r}")
+                att = json.loads(raw)["attachment"]
+                rows = fixtures.db_query(
+                    root, env, pg,
+                    "SELECT owner_actor_id,status FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                    (ws, att["id"]))
+                need(rows == [(owner_actor + "+alice", "staged")],
+                     f"profile upload owner/status {rows}")
+                profile_uploads[label] = (att, data)
+            for label, (att, data) in profile_uploads.items():
+                for who_label, headers in (("alice", {"X-Board-Profile": "alice"}),
+                                           ("root", {}),
+                                           ("bob", {"X-Board-Profile": "bob"})):
+                    st, got, _ = call(browser, base + "/attachments/" + att["id"], "GET", headers=headers)
+                    need(st == 200 and got == data,
+                         f"profile upload {label} read as {who_label}: {st} {got[:80]!r}")
+            st, raw, _ = member.call(base + "/attachments/" + profile_uploads["same"][0]["id"])
+            need(st == 404 and raw == raw_missing_get,
+                 f"another principal read profile upload: {st} {raw[:200]!r} vs {raw_missing_get[:200]!r}")
+            st, raw, _ = call(
+                member, base + "/messages", "POST",
+                {"channel": "integration", "text": "profile foreign link",
+                 "attachments": [profile_uploads["same"][0]["id"]]})
+            need(st == 404 and raw == raw_missing_link,
+                 f"another principal link profile upload: {st} {raw[:200]!r} vs {raw_missing_link[:200]!r}")
+            for label, headers, actor, profile, text in (
+                ("same", {"X-Board-Profile": "alice"}, owner_actor + "+alice", "alice", "profile same link"),
+                ("root", {}, owner_actor, None, "profile root link"),
+                ("sibling", {"X-Board-Profile": "bob"}, owner_actor + "+bob", "bob", "profile sibling link"),
+            ):
+                att, _ = profile_uploads[label]
+                st, raw, _ = call(
+                    browser, base + "/messages", "POST",
+                    {"channel": "integration", "text": text, "attachments": [att["id"]]},
+                    headers=headers)
+                need(st == 201, f"profile upload {label} link {st} {raw[:200]!r}")
+                message = json.loads(raw)["message"]
+                need(message["by"]["actor"] == actor and message["by"]["profile"] == profile,
+                     f"profile upload {label} by {message['by']}")
+                rows = fixtures.db_query(
+                    root, env, pg,
+                    "SELECT owner_actor_id,status FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                    (ws, att["id"]))
+                need(rows == [(owner_actor + "+alice", "attached")],
+                     f"profile upload {label} linked row {rows}")
 
             # Rights revoked between the two upload transactions leave the upload
             # orphaned and unusable. A test trigger changes the uploader's role to
@@ -269,6 +353,68 @@ def main():
                  f"restricted attachment visible to non-member: {st_other} {raw_other[:200]!r} vs "
                  f"{st_missing} {raw_missing[:200]!r}")
 
+            # upload_unplaced runs the same bounded expiry cleanup as direct_start:
+            # expired unlinked quarantine rows are orphaned and their objects
+            # deleted best-effort; linked and unexpired rows are untouched.
+            expired = []
+            for i in range(2):
+                data = f"expired upload {i}".encode()
+                st, raw = upload(browser, data, f"expired-{i}.bin")
+                need(st == 201, f"expired seed {i} {st} {raw[:200]!r}")
+                att = json.loads(raw)["attachment"]
+                row = fixtures.db_query(
+                    root, env, pg,
+                    "SELECT object_key,status,expires_ms FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                    (ws, att["id"]))[0]
+                need(row[1] == "staged" and row[2] > 0, f"expired seed row {row}")
+                expired.append((att["id"], row[0]))
+            unexpired_bytes = b"unexpired stays"
+            st, raw = upload(browser, unexpired_bytes, "stay-unexpired.bin")
+            need(st == 201, f"unexpired seed {st} {raw[:200]!r}")
+            unexpired = json.loads(raw)["attachment"]
+            unexpired_key = fixtures.db_query(
+                root, env, pg, "SELECT object_key FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                (ws, unexpired["id"]))[0][0]
+            linked_key = fixtures.db_query(
+                root, env, pg, "SELECT object_key FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                (ws, linked_attachment_id))[0][0]
+            for expired_id, _ in expired:
+                fixtures.db_query(root, env, pg,
+                                  "UPDATE attachments SET expires_ms=0 WHERE workspace_id=? AND attachment_id=?",
+                                  (ws, expired_id))
+            trigger_started = time.monotonic()
+            st, raw = upload(browser, b"trigger cleanup", "trigger-cleanup.bin")
+            trigger_elapsed = time.monotonic() - trigger_started
+            need(st == 201, f"cleanup trigger upload {st} {raw[:200]!r}")
+            trigger = json.loads(raw)["attachment"]
+            need(trigger_elapsed < 5.0, f"cleanup upload was slow: {trigger_elapsed:.3f}s")
+            for expired_id, expired_key in expired:
+                rows = fixtures.db_query(
+                    root, env, pg, "SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                    (ws, expired_id))
+                need(rows == [("deleted",)], f"expired upload row {expired_id}: {rows}")
+                need(not blob_present(expired_key), f"expired blob remained: {expired_key}")
+            rows = fixtures.db_query(
+                root, env, pg, "SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                (ws, unexpired["id"]))
+            need(rows == [("staged",)], f"unexpired row changed: {rows}")
+            need(blob_present(unexpired_key), "unexpired blob deleted")
+            st, got, _ = browser.call(base + "/attachments/" + unexpired["id"])
+            need(st == 200 and got == unexpired_bytes, f"unexpired read {st}")
+            rows = fixtures.db_query(
+                root, env, pg, "SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                (ws, linked_attachment_id))
+            need(rows == [("attached",)], f"linked row changed: {rows}")
+            need(blob_present(linked_key), "linked blob deleted")
+            st, got, _ = browser.call(base + "/attachments/" + linked_attachment_id)
+            need(st == 200 and got == payload, f"linked read after cleanup {st}")
+            rows = fixtures.db_query(
+                root, env, pg, "SELECT status FROM attachments WHERE workspace_id=? AND attachment_id=?",
+                (ws, trigger["id"]))
+            need(rows == [("staged",)], f"trigger upload row {rows}")
+            st, got, _ = browser.call(base + "/attachments/" + trigger["id"])
+            need(st == 200 and got == b"trigger cleanup", f"trigger upload read {st}")
+            print(f"{a.backend} cleanup trigger {trigger_elapsed*1000:.1f}ms")
             print(f"{a.backend} Plasma POST /attachments accepts Board one-request uploads and negative cases PASS")
         need(proc.returncode == 0, f"server exited {proc.returncode}")
 

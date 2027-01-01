@@ -883,7 +883,7 @@ fn bcmd_hooks(words: Vec<str>, _typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         changes.push(HookChange{agent:agent.clone(),installed:true,removed:res.removed,file:path.clone(),target:target.clone(),delete_file:res.delete_file,write_file:res.removed && !res.delete_file,content:res.content,allow_path:allow_path,allow_target:allow_target,allow_write:allow_write,allow_content:allow_content})
     }
     let json=bflag_bool(flags,"json")
-    let human=""
+    let human_rows: Vec<std.json.Value>=Vec.new()
     let rows: Vec<std.json.Value>=Vec.new()
     for ch in changes {
         if ch.allow_write { let _=hooks_write_file(ch.allow_target.clone(),ch.allow_path.clone(),ch.allow_content.clone())? }
@@ -896,24 +896,17 @@ fn bcmd_hooks(words: Vec<str>, _typed: Vec<str>, flags: BFlags)->u8 needs {std.s
             if ch.installed { o.push("file",text(ch.file.clone())) } else { o.push("file",std.json.Value.Null) }
             rows.push(o.finish())
         } else {
-            let name=hooks_display(ch.agent.clone())
-            let pad=""
-            let nlen=name.len
-            while nlen+pad.len<width { pad.push(" ") }
-            let outcome=if ch.removed {"removed"} else {"not installed"}
-            let line="${name}${pad}  ${outcome}"
-            if ch.installed {
-                let shown=hooks_tilde(home,ch.file.clone())
-                if shown.len>0u64 { line.push("  "); line.push(shown) }
-            }
-            human.push(line); human.push("\n")
+            let o=std.json.object()
+            o.push("name",text(hooks_display(ch.agent.clone())))
+            o.push("removed",.Bool{value:ch.removed})
+            if ch.installed { o.push("file",text(hooks_tilde(home,ch.file.clone()))) } else { o.push("file",std.json.Value.Null) }
+            human_rows.push(o.finish())
         }
     }
     if json {
-        let root=std.json.object(); root.push("hooks",blist(rows))
-        bwrite_out(std.json.encode(root.finish()))
+        bwrite_out(std.json.encode(bfmt_hooks_result(rows)))
     } else {
-        bwrite_raw(human)
+        bwrite_raw("${bfmt_hooks(human_rows)}\n")
     }
     0u8
 }

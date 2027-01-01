@@ -57,6 +57,11 @@ priv fn reply(status:u16,body:str) -> http.Response {
 priv fn err(status:u16,code:str) -> http.Response {
     reply(status,"{\"error\":{\"code\":\"${code}\",\"message\":\"${code}\"}}")
 }
+priv fn detailed(status:u16,code:str,message:str) -> http.Response {
+    let quoted_code=std.json.encode(code)
+    let quoted_message=std.json.encode(message)
+    reply(status,"{\"error\":{\"code\":${quoted_code},\"message\":${quoted_message}}}")
+}
 priv fn contains(items:Vec<str>,s:str) -> bool {
     for i in items {if i==s {return true}}
     false
@@ -272,7 +277,7 @@ priv fn seal_actor(c:Config,b:str,key:Option<plasma.interactions.ActorCursor>) -
 }
 priv fn timestamp(ms:i64) -> str fails {Error} {
     if ms<0i64 || ms>9223372036854i64 {fail Error.Internal}
-    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+    plasma.schemas.rfc3339_ms(ms)
 }
 priv fn channel(mut w:std.json.Writer,ch:plasma.db.sqlite.Channel) fails {Error} {
     w.begin_object()
@@ -471,11 +476,10 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
             let v=body(req,["from","to"],[],16384u64)?
             let from=required(v,"from")?;let to=required(v,"to")?
-            if from==to {fail Error.InvalidRequest}
             single_channel(plasma.workspaces.rename_channel(p,rid,ws,from,to)?)?
         },
         LIST_MESSAGES=>{
-            let qs=query(req,["channel","label","limit","after","before"],["text","by","mentions","from","re"])?
+            let qs=query(req,["channel","label","limit","after","before"],[])?
             let path=q(qs,"channel") ?? fail Error.InvalidRequest
             if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
             let filters:Vec<str>=[path.clone(),q(qs,"label") ?? ""]
@@ -501,7 +505,7 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             let no_sync=if (try v.get("noSync")).ok() is .Some(x) {x.as_bool() ?? fail Error.InvalidRequest} else {false}
             if optional(v,"id")? is .Some(id) {valid_board_id(p,id)?}
             let r=plasma.messages.create_with(p,rid,ws,target,typed.clone(),idem(req,v)?,plasma.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?,no_sync})?
-            let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
+            let m=plasma.messages.read_created(p,rid,ws,r.result_ref)?
             let shown=m.text.clone()
             let out=std.json.Writer.new();out.begin_object();out.key("message");message(mut out,m)?;what_became(mut out,p,rid,ws,typed,shown)?;out.end_object()
             reply(201u16,out.finish())
@@ -512,7 +516,8 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             if q(qs,"after").is_some() && q(qs,"before").is_some() {fail Error.InvalidRequest}
             let b=binding(p,ws,"message",id)?
             let bb=binding(p,ws,"messageBefore",id)?
-            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,p,ws,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,page_limit(qs,500i64)?)?
+            let limit=if q(qs,"limit").is_some() {page_limit(qs,500i64)?} else {0i64}
+            let data=plasma.messages.read_thread_page(p,rid,ws,id,decode_thread_after(c,p,ws,b,q(qs,"after"))?,before_cursor(c,bb,q(qs,"before"))?,limit)?
             w.begin_object();w.key("message");message(mut w,data.root)?;w.key("replies");w.begin_array()
             for m in data.page.messages {message(mut w,m)?}
             w.end_array();w.field("cursor",encode_cursor(c,p,ws,b,data.page.next_after)?);w.field("older",seal_before(c,bb,data.page.older)?)
@@ -531,7 +536,16 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
         },
         DELETE_MESSAGE=>{
             if !(header(req,"idempotency-key") is .Missing) {fail Error.Unsupported}
-            let v=body(req,["revision"],[],8192u64)?
+            let empty=req.body_bytes().len()==0u64
+            if empty {
+                match header(req,"content-type") {
+                    .Missing=>(),
+                    .Invalid=>fail Error.InvalidRequest,
+                    .Value{value}=>{if value!="application/json" && value!="application/json; charset=utf-8" {fail Error.InvalidRequest}},
+                }
+            }
+            if !(header(req,"content-encoding") is .Missing) {fail Error.InvalidRequest}
+            let v=if empty {std.json.object().finish()} else {body(req,["revision"],[],8192u64)?}
             let r=plasma.messages.delete(p,rid,ws,path_arg(req,1u64,128u64)?,revision(v)?)?
             let m=plasma.messages.read_message(p,rid,ws,r.result_ref)?
             let out=std.json.Writer.new();out.begin_object();out.field_bool("ok",true);out.key("message");message(mut out,m)?;out.end_object()
@@ -763,6 +777,8 @@ pub fn handle(c:Config,req:http.Request) -> http.Response needs {std.sys.Process
         Error.Unsupported | plasma.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
         plasma.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
         plasma.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        plasma.messages.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
+        plasma.schemas.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
         plasma.messages.Error.InvalidBlock | plasma.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
         plasma.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
         plasma.schemas.Error.NotFound=>err(404u16,"schema_not_found"),
@@ -892,6 +908,8 @@ priv fn answer(c:Config,req:http.Request) -> http.Response needs {std.sys.Proces
         Error.Unsupported | plasma.messages.Error.UnsupportedFeature=>err(501u16,"unsupported_feature"),
         plasma.interactions.MentionError.TooManyMentions=>err(400u16,"too_many_mentions"),
         plasma.messages.Error.ReactionProjectionTooLarge=>err(413u16,"response_too_large"),
+        plasma.messages.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
+        plasma.schemas.Error.Detailed{status,code,message}=>detailed(status,code.clone(),message.clone()),
         plasma.messages.Error.InvalidBlock | plasma.schemas.Error.InvalidBlock=>err(400u16,"invalid_block"),
         plasma.messages.Error.SchemaNotFound=>err(400u16,"schema_not_found"),
         plasma.schemas.Error.NotFound=>err(404u16,"schema_not_found"),

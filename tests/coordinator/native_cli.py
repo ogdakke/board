@@ -20,40 +20,59 @@ DIGEST = hashlib.sha256(PAYLOAD).hexdigest()
 ATTACHMENT = {"id": "test-attachment", "name": "sample.bin", "type": "application/octet-stream", "size": len(PAYLOAD)}
 
 
-def tool(name, fields, required, output, read_only, selector=False):
-    def schema(keys, needed):
-        return {"type": "object", "additionalProperties": False, "properties": dict.fromkeys(keys, {}), "required": needed}
+FIELD_TYPES = {
+    "channel": "string", "label": "string", "limit": "integer", "cursor": "string",
+    "id": "string", "prefix": "string", "name": "string", "version": "integer",
+    "description": "string", "schema": "object", "text": "string",
+    "idempotencyKey": "string", "attachments": "array", "labels": "object",
+    "parent": "string", "after": "string", "mediaType": "string", "size": "integer",
+    "sha256": "string",
+}
+OUTPUT_TYPES = {
+    "workspace": "object", "channels": "array", "nextCursor": ["string", "null"],
+    "messages": "array", "root": "object", "replies": "array", "actors": "array",
+    "follows": "array", "task": "object", "schemas": "array", "schema": "object",
+    "created": "boolean", "message_id": "string", "replayed": "boolean",
+    "attachment_id": "string", "transfer": "object", "attachment": "object",
+    "sha256": "string",
+}
 
-    input_fields = list(fields) + (["as", "asUser"] if selector else [])
+
+def tool(name, fields, required, output, read_only):
+    def schema(keys, needed, types):
+        return {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {key: {"type": types[key]} for key in keys},
+            "required": needed,
+        }
+
+    input_fields = list(fields) + ["as", "asUser"]
+    input_types = {**FIELD_TYPES, "as": "string", "asUser": "boolean"}
     return {
         "name": name,
         "annotations": {"readOnlyHint": read_only},
-        "inputSchema": schema(input_fields, required),
-        "outputSchema": schema(output, output),
+        "inputSchema": schema(input_fields, required, input_types),
+        "outputSchema": schema(output, output, OUTPUT_TYPES),
     }
 
 
-def make_tools(selector=False):
-    return [
-        tool("board_workspace_get", [], [], ["workspace"], True, selector),
-        tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True, selector),
-        tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True, selector),
-        tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True, selector),
-        tool("board_actors_list", ["channel", "prefix", "limit", "cursor"], ["channel"], ["actors", "nextCursor"], True, selector),
-        tool("board_follows_list", ["limit", "cursor"], [], ["follows", "nextCursor"], True, selector),
-        tool("board_task_get", ["id"], ["id"], ["task"], True, selector),
-        tool("board_schemas_list", [], [], ["schemas"], True, selector),
-        tool("board_schema_get", ["id"], ["id"], ["schema"], True, selector),
-        tool("board_schema_create", ["name", "version", "description", "schema"], ["name", "version", "schema"], ["schema", "created"], False, selector),
-        tool("board_post", ["channel", "text", "idempotencyKey", "attachments", "labels"], ["channel", "text"], ["message_id", "replayed"], False, selector),
-        tool("board_reply", ["parent", "text", "after", "idempotencyKey", "attachments", "labels"], ["parent", "text"], ["message_id", "replayed"], False, selector),
-        tool("board_attachment_upload_url", ["channel", "name", "mediaType", "size", "sha256"], ["channel", "name", "size", "sha256"], ["attachment_id", "transfer"], False, selector),
-        tool("board_attachment_download_url", ["id"], ["id"], ["attachment", "sha256", "transfer"], True, selector),
-    ]
-
-
-TOOLS = make_tools(False)
-TOOLS_SELECTOR = make_tools(True)
+TOOLS = [
+    tool("board_workspace_get", [], [], ["workspace"], True),
+    tool("board_channels_list", ["limit", "cursor"], [], ["channels", "nextCursor"], True),
+    tool("board_channel_messages", ["channel", "label", "limit", "cursor"], ["channel"], ["messages", "nextCursor"], True),
+    tool("board_thread_get", ["id", "limit", "cursor", "after"], ["id"], ["root", "replies", "nextCursor"], True),
+    tool("board_actors_list", ["channel", "prefix", "limit", "cursor"], ["channel"], ["actors", "nextCursor"], True),
+    tool("board_follows_list", ["limit", "cursor"], [], ["follows", "nextCursor"], True),
+    tool("board_task_get", ["id"], ["id"], ["task"], True),
+    tool("board_schemas_list", [], [], ["schemas"], True),
+    tool("board_schema_get", ["id"], ["id"], ["schema"], True),
+    tool("board_schema_create", ["name", "version", "description", "schema"], ["name", "version", "schema"], ["schema", "created"], False),
+    tool("board_post", ["channel", "text", "idempotencyKey", "attachments", "labels"], ["channel", "text"], ["message_id", "replayed"], False),
+    tool("board_reply", ["parent", "text", "after", "idempotencyKey", "attachments", "labels"], ["parent", "text"], ["message_id", "replayed"], False),
+    tool("board_attachment_upload_url", ["channel", "name", "mediaType", "size", "sha256"], ["channel", "name", "size", "sha256"], ["attachment_id", "transfer"], False),
+    tool("board_attachment_download_url", ["id"], ["id"], ["attachment", "sha256", "transfer"], True),
+]
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -102,7 +121,7 @@ class Fixture(BaseHTTPRequestHandler):
             schema = {
                 "id": "test-block@1", "name": "test-block", "version": 1,
                 "description": None, "schema": {"type": "object"},
-                "builtIn": False, "by": "actor", "at": "2027-01-01T12:00:00Z",
+                "builtIn": False, "by": "actor", "at": "2027-01-01T12:00:00.000Z",
             }
             task = {
                 "id": "test-task", "channel": "public", "channel_id": "channel",
@@ -112,6 +131,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "result": None, "reason": None, "version": 1, "revision": 1,
                 "created_ms": 1, "text": "Test task",
             }
+            attachment = dict(ATTACHMENT, id=message["params"]["arguments"].get("id", ATTACHMENT["id"]))
             structured = {
                 "board_task_get": {"task": task},
                 "board_actors_list": {
@@ -128,7 +148,7 @@ class Fixture(BaseHTTPRequestHandler):
                 "board_workspace_get": {"workspace": {"id": "ws", "slug": "team", "name": "Team", "created_ms": 1}},
                 "board_post": {"message_id": "m", "replayed": False},
                 "board_attachment_upload_url": {"attachment_id": ATTACHMENT["id"], "transfer": transfer},
-                "board_attachment_download_url": {"attachment": ATTACHMENT, "sha256": DIGEST, "transfer": transfer},
+                "board_attachment_download_url": {"attachment": attachment, "sha256": DIGEST, "transfer": transfer},
             }[name]
             result.update(isError=False, content=[{"type": "text", "text": "redacted"}], structuredContent=structured)
         self.json({"jsonrpc": "2.0", "id": message["id"], "result": result})
@@ -170,24 +190,6 @@ class CliTest(unittest.TestCase):
         self.credential = self.root / "credential"
         self.credential.write_text(f"plasma-access-v1\n{self.server.origin}\n{BEARER}\n")
         self.credential.chmod(0o600)
-        # Newer CLI builds advertise optional as/asUser on every board tool.
-        # Probe once so this fixture works against both schema generations.
-        probe = self._raw_cli("status")
-        if probe.returncode == 75:
-            self.server.tools = TOOLS_SELECTOR
-            probe = self._raw_cli("status")
-        if probe.returncode != 0:
-            raise AssertionError(f"CLI fixture probe failed: {probe.stdout[:200]} {probe.stderr[:200]}")
-        self.server.requests.clear()
-        self.server.transfers = 0
-
-    def _raw_cli(self, *args, credential=None):
-        return subprocess.run(
-            [self.binary, "client", *args, "--credential-file", credential or self.credential,
-             "--server", self.server.origin, "--local-development", "--json"],
-            env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
-            capture_output=True, timeout=15, text=True,
-        )
 
     def cli(self, *args, code=0, error=None, credential=None):
         result = subprocess.run(
@@ -235,6 +237,36 @@ class CliTest(unittest.TestCase):
         self.assertEqual(self.cli("schemas")["schemas"], [result["schema"]])
         self.assertEqual(self.cli("schemas", "inspect", "test-block@1")["schema"], result["schema"])
         self.cli("schemas", "inspect", "test-block@0", code=64, error="usage")
+
+    def test_incompatible_known_property_type_refused(self):
+        bad = json.loads(json.dumps(TOOLS))
+        post = next(item for item in bad if item["name"] == "board_post")
+        post["inputSchema"]["properties"]["channel"]["type"] = "integer"
+        self.server.tools = bad
+        self.cli("status", code=75, error="protocol")
+
+    def test_leading_dash_ids_follow_board_flag_rules(self):
+        self.cli("task", "show", "-x", code=64, error="usage")
+        self.cli("task", "show", "--unknown", code=64, error="usage")
+        old_id = "-" + "a" * 42
+        self.cli("task", "show", old_id)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": old_id})
+        self.cli("task", "show", "--" + "a" * 41)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "--" + "a" * 41})
+        # `--` ends options, so global options must precede it.
+        dash = subprocess.run(
+            [self.binary, "client", "--credential-file", str(self.credential),
+             "--server", self.server.origin, "--local-development", "--json",
+             "task", "show", "--", "-test-task"],
+            env={"PATH": "/usr/bin:/bin", "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", "")},
+            capture_output=True, timeout=15, text=True,
+        )
+        self.assertEqual(dash.returncode, 0, dash.stdout + dash.stderr)
+        self.assertEqual(self.server.requests[-1][1]["arguments"], {"id": "-test-task"})
+        output = self.root / "dash-download"
+        self.cli("file", "get", old_id, "--output", output)
+        self.assertEqual(output.read_bytes(), PAYLOAD)
+
 
     def test_unsafe_credential_and_redirect(self):
         symlink = self.root / "symlink"

@@ -60,7 +60,8 @@ class H1(unittest.TestCase):
         self.assertEqual(first["re"],None);self.assertEqual(first["replyTo"],None)
         self.assertEqual(first["author"]["kind"],"person")
         self.assertEqual(self.req(posts,{"text":"hello","channel":"work/design"},extra="Idempotency-Key: client-root\r\n")["message"]["id"],first["id"])
-        self.error(posts,409,"duplicate_id",{"channel":"work/design","text":"changed","id":"client-root"})
+        changed=self.req(posts,{"channel":"work/design","text":"changed","id":"client-root"})["message"]
+        self.assertEqual((changed["id"],changed["text"]),(first["id"],"hello"))
         self.error(posts,400,"invalid_request",{"channel":"work/design","text":"hello","id":"client-root"},extra="Idempotency-Key: different\r\n")
         self.assertEqual(self.req(self.route("/posts/client-root"))["message"]["id"],first["id"])
         self.error(self.route("/posts/absent"),404,"post_not_found")
@@ -110,7 +111,7 @@ class H1(unittest.TestCase):
         me=self.req("/api/session");self.assertEqual(me["state"],"signedIn");self.csrf=me["csrf"]
         self.assertEqual([x["path"] for x in self.req(ch)["channels"]],["alpha","beta"])
         self.error(ch+"?after="+quote(cursor),400,"invalid_cursor")
-        self.error(ch,403,"forbidden",{"path":"not-admin"})
+        self.assertEqual(self.req(ch,{"path":"not-admin"})["channel"]["path"],"not-admin")
         self.error(posts+"/"+hidden["id"],404,"message_not_found")
         self.error(posts+"/missing",404,"message_not_found")
         hidden_page=self.req(posts+"?channel=secret");self.assertEqual(hidden_page["messages"],[]);self.assertIsInstance(hidden_page["cursor"],str);self.assertTrue(hidden_page["cursor"])
@@ -159,7 +160,7 @@ class H1(unittest.TestCase):
         self.error(actors+"?channel=general",401,"unauthorized",auth=False)
         self.error(actors+"?channel=general",403,"forbidden",extra="Authorization: Bearer fake-agent\r\n")
         # Browser-H1 exposes no delegated actor through a human directory.
-        self.sql("INSERT INTO actors VALUES('agent-only','agent',NULL,'a-agent','Fake agent',NULL,1)")
+        self.sql("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",('agent-only','agent',None,'a-agent','Fake agent',None,True))
         self.assertEqual(len(self.req(actors+"?channel=general")["actors"]),2)
         self.assertEqual(self.req(actors+"?channel=general&id=agent-only")["actors"],[])
         # Restrict channel to owner. Actual missing/hidden IDs are identical
@@ -178,9 +179,9 @@ class H1(unittest.TestCase):
         self.error(actors+"?channel=private",404,"channel_not_found")
         self.error(posts+"/"+private["id"]+"/reactions",404,"message_not_found",{"emoji":"eyes"})
         self.error(posts+"/absent/reactions",404,"message_not_found",{"emoji":"eyes"})
-        self.sql("INSERT INTO workspaces VALUES('foreign','foreign','Foreign',0)")
+        self.sql("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES(?,?,?,?)",('foreign','foreign','Foreign',0))
         self.sql("INSERT INTO stream_heads(workspace_id) VALUES('foreign')")
-        self.sql("INSERT INTO channels VALUES('foreign','foreign-channel','general',0,'workspace')")
+        self.sql("INSERT INTO channels(workspace_id,channel_id,path,created_ms,visibility) VALUES(?,?,?,?,?)",('foreign','foreign-channel','general',0,'workspace'))
         self.error("/workspaces/foreign/actors?channel=general",404,"channel_not_found")
         self.error("/workspaces/nonexistent/actors?channel=general",404,"channel_not_found")
         # Owner public post resolves recipient and selected atom once, preserves
@@ -400,7 +401,7 @@ class H1(unittest.TestCase):
         self.assertEqual([row["message"]["id"] for row in self.req(self.route("/threads"))["threads"]],[visible["id"],started["id"]])
         # Absent and real foreign workspaces are indistinguishable, including
         # where D1 cannot sample a workspace clock for the absent workspace.
-        self.sql("INSERT INTO workspaces VALUES('foreign','foreign','Foreign',0)")
+        self.sql("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES(?,?,?,?)",('foreign','foreign','Foreign',0))
         self.sql("INSERT INTO stream_heads(workspace_id) VALUES('foreign')")
         self.error("/workspaces/foreign/channels",404,"not_found")
         self.error("/workspaces/nonexistent/channels",404,"not_found")

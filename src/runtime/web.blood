@@ -4,7 +4,7 @@ namespace plasma.runtime.web
 // root, no public draft privacy policy, no source maps or directory listing.
 // The public homepage contains no private workspace data.
 pub const FIRST:u32=23001u32
-pub const LAST:u32=23016u32
+pub const LAST:u32=23017u32
 
 pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
     let empty=http.BodyPlan.Worker{max_bytes:.Some(0u64)}
@@ -24,6 +24,7 @@ pub fn routes(mut b:http.RouterBuilder) fails {http.RouteConflict} {
     b.add_with_plan(.Get,"/board/inbox",23014u32,empty)?
     b.add_with_plan(.Get,"/board/search",23015u32,empty)?
     b.add_with_plan(.Get,"/board/settings",23016u32,empty)?
+    b.add_with_plan(.Get,"/board/activity",23017u32,empty)?
 }
 
 priv fn safe_asset(s:str)->bool {
@@ -83,7 +84,7 @@ pub fn handle(root:Option<str>,req:http.Request)->http.Response needs {std.sys.F
         23004u32=>file(path,"board-logo.png","image/png","no-cache"),
         23005u32=>file(path,"brand.css","text/css; charset=utf-8","no-cache"),
         _=>{
-            if req.route_id<23006u32 || req.route_id>23016u32 {return http.Response.status(404u16)}
+            if req.route_id<23006u32 || req.route_id>23017u32 {return http.Response.status(404u16)}
             let html=index(path) ?? return http.Response.status(503u16)
             headers(http.Response.text(200u16,html),"text/html; charset=utf-8","no-store")
         },

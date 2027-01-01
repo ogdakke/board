@@ -162,6 +162,7 @@ priv fn poll_claim(c:Config,req:http.Request,over:bool) -> Polled needs {std.sys
 pub fn poll(c:Config,req:http.Request,from:Option<plasma.messages.InboxPosition>,over:bool) -> Polled needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
     if req.route_id==CLAIM_READY_TASK {return poll_claim(c,req,over)}
     try {poll_inner(c,req,from,over)?} catch {
+        plasma.messages.Error.Detailed{status,code,message}=>.Answer(detailed(status,code.clone(),message.clone())),
         Error.InvalidRequest | plasma.messages.Error.InvalidRequest | plasma.auth.accounts.Error.InvalidInput | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.agents.Error.InvalidInput=>.Answer(err(400u16,"invalid_request")),
         Error.InvalidCursor=>.Answer(err(400u16,"invalid_cursor")),
         Error.InvalidProfile=>.Answer(err(400u16,"invalid_profile")),

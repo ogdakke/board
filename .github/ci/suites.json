@@ -14,9 +14,11 @@
   "suites": [
     {
       "id": "ci-workflow",
+      "shard": "live-web",
       "paths": [
         "^\\.github/",
-        "^tests/gauge/"
+        "^tests/gauge/",
+        "^scripts/"
       ],
       "flags": [],
       "highRisk": false,
@@ -33,6 +35,7 @@
     },
     {
       "id": "build-provenance",
+      "shard": "live-web",
       "paths": [
         "^package\\.blood$",
         "^package\\.lock$",
@@ -81,6 +84,7 @@
     },
     {
       "id": "auth-keyring",
+      "shard": "live-web",
       "paths": [
         "^src/auth/",
         "^src/api/admin/",
@@ -126,6 +130,10 @@
             "sqlite"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -140,6 +148,10 @@
             "sqlite"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -197,6 +209,10 @@
             "postgres"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -212,6 +228,10 @@
             "postgres"
           ],
           "if_file": "tests/keyring/run_profiles.sh",
+          "requires": [
+            "clang",
+            "libcurl"
+          ],
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
@@ -242,6 +262,7 @@
     },
     {
       "id": "protocol-mcp",
+      "shard": "live-web",
       "paths": [
         "^src/mcp/",
         "^src/contracts/mcp/",
@@ -324,6 +345,7 @@
     },
     {
       "id": "events-beacon",
+      "shard": "live-web",
       "paths": [
         "^src/events/",
         "^src/contracts/events/",
@@ -356,6 +378,23 @@
         {
           "argv": [
             "{venv_python}",
+            "tests/beacon/test_capacity_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "sqlite"
+          ],
+          "if_file": "tests/beacon/test_capacity_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
             "tests/beacon/test_backpressure_native.py",
             "--binary",
             "{binary}",
@@ -369,6 +408,23 @@
             "sqlite"
           ],
           "if_file": "tests/beacon/test_backpressure_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_events_last_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "sqlite"
+          ],
+          "if_file": "tests/beacon/test_events_last_native.py"
         },
         [
           "{python}",
@@ -400,11 +456,50 @@
             "{pg_native}"
           ],
           "if_file": "tests/beacon/test_sse_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_capacity_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/beacon/test_capacity_native.py"
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/beacon/test_events_last_native.py",
+            "--binary",
+            "{binary}",
+            "--venv",
+            "{venv}",
+            "--revision",
+            "{revision}",
+            "--scratch",
+            "{scratch}",
+            "--backend",
+            "postgres",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/beacon/test_events_last_native.py"
         }
       ]
     },
     {
       "id": "migration-db",
+      "shard": "live-web",
       "paths": [
         "^src/db/",
         "^src/contracts/db/",
@@ -471,6 +566,7 @@
     },
     {
       "id": "catalog-uploads",
+      "shard": "live-web",
       "paths": [
         "^src/attachments/",
         "^src/storage/",
@@ -612,6 +708,7 @@
     },
     {
       "id": "core-domain",
+      "shard": "core-domain",
       "paths": [
         "^src/tasks/",
         "^src/messages/",
@@ -789,13 +886,13 @@
             "{pg_native}",
             "--fixture-venv",
             "{venv}"
-          ],
-          "if_file": "web/node_modules/@playwright/test/package.json"
+          ]
         }
       ]
     },
     {
       "id": "cli-u4",
+      "shard": "live-web",
       "paths": [
         "^src/cli/",
         "^src/mcp/tools/",
@@ -862,6 +959,7 @@
     },
     {
       "id": "bridge-sync",
+      "shard": "live-web",
       "paths": [
         "^src/sync/",
         "^tests/bridge/"
@@ -918,6 +1016,7 @@
     },
     {
       "id": "atlas-cli",
+      "shard": "live-web",
       "paths": [
         "^src/cli/",
         "^src/main\\.blood$",

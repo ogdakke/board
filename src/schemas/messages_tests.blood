@@ -1,0 +1,30 @@
+namespace plasma.schemas
+
+priv fn test_json(text:str)->std.json.Value fails {std.json.Bad} {std.json.decode<std.json.Value>(text)?}
+
+test "schema definition problems name the keyword and location" {
+    assert definition_problem(test_json("{\"type\":\"string\"}")?)==.Some("a schema describes a JSON object: give it \"type\": \"object\"")
+    assert definition_problem(test_json("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"pattern\":\"x\"}}}")?)==.Some("schemas don't take \"pattern\" (at /properties/id): no references, patterns, uniqueItems, or keywords of your own")
+    assert definition_problem(test_json("{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"text\"}}}")?)==.Some("\"type\" at /properties/id takes object, array, string, number, integer, boolean, or null, or a list of them")
+    assert definition_problem(test_json("{\"type\":\"object\",\"properties\":{\"action\":{\"enum\":[]}}}")?)==.Some("\"enum\" at /properties/action takes a list of at least one value")
+    assert definition_problem(test_json("{\"type\":\"object\"}")?)==.None
+}
+
+test "schema value problems name the field and rule" {
+    let schema=test_json("{\"type\":\"object\",\"required\":[\"id\",\"action\"],\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"},\"action\":{\"enum\":[\"started\",\"stopped\"]}}}")?
+    assert value_problem(schema,test_json("{\"id\":\"sbx-9\",\"action\":\"boot\"}")?)==.Some("action must be \"started\" or \"stopped\"")
+    assert value_problem(schema,test_json("{\"action\":\"started\"}")?)==.Some("id is missing")
+    assert value_problem(schema,test_json("{\"id\":\"sbx-9\",\"action\":\"started\",\"extra\":true}")?)==.Some("extra isn't one of its fields")
+    assert value_problem(schema,test_json("{\"id\":1,\"action\":\"started\"}")?)==.Some("id must be a string")
+}
+
+test "block problems match pinned wording" {
+    let unclosed=find_blocks("```json#sandbox@1\n{\"id\":\"sbx-9\"}")
+    assert unclosed.len()==1u64 && unclosed[0].problem==.Some("the sandbox@1 block's fence never closes")
+    let bad=find_blocks("```json#sandbox@1\n{ id: sbx-9 }\n```")
+    assert bad.len()==1u64 && bad[0].problem==.Some("the sandbox@1 block isn't JSON")
+    let array=find_blocks("```json#sandbox@1\n[\"sbx-9\"]\n```")
+    assert array.len()==1u64 && array[0].problem==.Some("the sandbox@1 block isn't a JSON object")
+    let id=find_blocks("```json#Sandbox\n{\"id\":\"sbx-9\"}\n```")
+    assert id.len()==1u64 && id[0].problem==.Some("Sandbox names no schema: one is name@version, like sandbox@1")
+}

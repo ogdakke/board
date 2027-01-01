@@ -49,5 +49,208 @@ priv fn value_matches(s:std.json.Value,v:std.json.Value)->bool {
     for key in ["anyOf","oneOf"] {if field(s,key) is .Some(.List{items}) {let matched=0u64;for i in 0u64..items.len() {if value_matches(items.get(i),v) {matched+=1u64}};if matched==0u64||(key=="oneOf"&&matched!=1u64) {return false}}}
     if field(s,"not") is .Some(r) {if value_matches(r,v) {return false}};true
 }
-pub fn valid_value(s:std.json.Value,v:std.json.Value)->bool {valid_definition(s)&&value_matches(s,v)}
-pub fn valid_builtin_value(name:str,version:i64,v:std.json.Value)->bool {let .Some(b)=builtin(name,version) else {return false};value_matches(b.definition,v)}
+priv fn utf16_units(s:str)->u64 {
+    let b:[u8]=s
+    let n=0u64
+    let i=0u64
+    while i<b.len {
+        let c=b[i]
+        let step=if c<128u8 {1u64} else if c>=240u8 {4u64} else if c>=224u8 {3u64} else if c>=192u8 {2u64} else {1u64}
+        n+=if c>=240u8 {2u64} else {1u64}
+        i+=step
+    }
+    n
+}
+priv fn cut_utf16(s:str,limit:u64)->str {
+    let b:[u8]=s
+    let n=0u64
+    let i=0u64
+    while i<b.len {
+        let c=b[i]
+        let step=if c<128u8 {1u64} else if c>=240u8 {4u64} else if c>=224u8 {3u64} else if c>=192u8 {2u64} else {1u64}
+        let width=if c>=240u8 {2u64} else {1u64}
+        if n+width>limit {break}
+        n+=width
+        i+=step
+    }
+    std.text.from_utf8_slice(b[0u64..i])??""
+}
+priv fn shown(v:std.json.Value)->str {
+    let raw=std.json.encode(v)
+    if utf16_units(raw)>40u64 {return "${cut_utf16(raw,39u64)}…"}
+    raw
+}
+priv fn num_text(v:std.json.Value)->str {
+    match v {.Number{value}=>value.text.clone(),_=>""}
+}
+priv fn type_of(v:std.json.Value)->str {
+    match v {
+        .Null=>"null",.Bool{value:_}=>"boolean",.Str{value:_}=>"string",.List{items:_}=>"array",.Object{keys:_,values:_}=>"object",
+        .Number{value:_}=>{let .Some(n)=number(v) else {return "number"};if whole(n) {"integer"} else {"number"}},
+    }
+}
+priv fn type_matches(v:std.json.Value,kind:str)->bool {
+    let actual=type_of(v)
+    actual==kind||(kind=="number"&&actual=="integer")
+}
+priv fn type_rule_ok(v:std.json.Value,rule:std.json.Value)->bool {
+    if rule.as_str() is .Some(s) {return type_matches(v,s)}
+    let .List{items}=rule else {return false}
+    for i in 0u64..items.len() {if type_matches(v,items.get(i).as_str()??"") {return true}}
+    false
+}
+priv fn type_word(name:str)->str {
+    if name=="null" {return "null"}
+    let b:[u8]=name
+    let vowel=b.len>0u64&&(b[0]==97u8||b[0]==101u8||b[0]==105u8||b[0]==111u8)
+    if vowel {"an ${name}"} else {"a ${name}"}
+}
+priv fn type_phrase(t:std.json.Value)->str {
+    if t.as_str() is .Some(name) {return type_word(name)}
+    let .List{items}=t else {return ""}
+    let out=""
+    for i in 0u64..items.len() {
+        if i>0u64 {out=std.text.concat(out," or ")}
+        out=std.text.concat(out,type_word(items.get(i).as_str()??""))
+    }
+    out
+}
+priv fn one_of_text(enumv:std.json.Value)->str {
+    let .List{items}=enumv else {return ""}
+    let n=items.len()
+    let limit=if n>6u64 {6u64} else {n}
+    let listed:Vec<str>=[]
+    for i in 0u64..limit {listed.push(shown(items.get(i)))}
+    let out=""
+    if n>6u64 {
+        out="one of "
+        for i in 0u64..listed.len() {
+            if i>0u64 {out=std.text.concat(out,", ")}
+            out=std.text.concat(out,listed[i].clone())
+        }
+        return std.text.concat(out,", …")
+    }
+    if listed.len()<=2u64 {
+        for i in 0u64..listed.len() {
+            if i>0u64 {out=std.text.concat(out," or ")}
+            out=std.text.concat(out,listed[i].clone())
+        }
+        return out
+    }
+    for i in 0u64..listed.len() {
+        if i>0u64 {out=std.text.concat(out,if i+1u64==listed.len() {", or "} else {", "})}
+        out=std.text.concat(out,listed[i].clone())
+    }
+    out
+}
+priv fn key_at(at:str,key:str)->str {if at=="" {key.clone()} else {"${at}.${key}"}}
+priv fn index_at(at:str,index:u64)->str {if at=="" {"[${index}]"} else {"${at}[${index}]"}}
+priv fn format_article(name:str)->str {
+    let b:[u8]=name
+    let vowel=b.len>0u64&&(b[0]==97u8||b[0]==101u8||b[0]==105u8||b[0]==117u8)
+    if vowel {"an ${name}"} else {"a ${name}"}
+}
+priv fn value_problem_at(s:std.json.Value,v:std.json.Value,at:str)->Option<str> {
+    if s.as_bool() is .Some(flag) {if flag {return .None};let it=if at=="" {"it"} else {at};return .Some("${it} isn't allowed")}
+    if !s.is_object() {return .None}
+    let it=if at=="" {"it"} else {at}
+    if field(s,"type") is .Some(t) {if !type_rule_ok(v,t) {return .Some("${it} must be ${type_phrase(t)}")}}
+    if field(s,"const") is .Some(c) {if !same(v,c) {return .Some("${it} must be ${shown(c)}")}}
+    if field(s,"enum") is .Some(enumv) {
+        let .List{items}=enumv else {return .None}
+        let matched=false
+        for i in 0u64..items.len() {if same(v,items.get(i)) {matched=true;break}}
+        if !matched {return .Some("${it} must be ${one_of_text(enumv)}")}
+    }
+    if v.as_str() is .Some(text) {
+        let length=chars(text).to_f64()
+        if field(s,"minLength") is .Some(bound) {if number(bound) is .Some(n) {if length<n {return .Some("${it} must be at least ${num_text(bound)} characters")}}}
+        if field(s,"maxLength") is .Some(bound) {if number(bound) is .Some(n) {if length>n {return .Some("${it} must be at most ${num_text(bound)} characters")}}}
+        if field(s,"format") is .Some(f) {
+            let name=f.as_str()??""
+            if !matches_format(name,text) {return .Some("${it} must be ${format_article(name)}")}
+        }
+        if field(s,"pattern") is .Some(p) {
+            let pattern=p.as_str()??""
+            if !pattern_ok(pattern,text) {return .Some("${it} must match ${pattern}")}
+        }
+    }
+    if number(v) is .Some(n) {
+        if field(s,"minimum") is .Some(bound) {if number(bound) is .Some(b) {if n<b {return .Some("${it} must be at least ${num_text(bound)}")}}}
+        if field(s,"maximum") is .Some(bound) {if number(bound) is .Some(b) {if n>b {return .Some("${it} must be at most ${num_text(bound)}")}}}
+        if field(s,"exclusiveMinimum") is .Some(bound) {if number(bound) is .Some(b) {if n<=b {return .Some("${it} must be above ${num_text(bound)}")}}}
+        if field(s,"exclusiveMaximum") is .Some(bound) {if number(bound) is .Some(b) {if n>=b {return .Some("${it} must be below ${num_text(bound)}")}}}
+        if field(s,"multipleOf") is .Some(bound) {if number(bound) is .Some(b) {
+            if b<=0.0||!whole(n/b) {return .Some("${it} must be a multiple of ${num_text(bound)}")}
+        }}
+    }
+    if v is .List{items} {
+        if field(s,"minItems") is .Some(bound) {if number(bound) is .Some(n) {if items.len().to_f64()<n {return .Some("${it} must have at least ${num_text(bound)} items")}}}
+        if field(s,"maxItems") is .Some(bound) {if number(bound) is .Some(n) {if items.len().to_f64()>n {return .Some("${it} must have at most ${num_text(bound)} items")}}}
+        if field(s,"items") is .Some(rule) {
+            if rule is .List{items:places} {
+                let n=if places.len()<items.len() {places.len()} else {items.len()}
+                for i in 0u64..n {
+                    if value_problem_at(places.get(i),items.get(i),index_at(at,i)) is .Some(problem) {return .Some(problem)}
+                }
+            } else {
+                for i in 0u64..items.len() {
+                    if value_problem_at(rule,items.get(i),index_at(at,i)) is .Some(problem) {return .Some(problem)}
+                }
+            }
+        }
+    }
+    if v is .Object{keys,values} {
+        let props=field(s,"properties")??.Null
+        if field(s,"required") is .Some(.List{items}) {
+            for i in 0u64..items.len() {
+                let name=items.get(i).as_str()??""
+                if field(v,name).is_none() {return .Some("${key_at(at,name)} is missing")}
+            }
+        }
+        for i in 0u64..keys.len() {
+            let name=keys.get(i)
+            let child=values.get(i)
+            if field(props,name) is .Some(rule) {
+                if value_problem_at(rule,child,key_at(at,name)) is .Some(problem) {return .Some(problem)}
+            } else if field(s,"additionalProperties") is .Some(extra) {
+                if extra.as_bool() is .Some(false) {return .Some("${key_at(at,name)} isn't one of its fields")}
+                if value_problem_at(extra,child,key_at(at,name)) is .Some(problem) {return .Some(problem)}
+            }
+        }
+    }
+    if field(s,"allOf") is .Some(.List{items}) {
+        for i in 0u64..items.len() {if value_problem_at(items.get(i),v,at) is .Some(problem) {return .Some(problem)}}
+    }
+    for key in ["anyOf","oneOf"] {
+        if field(s,key) is .Some(.List{items}) {
+            let problems:Vec<str>=[]
+            let matched=0u64
+            for i in 0u64..items.len() {
+                if value_problem_at(items.get(i),v,at) is .Some(problem) {problems.push(problem)} else {matched+=1u64}
+            }
+            if matched==0u64 {
+                if problems.len()==1u64 {return .Some(problems[0].clone())}
+                let unique:Vec<str>=[]
+                for problem in problems {
+                    if unique.len()>=4u64 {break}
+                    if !known(unique,problem) {unique.push(problem.clone())}
+                }
+                let joined=""
+                for i in 0u64..unique.len() {
+                    if i>0u64 {joined=std.text.concat(joined,"; ")}
+                    joined=std.text.concat(joined,unique[i].clone())
+                }
+                return .Some("${it} matches none of the ${items.len()} it can be: ${joined}")
+            }
+            if key=="oneOf"&&matched>1u64 {return .Some("${it} matches ${matched} of the ${items.len()} it can be, and must match one")}
+        }
+    }
+    if field(s,"not") is .Some(rule) {
+        if value_problem_at(rule,v,at).is_none() {return .Some("${it} matches what it must not")}
+    }
+    .None
+}
+pub fn value_problem(s:std.json.Value,v:std.json.Value)->Option<str> {value_problem_at(s,v,"")}
+pub fn valid_value(s:std.json.Value,v:std.json.Value)->bool {valid_definition(s)&&value_problem(s,v).is_none()}
+pub fn valid_builtin_value(name:str,version:i64,v:std.json.Value)->bool {let .Some(b)=builtin(name,version) else {return false};value_problem(b.definition,v).is_none()}

@@ -61,6 +61,10 @@ class Intake(unittest.TestCase):
     def route(self,path):return self.base+path
     def sql(self,statement,params=()):
         with sqlite3.connect(self.db) as db:return db.execute(statement,params).fetchall()
+    def bulk_execute(self, statements):
+        with sqlite3.connect(self.db) as db:
+            for statement, params in statements:
+                db.execute(statement, params)
     def switch(self,who):
         self.cookies,self.csrf,_=who
     def member(self):
@@ -324,5 +328,73 @@ class Intake(unittest.TestCase):
         page=self.req(events+"?after="+quote(c2));self.assertEqual(len(page["events"]),1,page)
         self.assertEqual((page["events"][0]["change"],page["events"][0]["item"]["thread"],page["events"][0]["item"]["snoozed"]),("woke",two,None))
         self.assertEqual(page["events"][0]["item"]["version"],woke["version"])
+
+
+    # ---- Pinned Board 4909290067f3c647939959e795be4f6fce93d401
+    # packages/board/test/inbox.test.ts non-parking slice coverage (page
+    # window and snooze limit). Upstream lines are cited per case and in
+    # docs/intake/handoff.md.
+
+    def test_board_inbox_page_window_and_lookahead(self):
+        # inbox.test.ts:1169: a page looks at 500 raw items, filters labels
+        # within that window, and still hands back older cursor positions.
+        import secrets
+        posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        self.channel("dev")
+        member = self.member(); mid = member[2]; owner = self.owner
+        self.switch(owner)
+        template = self.req(posts, {"channel": "dev", "text": f"@[{mid}] seed"})
+        tmpl = self.sql("SELECT message_id,channel_id,credential_id,created_ms FROM messages WHERE workspace_id=? AND message_id=?", (self.ws, template["message"]["id"]))[0]
+        base_ms = tmpl[3] - 2000
+        statements = []
+        # 500 newer noise threads plus one oldest labelled thread = 502 with template.
+        for i in range(501):
+            is_bug = i == 0
+            mid_msg = secrets.token_urlsafe(32)
+            ms = base_ms + i
+            text = f"@[{mid}] {'bug' if is_bug else 'noise ' + str(i)}"
+            statements.append(("INSERT INTO messages(workspace_id,message_id,channel_id,thread_id,root_id,reply_to_id,actor_id,credential_id,grant_id,on_behalf_of_user_id,text,created_ms,edited_ms,deleted,version,revision) VALUES(?,?,?,?,NULL,NULL,?,?,NULL,NULL,?,?,NULL,?,1,1)", (self.ws, mid_msg, tmpl[1], mid_msg, owner[2], tmpl[2], text, ms, False)))
+            statements.append(("INSERT INTO inbox(workspace_id,actor_id,item_id,root_id,reply_id,reasons_json,unread_from,unread_count,unread_task,snoozed_until_ms,at_ms,version) VALUES(?,?,?,?,NULL,'[\"mention\"]',?,1,NULL,NULL,?,1)", (self.ws, mid, mid_msg, mid_msg, mid_msg, ms)))
+            if is_bug:
+                statements.append(("INSERT INTO labels(workspace_id,message_id,key,value) VALUES(?,?,?,?)", (self.ws, mid_msg, "kind", "bug")))
+                bug = mid_msg
+        # Move template inbox row to newest at_ms.
+        statements.append(("UPDATE inbox SET at_ms=? WHERE workspace_id=? AND actor_id=? AND item_id=?", (base_ms + 1000, self.ws, mid, tmpl[0])))
+        self.bulk_execute(statements)
+        self.switch(member)
+        first = self.req(inbox + "?label=kind%3Dbug")
+        self.assertEqual(first["items"], [])
+        self.assertIsNotNone(first["older"])
+        second = self.req(inbox + "?label=kind%3Dbug&before=" + quote(first["older"]))
+        self.assertEqual([i["thread"] for i in second["items"]], [bug])
+        self.assertIsNone(second["older"])
+        full = self.req(inbox + "?limit=500")
+        self.assertEqual(len(full["items"]), 500)
+        self.assertIsNotNone(full["older"])
+        rest = self.req(inbox + "?limit=500&before=" + quote(full["older"]))
+        self.assertEqual([i["thread"] for i in rest["items"]][-1], bug)
+        self.assertIsNone(rest["older"])
+
+    def test_board_inbox_snooze_beyond_two_years(self):
+        # inbox.test.ts:1280: upstream snooze has no upper maximum; 1100 days
+        # exceeds the old 730-day (two-year) cap, while past times stay invalid.
+        posts = self.route("/messages"); inbox = self.route("/me/inbox")
+        self.channel("dev")
+        member = self.member(); mid = member[2]; owner = self.owner
+        self.switch(owner)
+        root = self.req(posts, {"channel": "dev", "text": f"@[{mid}] snooze me"})["message"]["id"]
+        self.switch(member)
+        self.error(inbox + "/snooze", 400, "invalid_request", {"id": root, "until": "2020-01-01T00:00:00Z"})
+        until_dt = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1100)).replace(microsecond=123000)
+        until = until_dt.strftime("%Y-%m-%dT%H:%M:%S.123Z")
+        sn = self.req(inbox + "/snooze", {"id": root, "until": until})["item"]
+        self.assertEqual(sn["snoozed"], until)
+        whole = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1101)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        whole_sn = self.req(inbox + "/snooze", {"id": root, "until": whole})["item"]
+        self.assertEqual(whole_sn["snoozed"], whole[:-1] + ".000Z")
+        self.assertEqual(self.req(inbox)["items"], [])
+        self.assertEqual(self.req(inbox)["unread"], 0)
+        self.assertIsNone(self.req(inbox + "/snooze", {"id": root, "until": None})["item"]["snoozed"])
+
 
 if __name__=="__main__":unittest.main(verbosity=2)

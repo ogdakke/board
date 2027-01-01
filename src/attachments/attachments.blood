@@ -3,10 +3,15 @@ namespace plasma.attachments
 // One file is held in memory while it moves. This is the storage contract's
 // ceiling; the operator's upload.max_bytes (default 100 MiB) is the real limit.
 pub const MAX_FILE:u64=104857600u64
-@derive(Copy, Eq, Show)
-pub enum Error {InvalidRequest,InvalidAttachment,InvalidScope,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch}
+@derive(Eq, Show)
+pub enum Error {InvalidRequest,InvalidAttachment,NotFound,Forbidden,TooLarge,InvalidRange,UnknownCommit,Corrupt,Unavailable,Cancelled,Conflict,UploadNotFound,NotUploaded,SizeMismatch,ChecksumMismatch,Detailed{status:u16,code:str,message:str}}
 @derive(Copy)
 pub enum BlobAccess {Local(plasma.storage.local.StoreAccess),Remote(plasma.storage.s3.StoreAccess)}
+// Board ownUpload compares the root principal, so profiles of one person
+// share an upload, while actors under different principals do not.
+pub fn same_uploader(owner:str,caller:str)->bool {
+    plasma.auth.profile.principal_of(owner)==plasma.auth.profile.principal_of(caller)
+}
 @derive(std.Json)
 pub struct AttachmentView {pub id:str,pub name:str,@std.Json(rename:"type") pub media_type:str,pub size:u64}
 @derive(Copy)
@@ -102,7 +107,14 @@ priv fn name_ok(s:str)->bool {
 // New uploads take Board's normalized basename and reject dotfiles/invisible marks.
 pub fn upload_name(raw:str)->str fails {Error} {
     let name=normalize_name(raw)
-    if std.text.starts_with(name,".") || has_invisible(name) {fail Error.InvalidAttachment}
+    if std.text.starts_with(name,".") {
+        let quoted=std.json.encode(name)
+        fail Error.Detailed{status:400u16,code:"invalid_attachment",message:"attachment names can't start with a dot: ${quoted}"}
+    }
+    if has_invisible(name) {
+        let quoted=std.json.encode(name)
+        fail Error.Detailed{status:400u16,code:"invalid_attachment",message:"attachment names can't hold invisible formatting characters: ${quoted}"}
+    }
     name
 }
 priv fn media_ok(s:str)->bool {
@@ -145,6 +157,10 @@ priv fn ticket_name(raw:str)->str fails {Error} {
         .Err(Error.InvalidAttachment)=>{
             if legacy_ticket_name_valid(raw) {return raw.clone()}
             fail Error.InvalidAttachment
+        },
+        .Err(Error.Detailed{status:s,code,message})=>{
+            if code=="invalid_attachment"&&legacy_ticket_name_valid(raw) {return raw.clone()}
+            fail Error.Detailed{status:s,code:code.clone(),message:message.clone()}
         },
         .Err(e)=>fail e,
     }
@@ -283,7 +299,7 @@ priv fn auth_row(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,a:plasma.db.sqlit
 }
 priv fn pending(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.db.sqlite.Attachment needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let a=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
-    if a.status!="pending" || a.owner_actor_id!=actor_id(p) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+    if a.status!="pending" || !same_uploader(a.owner_actor_id,actor_id(p)) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
     auth_row(scope,p,rid,a,"attachment.upload")?
     a
 }
@@ -375,15 +391,22 @@ pub fn upload_unplaced(p:Caller,rid:str,ws:str,name:str,media:str,data:[u8],acce
     let media=normalize_media(media)
     let id=new_attachment_id()?
     let i=Info{key:key(access,deadline,cancelled)?,size:data.len,sha256:plasma.auth.trust.sha256(data)?}
-    let owner=write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->str {
+    let (owner,expired)=write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->(str,Vec<plasma.db.sqlite.Attachment>) {
         let ctx=context(scope,p,rid)?
         let actor=plasma.workspaces.consume(ctx,"attachment.upload_anywhere",plasma.workspaces.workspace_target(scope)?)?
         let now=plasma.db.sqlite.clock_ms(scope)
         if now>9223372036854775807i64-900000i64 {fail Error.Unavailable}
         let ch=plasma.db.sqlite.ensure_direct_channel(scope)?
+        let expired=plasma.db.sqlite.expired_direct_uploads(scope,ch.channel_id.clone(),now)?
+        for row in expired.view_of() {
+            let _=plasma.db.sqlite.orphan_direct_upload(scope,row.attachment_id,ch.channel_id)?
+        }
         plasma.db.sqlite.create_upload_intent(scope,plasma.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:actor.actor_id.clone(),channel_id:ch.channel_id.clone(),object_key:i.key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(i.size.to_i64()),expected_checksum:.Some(i.sha256.clone()),expires_ms:now+900000i64})?
-        actor.actor_id.clone()
+        (actor.actor_id.clone(),expired)
     })?
+    for row in expired.view_of() {
+        finish_orphan_cleanup(p,ws,access,deadline,cancelled,row.attachment_id,row.object_key)
+    }
     let actual=try {write_bytes(access,i,data,limit,deadline,cancelled)?} catch {
         Error.UnknownCommit=>{verify_unknown(access,i,deadline,cancelled)?;i.clone()},
         e=>{mark_unwritten(p,ws,id,i);fail e},
@@ -417,17 +440,14 @@ pub fn reconcile(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,c
 priv fn readable(scope:plasma.db.sqlite.Scope,p:Caller,rid:str,id:str)->plasma.db.sqlite.Attachment needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let a=plasma.db.sqlite.attachment(scope,id)? ?? fail Error.NotFound
     if a.status=="staged" {
-        if a.owner_actor_id!=actor_id(p) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
-        // A staged direct upload lives in the restricted quarantine channel
-        // with no channel_access rows. Its owner alone reads it until the
-        // post that links it moves it to the destination channel.
-        if plasma.db.sqlite.direct_channel(scope)? is .Some(q) {
-            if a.channel_id==q.channel_id {
-                let ctx=context(scope,p,rid)?
-                let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
-                return a
-            }
-        }
+        if !same_uploader(a.owner_actor_id,actor_id(p)) || a.expires_ms<=plasma.db.sqlite.clock_ms(scope) || a.message_id.is_some() {fail Error.NotFound}
+        // Board ownUpload: the uploader may read its staged file even when
+        // narrowed away from the channel it is staged in. Still recheck the
+        // live workspace principal every time (including the second readable()
+        // after buffered network I/O), without channel read narrowing.
+        let ctx=context(scope,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(scope)?)?
+        return a
     } else if a.status=="attached" {
         let m=plasma.db.sqlite.message(scope,a.message_id ?? fail Error.NotFound)? ?? fail Error.NotFound
         if m.deleted || m.channel_id!=a.channel_id {fail Error.NotFound}

@@ -1,7 +1,7 @@
 namespace plasma.schemas
 
-@derive(Copy,Eq,Show)
-pub enum Error {InvalidRequest,InvalidId,InvalidSchema,ReservedSchema,Immutable,TooManySchemas,NotFound,InvalidBlock,Corrupt}
+@derive(Eq,Show)
+pub enum Error {InvalidRequest,InvalidId,InvalidSchema,ReservedSchema,Immutable,TooManySchemas,NotFound,InvalidBlock,Corrupt,Detailed{status:u16,code:str,message:str}}
 pub enum Access {Browser(plasma.auth.accounts.Principal),Delegated(plasma.auth.agents.VerifiedAccess)}
 @derive(std.Json)
 pub struct Input {pub name:str,pub version:i64,pub description:Option<str>,pub schema:std.json.Value}
@@ -27,7 +27,7 @@ priv fn definition(row:plasma.db.sqlite.RegisteredSchema)->std.json.Value fails 
 }
 priv fn view(row:plasma.db.sqlite.RegisteredSchema)->SchemaView fails {Error} {
     if !valid_name(row.name)||reserved(row.name)||row.version<1i64||row.version>99999i64||row.created_ms<0i64||row.created_ms>9223372036854i64 {fail Error.Corrupt}
-    SchemaView{id:schema_id(row.name,row.version),name:row.name.clone(),version:row.version,description:row.description.clone(),schema:definition(row)?,builtIn:false,by:.Some(row.by_actor_id.clone()),at:.Some(std.time.format_rfc3339(std.time.Timestamp{ns:row.created_ms*1000000i64}))}
+    SchemaView{id:schema_id(row.name,row.version),name:row.name.clone(),version:row.version,description:row.description.clone(),schema:definition(row)?,builtIn:false,by:.Some(row.by_actor_id.clone()),at:.Some(plasma.schemas.rfc3339_ms(row.created_ms))}
 }
 priv fn list_in(s:plasma.db.sqlite.Scope,a:Access,rid:str)->Listing needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     let _=plasma.workspaces.consume(context(s,a,rid)?,"schema.read",plasma.workspaces.workspace_target(s)?)?
@@ -42,9 +42,9 @@ pub fn list(a:Access,rid:str,ws:str)->Listing needs {sql.Db} fails {Error,plasma
 pub fn get(a:Access,rid:str,ws:str,id:str)->Lookup needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope|->Lookup{
         let _=plasma.workspaces.consume(context(s,a,rid)?,"schema.read",plasma.workspaces.workspace_target(s)?)?
-        let .Some(named)=parse_id(id) else {fail Error.InvalidId}
+        let .Some(named)=parse_id(id) else {fail Error.Detailed{status:400u16,code:"invalid_schema_id",message:"${id} doesn't name a schema: one is name@version, like sandbox@1"}}
         if builtin(named.name,named.version) is .Some(b) {return Lookup{schema:built_view(b)}}
-        let .Some(row)=plasma.db.sqlite.schema_version(s,named.name,named.version)? else {fail Error.NotFound}
+        let .Some(row)=plasma.db.sqlite.schema_version(s,named.name,named.version)? else {fail Error.Detailed{status:404u16,code:"schema_not_found",message:"schema not found: ${id}"}}
         Lookup{schema:view(row)?}
     })?
 }
@@ -60,16 +60,26 @@ priv fn write_schema<T>(a:Access,ws:str,body:|plasma.db.sqlite.Scope|->T from {b
 pub fn create(a:Access,rid:str,ws:str,input:Input)->Creation needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,sql.Error,plasma.db.sqlite.Error} {
     write_schema(a,ws,|s:plasma.db.sqlite.Scope|->Creation{
         let actor=plasma.workspaces.consume(context(s,a,rid)?,"schema.create",plasma.workspaces.workspace_target(s)?)?
-        if !valid_name(input.name)||input.version<1i64||input.version>99999i64 {fail Error.InvalidRequest}
-        if input.description is .Some(text) {if !valid_description(text) {fail Error.InvalidRequest}}
-        if reserved(input.name) {fail Error.ReservedSchema}
-        if !input.schema.is_object() {fail Error.InvalidRequest}
-        if !valid_definition(input.schema) {fail Error.InvalidSchema}
+        if !valid_name(input.name) {fail Error.Detailed{status:400u16,code:"invalid_request",message:"name: a schema name is up to 80 lowercase letters, numbers, and ._-, starting with a letter"}}
+        if input.version<1i64 {fail Error.Detailed{status:400u16,code:"invalid_request",message:"version: a schema version starts at 1"}}
+        if input.version>99999i64 {fail Error.Detailed{status:400u16,code:"invalid_request",message:"version: a schema version is at most 99,999"}}
+        if input.description is .Some(text) {
+            if text=="" {fail Error.Detailed{status:400u16,code:"invalid_request",message:"description: a schema description is at least 1 character"}}
+            if !valid_description(text) {
+                let b:[u8]=text;let zero=false;for c in b {if c==0u8 {zero=true}}
+                if zero {fail Error.Detailed{status:400u16,code:"invalid_request",message:"a description has a NUL character or a lone surrogate"}}
+                fail Error.Detailed{status:400u16,code:"invalid_request",message:"description: a schema description is at most 2,000 characters"}
+            }
+        }
+        if reserved(input.name) {fail Error.Detailed{status:409u16,code:"reserved_schema",message:"${input.name} is a built-in schema: register yours under another name"}}
+        if !input.schema.is_object() {fail Error.Detailed{status:400u16,code:"invalid_request",message:"schema: a schema is a JSON object"}}
+        if definition_problem(input.schema) is .Some(problem) {fail Error.Detailed{status:400u16,code:"invalid_schema",message:problem}}
         if plasma.db.sqlite.schema_version(s,input.name,input.version)? is .Some(row) {
-            if row.description!=input.description||!same(definition(row)?,input.schema) {fail Error.Immutable}
+            let differs=if !same(definition(row)?,input.schema) {"definition"} else if row.description!=input.description {"description"} else {""}
+            if differs!="" {fail Error.Detailed{status:409u16,code:"schema_immutable",message:"${schema_id(input.name,input.version)} is registered with another ${differs}, and a version never changes: register a new version"}}
             return Creation{schema:view(row)?,created:false}
         }
-        if plasma.db.sqlite.schema_version_count(s)?>=500i64 {fail Error.TooManySchemas}
+        if plasma.db.sqlite.schema_version_count(s)?>=500i64 {fail Error.Detailed{status:400u16,code:"too_many_schemas",message:"a board registers at most 500 schema versions"}}
         let row=plasma.db.sqlite.insert_schema_version(s,input.name,input.version,input.description,input.schema.encode(),actor.actor_id)?
         Creation{schema:view(row)?,created:true}
     })?
@@ -79,13 +89,20 @@ pub fn create(a:Access,rid:str,ws:str,input:Input)->Creation needs {sql.Db} fail
 // workspace's schema; ordinary text has no registry access or side effects.
 pub fn validate_text(s:plasma.db.sqlite.Scope,text:str) needs {sql.Db} fails {Error,sql.Error} {
     for found in find_blocks(text) {
-        let .Some(block)=found.block else {fail Error.InvalidBlock}
-        if builtin(block.schema,block.version).is_some() {
-            if !valid_builtin_value(block.schema,block.version,block.data) {fail Error.InvalidBlock}
-        } else {
-            let .Some(row)=plasma.db.sqlite.schema_version(s,block.schema,block.version)? else {fail Error.NotFound}
-            if !valid_value(definition(row)?,block.data) {fail Error.InvalidBlock}
+        let fid=found.id.clone()
+        let .Some(block)=found.block else {
+            let problem=(found.problem??"invalid block").clone()
+            fail Error.Detailed{status:400u16,code:"invalid_block",message:problem}
         }
+        let problem:Option<str>=if builtin(block.schema,block.version) is .Some(b) {
+            value_problem(b.definition,block.data)
+        } else {
+            let .Some(row)=plasma.db.sqlite.schema_version(s,block.schema,block.version)? else {
+                fail Error.Detailed{status:400u16,code:"schema_not_found",message:"the ${fid} block names a schema this board doesn't have"}
+            }
+            value_problem(definition(row)?,block.data)
+        }
+        if problem is .Some(detail) {fail Error.Detailed{status:400u16,code:"invalid_block",message:"the ${fid} block doesn't match its schema: ${detail}"}}
     }
 }
 

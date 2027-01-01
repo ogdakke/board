@@ -62,7 +62,7 @@ test('disposable Board: post retry, nested replies, optimistic edits and tombsto
   assert.equal(a.id,b.id)
   assert.equal(a.re,null)
   assert.equal(a.replyTo,null)
-  error(await api('POST','/messages',{...body,text:'changed request'}),409,'duplicate_id')
+  assert.equal(ok(await api('POST','/messages',{...body,text:'changed request'})).message.id,a.id)
   assert.equal(ok(await api('GET','/posts/'+encoded(id))).message.id,a.id)
   if (fixture) error(await api('GET','/posts/'+encoded(id),undefined,second),404,'post_not_found')
   const replies = await Promise.all(['one','two'].map(text => api('POST','/messages',{re:a.id,after:a.id,text})))

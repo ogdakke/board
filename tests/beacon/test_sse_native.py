@@ -199,7 +199,7 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 def db_query(sql, params=()):
                     with sqlite3.connect(sqlite_path, timeout=5) as c:
                         return c.execute(sql, params).fetchall()
-            with bench.process([binary, "serve"], root, env, port, 60, grace=25) as (proc, *_):
+            with bench.serve(binary, root, env, port, 60, grace=25) as (proc, *_, port, origin):
                 owner = bench.Browser(port)
                 base, _ = owner.login(proof, 60)
                 ws = base.rsplit("/", 1)[1]
@@ -239,7 +239,10 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 owner_stream = Stream(port, base + "/events/stream", owner_cookie)
                 assert owner_stream.status == 200
                 assert owner_stream.content_type.startswith("text/event-stream")
-                assert "no-store" in owner_stream.cache_control and "Cookie" in owner_stream.vary
+                assert owner_stream.cache_control == "no-store, no-transform", owner_stream.cache_control
+                assert owner_stream.headers.get("x-accel-buffering") == "no", owner_stream.headers
+                assert owner_stream.headers.get("content-encoding") is None, owner_stream.headers
+                assert "Cookie" in owner_stream.vary
                 member_stream = Stream(port, base + "/events/stream", member_cookie)
                 assert member_stream.status == 200
                 msg = owner.json_call(base + "/messages", "POST",

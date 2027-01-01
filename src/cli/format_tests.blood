@@ -18,6 +18,10 @@ priv fn ftest_values(v: std.json.Value)->Vec<std.json.Value> {
     out
 }
 
+priv fn ftest_opt_str(v: std.json.Value)->Option<str> {
+    if v.is_str() { .Some(v.as_str()??"") } else { .None }
+}
+
 test "CLI format golden outputs match pinned Board bytes" {
     provide { std.sys.SystemFs, std.sys.SystemStdio } {
     let bytes=std.sys.Fs.read_regular_bounded("tests/atlas/cli_format_golden.json", 4_000_000u64)?
@@ -159,5 +163,94 @@ test "CLI format JS object key order for labels and reactions" {
             std.sys.Stdio.write_err_bytes("keyorder mismatch\n--- got ---\n${got}\n--- expected ---\n${expected}\n")?
         }
         assert got==expected
+    }
+}
+
+test "CLI path formatter human and JSON outputs match pinned Board bytes" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let bytes=std.sys.Fs.read_regular_bounded("tests/atlas/cli_format_paths.json", 16_000_000u64)?
+        let source=std.text.from_utf8_slice(bytes.view_of())?
+        let root=(try std.json.Value.parse(source)).ok() ?? std.json.Value.Null
+        assert root.is_object()
+        let failures=0u64
+        let human=ftest_values(get(root,"human"))
+        for i in 0u64..human.len() {
+            let c=human[i]
+            let name=bjson_str(c,"name","")
+            let fname=bjson_str(c,"fn","")
+            let input=get(c,"input")
+            let expected=bjson_str(c,"expected","")
+            let got=""
+            if fname=="post" {
+                got=bfmt_post_human(get(input,"message"),ftest_values(get(input,"mentions")))
+            } else if fname=="taskOutcome" {
+                got=bfmt_task_done_human(bjson_str(input,"id",""),bjson_str(input,"outcome",""))
+            } else if fname=="taskUnchanged" {
+                got=bfmt_task_unchanged_human(bjson_str(input,"id",""),bjson_str(input,"from",""))
+            } else if fname=="taskAssign" {
+                got=bfmt_task_assign_human(bjson_str(input,"id",""),ftest_opt_str(get(input,"profile")))
+            } else if fname=="taskNeeds" {
+                got=bfmt_task_needs_human(bjson_str(input,"id",""),get(input,"needs"))
+            } else if fname=="scheduleCancel" {
+                got=bfmt_schedule_cancel_human(get(input,"schedule"),bjson_bool(input,"canceled",false))
+            } else if fname=="boards" {
+                got=bfmt_boards(get(input,"listed"))
+            } else if fname=="typingStart" {
+                got=bfmt_typing_start_human()
+            } else if fname=="typing" {
+                got=bfmt_typing(ftest_values(get(input,"typing")))
+            } else if fname=="explain" {
+                got=bfmt_explanation_line(get(input,"answer"),ftest_opt_str(get(input,"subject")),ftest_opt_str(get(input,"kind")))
+            } else if fname=="hooks" {
+                got=bfmt_hooks(ftest_values(get(input,"rows")))
+            } else if fname=="hookNoop" {
+                got=""
+            } else {
+                got="UNKNOWN ${fname}"
+            }
+            if got!=expected {
+                std.sys.Stdio.write_err_bytes("path human mismatch: ${name}\n--- got ---\n${bfmt_take_chars(got,700)}\n--- expected ---\n${bfmt_take_chars(expected,700)}\n")?
+                failures+=1u64
+            }
+        }
+        let js=ftest_values(get(root,"json"))
+        for i in 0u64..js.len() {
+            let c=js[i]
+            let name=bjson_str(c,"name","")
+            let fname=bjson_str(c,"fn","")
+            let input=get(c,"input")
+            let expected=bjson_str(c,"expected","")
+            let got=""
+            if fname=="postResult" {
+                got=std.json.encode(bfmt_post_result(get(input,"message"),ftest_values(get(input,"mentions"))))
+            } else if fname=="taskResult" {
+                got=std.json.encode(bfmt_task_result(get(input,"task"),bjson_str(input,"outcome",""),.None))
+            } else if fname=="taskUnchangedResult" {
+                got=std.json.encode(bfmt_task_unchanged_result(get(input,"task")))
+            } else if fname=="taskAssignResult" {
+                got=std.json.encode(bfmt_task_assign_result(get(input,"task"),ftest_opt_str(get(input,"profile"))))
+            } else if fname=="taskNeedsResult" {
+                got=std.json.encode(bfmt_task_needs_result(get(input,"task")))
+            } else if fname=="scheduleCancelResult" {
+                got=std.json.encode(bfmt_schedule_cancel_result(get(input,"schedule"),bjson_bool(input,"canceled",false)))
+            } else if fname=="typingStartResult" {
+                got=std.json.encode(bfmt_typing_start_result(get(input,"targets")))
+            } else if fname=="explainResult" {
+                got=std.json.encode(bfmt_explanation_result(get(input,"explanation")))
+            } else if fname=="boardsResult" {
+                got=std.json.encode(get(input,"listed"))
+            } else if fname=="hooksResult" {
+                got=std.json.encode(bfmt_hooks_result(ftest_values(get(input,"rows"))))
+            } else if fname=="hookNoop" {
+                got=""
+            } else {
+                got="UNKNOWN ${fname}"
+            }
+            if got!=expected {
+                std.sys.Stdio.write_err_bytes("path json mismatch: ${name}\n--- got ---\n${bfmt_take_chars(got,700)}\n--- expected ---\n${bfmt_take_chars(expected,700)}\n")?
+                failures+=1u64
+            }
+        }
+        assert failures==0u64
     }
 }

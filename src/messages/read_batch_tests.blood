@@ -1,0 +1,52 @@
+namespace plasma.messages
+
+priv fn rb_test_ctx() -> plasma.auth.policy.AuthContext {
+    plasma.auth.policy.AuthContext{
+        available:true,transaction_id:"t",request_id:"r",now:0i64,expected_audience:"a",
+        transport:plasma.auth.policy.Transport.Browser,principal:.None,credential:.None,user:.None,
+        membership:.None,service:.None,grant:.None,
+        board_access:plasma.auth.policy.BoardAccess{workspace_id:"w",admitted:true,lines:[]},
+        allow_workspace_create:false,can:.None,
+    }
+}
+
+priv fn rb_seed() needs {sql.Db} fails {sql.Error} {
+    for s in plasma.db.sqlite.initial_schema() {sql.exec_script(s)?}
+    sql.exec_script("INSERT INTO workspaces(workspace_id,slug,display_name,created_ms) VALUES('w','w','W',0)")?
+    sql.exec_script("INSERT INTO stream_heads(workspace_id,last_seq,retention_floor,last_wall_ms) VALUES('w',0,0,0)")?
+}
+
+// A restricted channel row the caller has no explicit access to must never be
+// projected, even if it somehow reached batch_view with a stale/forged mark.
+test "unreadable restricted channel row cannot reach batch_view" {
+    provide {std.sys.Host,sql.sqlite.Memory} {
+        rb_seed()?
+        let ch=plasma.db.sqlite.Channel{channel_id:"secret",path:"secret",created_ms:1i64,visibility:"restricted"}
+        let auth_channels=Map.new<str,plasma.db.sqlite.Channel>()
+        auth_channels.insert("secret",ch.clone())
+        let authorized=Map.new<str,bool>()
+        authorized.insert("m1",true)
+        let auth=PageAuth{ctx:rb_test_ctx(),ws:"w",workspace_exists:true,channels:auth_channels,allowed:Map.new<str,bool>(),authorized:authorized}
+        let data_channels=Map.new<str,plasma.db.sqlite.Channel>()
+        data_channels.insert("secret",ch.clone())
+        let actors=Map.new<str,plasma.db.sqlite.Actor>()
+        let actor=plasma.db.sqlite.Actor{actor_id:"a1",kind:"human",user_id:.None,handle:"a1",display_name:"A1",avatar:.None,active:true}
+        actors.insert("a1",actor.clone())
+        let data=PageData{
+            channels:data_channels,allowed:Map.new<str,bool>(),actors:actors,human_actors:Map.new<str,plasma.db.sqlite.Actor>(),
+            unsynced:Map.new<str,bool>(),reactions:Map.new<str,Vec<plasma.db.sqlite.MessageReaction>>(),
+            labels:Map.new<str,Vec<plasma.db.sqlite.MessageLabel>>(),attachments:Map.new<str,Vec<plasma.db.sqlite.Attachment>>(),
+            tasks:Map.new<str,plasma.db.sqlite.Task>(),setters:Map.new<str,plasma.db.sqlite.PageTaskSetters>(),
+            deps:Map.new<str,Vec<plasma.db.sqlite.PageDependency>>(),dep_messages:Map.new<str,plasma.db.sqlite.Message>(),
+            dep_tasks:Map.new<str,plasma.db.sqlite.Task>(),schemas:Map.new<str,plasma.db.sqlite.RegisteredSchema>(),
+        }
+        let m=plasma.db.sqlite.Message{message_id:"m1",channel_id:"secret",thread_id:"th1",root_id:.None,reply_to_id:.None,actor_id:"a1",credential_id:"c1",grant_id:.None,on_behalf_of_user_id:.None,text:"top secret",created_ms:1i64,edited_ms:.None,deleted:false,version:1i64,revision:1i64}
+        let rejected=plasma.db.sqlite.read("w",|scope:plasma.db.sqlite.Scope| -> bool {
+            try {let _=batch_view(scope,auth,data,m,reaction_budget())?;false} catch {
+                plasma.auth.policy.AuthError.NotFound=>true,
+                e=>fail e,
+            }
+        })?
+        assert rejected
+    }
+}

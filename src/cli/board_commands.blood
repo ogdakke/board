@@ -780,11 +780,7 @@ priv fn bprint_message(ctx: BCtx, written: std.json.Value, mentions: Vec<std.jso
     let message=get(written,"message")
     let noted=bmention_lines(ctx.json,mentions.clone())
     if ctx.json {
-        let o=std.json.object()
-        o.push("message",message)
-        o.push("outcome",text("posted"))
-        if mentions.len()>0u64 { o.push("mentions",blist(mentions.clone())) }
-        bprint_json_warnings(bmerge_warnings(ctx,noted.1.clone()), o.finish())
+        bprint_json_warnings(bmerge_warnings(ctx,noted.1.clone()), bfmt_post_result(message,mentions.clone()))
     } else {
         bwrite_raw("${bfmt_post_human(message,mentions.clone())}\n")
     }
@@ -792,10 +788,7 @@ priv fn bprint_message(ctx: BCtx, written: std.json.Value, mentions: Vec<std.jso
 priv fn bprint_done(ctx: BCtx, id: str, outcome: str, mentions: Vec<std.json.Value>) needs {std.sys.Stdio} {
     let noted=bmention_lines(ctx.json,mentions.clone())
     if ctx.json {
-        let o=std.json.object()
-        let m=std.json.object(); m.push("id",text(id)); o.push("message",m.finish()); o.push("outcome",text(outcome))
-        if mentions.len()>0u64 { o.push("mentions",blist(mentions.clone())) }
-        bprint_json_warnings(bmerge_warnings(ctx,noted.1.clone()), o.finish())
+        bprint_json_warnings(bmerge_warnings(ctx,noted.1.clone()), bfmt_done_result(id,outcome,mentions.clone()))
     } else {
         bwrite_raw("${bfmt_done_human(id,outcome,mentions.clone())}\n")
     }
@@ -811,7 +804,8 @@ priv fn bmessage_body(ctx: BCtx, target_is_reply: bool, reply_id: str)->std.json
 fn bcmd_post(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     if words.len()<2u64 { fail bf_usage("Missing the channel or message to post to.", "missing_arguments") }
     let target=words[1].clone()
-    if words.len()>3u64 { fail bf_usage("post takes one text, and ${words[3]} is one too many. Quote the whole message as one argument: it has no title.", "invalid_arguments") }
+    let post_first: Option<str>=if words.len()>3u64 { .Some(words[3].clone()) } else { .None }
+    match bfmt_one_text_failure("post", target.clone(), post_first, bflag(flags,"schema")) { .Some(f)=>fail f, .None=>{} }
     let ctx=bconnect(typed,flags)?
     let reply=bis_message_ref(target)
     if !reply && bflag_has(flags,"after") { fail bf_usage("Can't use --after on a new thread. It's for replies: the thread's newest message.", "invalid_arguments") }
@@ -834,18 +828,21 @@ fn bcmd_post(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     0u8
 }
 fn bcmd_reply(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let raw_target=if words.len()>1u64 { words[1].clone() } else { "" }
     let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
-    if words.len()>3u64 { fail bf_usage("reply takes one text, and ${words[3]} is one too many. Quote the whole message as one argument: it has no title.", "invalid_arguments") }
-    let ctx=bconnect(typed,flags)?
-    if bflag_all(flags,"attach").len()>0u64 { fail bf_class("usage","not_available","Attachments aren't wired in this CLI build yet.") }
+    let reply_first: Option<str>=if words.len()>3u64 { .Some(words[3].clone()) } else { .None }
+    match bfmt_one_text_failure("reply", raw_target, reply_first, bflag(flags,"schema")) { .Some(f)=>fail f, .None=>{} }
+    let ctx0=bcontext(typed,flags)?
     let arg: Option<str>=if words.len()>2u64 { .Some(words[2].clone()) } else { .None }
-    let said=bcontent(ctx,arg,bflag_all(flags,"attach").len()>0u64,flags)?
+    let said=bcontent(ctx0,arg,bflag_all(flags,"attach").len()>0u64,flags)?
+    if bflag_all(flags,"attach").len()>0u64 { fail bf_class("usage","not_available","Attachments aren't wired in this CLI build yet.") }
     let body=std.json.object()
     body.push("re",text(id)); body.push("text",text(said.clone()))
     match bflag(flags,"after") { .Some(a)=>{ body.push("after",text(std.text.strip_prefix(a,"#")??a)) }, .None=>{} }
     if bflag_all(flags,"label").len()>0u64 { body.push("labels",blabels_json(blabels_map(bflag_all(flags,"label"))?)) }
     if bflag_bool(flags,"no-sync") { body.push("noSync",.Bool{value:true}) }
     match bflag(flags,"idempotency-key") { .Some(k)=>{ body.push("id",text(k)) }, .None=>{} }
+    let ctx=bauth(ctx0)?
     let made=bcall(ctx,"POST","/messages","",body.finish(),true,"reply to #${id}")?
     bprint_message(ctx,made,bmentions_result(made))
     0u8
@@ -854,8 +851,10 @@ fn bcmd_reply(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
 // ---------- edit / delete / react / label ----------
 
 fn bcmd_edit(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    let raw_target=if words.len()>1u64 { words[1].clone() } else { "" }
     let id=bmessage_id(if words.len()>1u64 {.Some(words[1].clone())} else {.None},"message ID")?
-    if words.len()>3u64 { fail bf_usage("edit takes one text, and ${words[3]} is one too many. Quote the whole message as one argument: it has no title.", "invalid_arguments") }
+    let edit_first: Option<str>=if words.len()>3u64 { .Some(words[3].clone()) } else { .None }
+    match bfmt_one_text_failure("edit", raw_target, edit_first, bflag(flags,"schema")) { .Some(f)=>fail f, .None=>{} }
     let ctx=bconnect(typed,flags)?
     let arg: Option<str>=if words.len()>2u64 { .Some(words[2].clone()) } else { .None }
     let said=bcontent(ctx,arg,false,flags)?
