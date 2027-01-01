@@ -9,6 +9,8 @@ pub struct SearchIdentity {
     pub exact_only:bool,
     pub alias_id:str,
     pub alias_handle:str,
+    pub terms:Vec<str>,
+    pub prefixes:Vec<str>,
 }
 pub struct SearchCriteria {
     pub text_lower:Option<str>,
@@ -39,22 +41,33 @@ pub struct SearchThreadRow {
 priv fn author_matches(f:Option<SearchIdentity>)->sql.Query {
     let .Some(a)=f else {return sql"1=1"}
     if a.exact_only {return sql"hit.actor_id=${a.value}"}
-    // Actor IDs are opaque and exact. Handles are ASCII. Never infer
-    // profile ownership/ancestry from an arbitrary lexical string prefix.
-    sql"hit.actor_id IN (SELECT actor_id FROM actors WHERE actor_id=${a.value} OR lower(handle)=${a.lower})"
+    // Pinned Board whoIs: exact actor ID/handle, and with '/' descendants
+    // by principal ID prefix (+), profile ID prefix (/), or handle prefix.
+    let exact=sql"actor_id=${a.value} OR lower(handle)=${a.lower}"
+    if !a.under {return sql"hit.actor_id IN (SELECT actor_id FROM actors WHERE $exact)"}
+    let below=sql"substr(actor_id,1,length(${a.value})+1)=${a.value}||'+' OR substr(actor_id,1,length(${a.value})+1)=${a.value}||'/' OR substr(lower(handle),1,length(${a.lower})+1)=${a.lower}||'/'"
+    sql"hit.actor_id IN (SELECT actor_id FROM actors WHERE ($exact) OR ($below))"
 }
 priv fn mentions_match(scope:Scope,f:Option<SearchIdentity>)->sql.Query needs {sql.Db} {
     let .Some(a)=f else {return sql"1=1"}
     let ws=scope.workspace_id
-    let exact=sql"(term=${a.value} OR (${a.alias_id}<>'' AND term=${a.alias_id}))"
-    let typed=if a.exact_only && a.alias_handle=="" {sql"1=0"} else {sql"(term=${a.lower} OR (${a.alias_handle}<>'' AND term=${a.alias_handle}))"}
-    // Trailing slash applies to literal prose mentions, not permission
-    // inheritance. No actor-directory membership or hidden aliases exposed.
-    if a.under {
-        exact=sql"($exact OR substr(term,1,length(${a.value})+1)=${a.value}||'/' OR (${a.alias_id}<>'' AND substr(term,1,length(${a.alias_id})+1)=${a.alias_id}||'/'))"
-        if !a.exact_only || a.alias_handle!="" {typed=sql"($typed OR substr(term,1,length(${a.lower})+1)=${a.lower}||'/' OR (${a.alias_handle}<>'' AND substr(term,1,length(${a.alias_handle})+1)=${a.alias_handle}||'/'))"}
+    if a.terms.len()==0u64 && a.prefixes.len()==0u64 {return sql"1=0"}
+    let any=sql"1=0"
+    for term in a.terms.view_of() {any=sql"($any OR term=$term)"}
+    for prefix in a.prefixes.view_of() {
+        let no_colon=if sql.Db.dialect()==.Postgres {
+            sql"strpos(substr(term,length(${prefix})+1),':')=0"
+        } else {
+            sql"instr(substr(term,length(${prefix})+1),':')=0"
+        }
+        let pb:[u8]=prefix
+        if pb[pb.len-1u64]==43u8 {
+            any=sql"($any OR substr(term,1,length(${prefix}))=${prefix})"
+        } else {
+            any=sql"($any OR (substr(term,1,length(${prefix}))=${prefix} AND $no_colon))"
+        }
     }
-    sql"hit.message_id IN (SELECT message_id FROM search_mentions WHERE workspace_id=$ws AND ((exact=${db_bool(true)} AND $exact) OR (exact=${db_bool(false)} AND $typed)))"
+    sql"hit.message_id IN (SELECT message_id FROM search_mentions WHERE workspace_id=$ws AND ($any))"
 }
 priv fn labels_match(scope:Scope,wants:Vec<LabelMatch>)->sql.Query {
     let ws=scope.workspace_id

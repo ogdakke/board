@@ -141,8 +141,8 @@ def exercise(browser,base,root,pg):
     assert status('/workspaces/'+foreign+'/threads?text=needle',404)==status('/workspaces/'+secrets.token_urlsafe(32)+'/threads?text=needle',404)
     # Existing task and attachment projections must remain real inside search.
     header={**browser.headers(True),'Content-Type':'application/octet-stream','X-Board-Channel':'bulk-0502','X-Board-Filename':'probe.bin'}
-    code,raw,_=bench.request(browser.port,base+'/attachments','POST',b'private attachment proof',header,30);assert code==200
-    attachment=json.loads(raw)
+    code,raw,_=bench.request(browser.port,base+'/attachments','POST',b'private attachment proof',header,30);assert code==201
+    attachment=json.loads(raw)['attachment']
     linked=browser.json_call(base+'/messages','POST',{'channel':'bulk-0502','text':'attachmentsearch','attachments':[attachment['id']]})['message']
     assert search('attachmentsearch')['threads'][0]['message']['attachments']==[attachment]
     task=browser.json_call(base+'/tasks','POST',{'channel':'bulk-0502','text':'tasksearch'})['task']
