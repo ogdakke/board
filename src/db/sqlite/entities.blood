@@ -325,6 +325,10 @@ pub fn remove_reaction(scope:Scope,id:str,emoji:str,actor_id:str) -> bool needs 
     let ws=scope.workspace_id
     execute(scope,sql"DELETE FROM reactions WHERE workspace_id=$ws AND message_id=$id AND emoji=$emoji AND actor_id=$actor_id")? == 1
 }
+pub fn has_reaction(scope:Scope,id:str,emoji:str,actor_id:str) -> bool needs { sql.Db } fails { sql.Error } {
+    let ws=scope.workspace_id
+    scalar<i64>(scope.transaction_id,sql"SELECT count(*) FROM reactions WHERE workspace_id=$ws AND message_id=$id AND emoji=$emoji AND actor_id=$actor_id")? > 0i64
+}
 
 pub fn set_label(scope:Scope,id:str,key:str,value:str) -> bool needs { sql.Db } fails { sql.Error } {
     let ws=scope.workspace_id

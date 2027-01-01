@@ -15,6 +15,11 @@ pub struct EventState {
     pub version:i64,pub revision:i64,pub deleted:bool,pub edited_ms:Option<i64>,
     pub labels:Vec<LabelState>,pub before:Vec<LabelState>,pub task:Option<TaskState>,
     pub emoji:Option<str>,pub removed:bool,
+    // Feed filtering at event time, for Board's text/mentions rules on `last`.
+    // `text` is the text after this event and `before_text` the text before an
+    // edit; only text-changing events carry them, and deletion scrubs them.
+    pub text:Option<str>=.None,pub before_text:Option<str>=.None,
+    pub text_hash:Option<u64>=.None,
 }
 
 pub fn label_states(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message) -> Vec<LabelState> needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error} {
@@ -24,13 +29,21 @@ pub fn label_states(scope:plasma.db.sqlite.Scope,m:plasma.db.sqlite.Message) -> 
     out
 }
 // Same transaction as the event itself, so there is never one without the other.
-pub fn record_state(scope:plasma.db.sqlite.Scope,seq:i64,id:str,before:Vec<LabelState>,emoji:Option<str>,removed:bool) needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,Error} {
+pub fn record_state(scope:plasma.db.sqlite.Scope,seq:i64,id:str,before:Vec<LabelState>,emoji:Option<str>,removed:bool,text:Option<str>,before_text:Option<str>) needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,Error} {
     let .Some(m)=plasma.db.sqlite.message(scope,id)? else {fail Error.Integrity}
     let task:Option<TaskState>=if plasma.db.sqlite.task(scope,id)? is .Some(t) {
         let needs:Vec<str>=[]
         for d in plasma.db.sqlite.dependencies(scope,id)? {needs.push(d.depends_on_id.clone())}
         .Some(TaskState{state:t.state.clone(),assigned:t.assigned_actor_id.clone(),needs,epoch:t.epoch,claim_actor:t.claim_actor_id.clone(),claim_until_ms:t.claim_until_ms,blocked:t.blocked_kind.clone(),reason:t.reason.clone(),result:t.result.clone()})
     } else {.None}
-    let state=EventState{version:m.version,revision:m.revision,deleted:m.deleted,edited_ms:m.edited_ms,labels:label_states(scope,m)?,before:before.clone(),task,emoji:emoji.clone(),removed}
+    let state=EventState{version:m.version,revision:m.revision,deleted:m.deleted,edited_ms:m.edited_ms,labels:label_states(scope,m)?,before:before.clone(),task,emoji:emoji.clone(),removed,text:text.clone(),before_text:before_text.clone(),text_hash:.Some(std.hash.fnv1a(m.text))}
     plasma.db.sqlite.insert_event_state(scope,seq,std.json.encode(state))?
+}
+// Deleted messages leave no text in their event history.
+pub fn scrub_text(scope:plasma.db.sqlite.Scope,id:str) needs {sql.Db} fails {sql.Error,plasma.db.sqlite.Error,Error} {
+    for row in plasma.db.sqlite.message_event_states(scope,id)? {
+        let state=try {std.json.decode<EventState>(row.state_json)?} catch {_=>fail Error.Integrity}
+        let clear=EventState{version:state.version,revision:state.revision,deleted:state.deleted,edited_ms:state.edited_ms,labels:state.labels,before:state.before,task:state.task,emoji:state.emoji,removed:state.removed,text:.None,before_text:.None,text_hash:.None}
+        plasma.db.sqlite.update_event_state(scope,row.seq,std.json.encode(clear))?
+    }
 }

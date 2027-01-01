@@ -17,10 +17,13 @@ import providers as fixtures
 
 
 class Team:
-    def __init__(self, browser, base, origin):
+    def __init__(self, browser, base, origin, sql_exec):
         self.browser = browser
         self.base = base
         self.origin = origin
+        self.ws = base.rsplit("/", 1)[1]
+        self.actor = browser.json_call("/api/session")["actor"]["id"]
+        self.sql_exec = sql_exec
 
     def call(self, route, method="GET", body=None):
         return self.browser.call(route, method, body, 30)
@@ -95,10 +98,22 @@ def fresh_team(binary, venv, revision, scratch, providers, pg_native, backend):
             }
             bench.operator(binary, "migrate", root, env, 60)
             proof = bench.operator(binary, "bootstrap-owner", root, env, 60).decode().strip()
+            if backend == "postgres":
+                import psycopg
+                def sql_exec(statement, params=()):
+                    with psycopg.connect(db_env["BOARD_DB_URL"], autocommit=True) as conn:
+                        conn.execute(statement.replace("?", "%s"), params)
+            else:
+                import sqlite3
+                sqlite_path = root / "data" / "board.sqlite3"
+                def sql_exec(statement, params=()):
+                    with sqlite3.connect(sqlite_path, timeout=5) as conn:
+                        conn.execute(statement, params)
+                        conn.commit()
             with bench.process([binary, "serve"], root, env, port, 60, grace=25):
                 owner = bench.Browser(port)
                 base, _ = owner.login(proof, 60)
-                yield Team(owner, base, origin)
+                yield Team(owner, base, origin, sql_exec)
 
 
 def posted_texts(events):
@@ -246,6 +261,59 @@ def case_inherited_property_names_are_safe(t):
     assert sets and all(s == {} for s in sets), sets
 
 
+def case_last_counts_first_then_projects(t):
+    mid = t.post("dev", "counted")["id"]
+    t.react(mid, "eyes")
+    t.react(mid, "tada")
+    t.react(mid, "eyes", remove=True)
+    page = t.events(all="true", last=2)
+    assert len(page["events"]) == 1, [(e["type"], e["payload"].get("emoji")) for e in page["events"]]
+    assert page["events"][0]["type"] == "reaction.added"
+    assert page["events"][0]["payload"]["emoji"] == "party"
+
+
+def case_text_filter_old_matched_new_does_not(t):
+    mid = t.post("dev", "old token")["id"]
+    t.edit(mid, "new phrase")
+    page = t.events(text="old", last=10)
+    kinds = [e["type"] for e in page["events"]]
+    assert kinds == ["message.edited"], kinds
+    assert page["events"][0]["message"]["id"] == mid
+    assert page["events"][0]["message"]["text"] == "new phrase"
+
+
+def case_text_filter_new_matches_old_did_not(t):
+    mid = t.post("dev", "old phrase")["id"]
+    t.edit(mid, "new token")
+    page = t.events(text="new", last=10)
+    kinds = [e["type"] for e in page["events"]]
+    assert kinds == ["message.edited"], kinds
+    assert page["events"][0]["message"]["id"] == mid
+    assert page["events"][0]["message"]["text"] == "new token"
+
+
+def case_reaction_presence_above_budget(t):
+    mid = t.post("dev", "many reactions")["id"]
+    fake_actor = "x" * 2048
+    t.sql_exec(
+        "INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",
+        (fake_actor, "agent", None, "fake", "Fake", None, True))
+    rows = [f"a{i:04d}" for i in range(90)]
+    sql = "INSERT INTO reactions(workspace_id,message_id,emoji,actor_id) VALUES " + ",".join("(?,?,?,?)" for _ in rows)
+    params = []
+    for emoji in rows:
+        params.extend((t.ws, mid, emoji, fake_actor))
+    t.sql_exec(sql, tuple(params))
+    t.react(mid, "eyes")
+    page = t.events(last=1)
+    assert len(page["events"]) == 1, page["events"]
+    event = page["events"][0]
+    assert event["type"] == "reaction.added"
+    assert event["payload"]["emoji"] == "eyes"
+    assert event["message"]["id"] == mid
+    assert "eyes" in event["message"]["reactions"]
+
+
 CASES = [
     ("newest_board_tree_channel", case_newest_board_tree_channel),
     ("continue_from_cursor_and_event", case_continue_from_cursor_and_event),
@@ -261,6 +329,10 @@ CASES = [
     ("removed_reaction_is_left_out", case_removed_reaction_is_left_out),
     ("lifted_task_hold_reason_is_left_out", case_lifted_task_hold_reason_is_left_out),
     ("inherited_property_names_are_safe", case_inherited_property_names_are_safe),
+    ("last_counts_first_then_projects", case_last_counts_first_then_projects),
+    ("text_filter_old_matched_new_does_not", case_text_filter_old_matched_new_does_not),
+    ("text_filter_new_matches_old_did_not", case_text_filter_new_matches_old_did_not),
+    ("reaction_presence_above_budget", case_reaction_presence_above_budget),
 ]
 
 
