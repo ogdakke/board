@@ -88,7 +88,7 @@ try {
     await until(()=>live.stream.count()>=1);
     // An envelope for a new message refreshes the open channel.
     live.addRoot("live-1","engineering","Live arrival\n\nDelivered over the event stream.");
-    live.stream.send(env("c1","message.created","engineering","live-1"));
+    live.stream.send(env("c1","message.created","opaque-channel-id-not-path","live-1"));
     await page.getByText("Live arrival").waitFor({timeout:5000});
     // A reset reopens the stream from its fresh cursor, and the refresh comes after that reopen.
     let opened=live.stream.count(),seen=threads();
@@ -107,7 +107,7 @@ try {
     await page.getByRole("link",{name:"Inbox",exact:true}).click();
     await page.getByRole("heading",{name:"Inbox",exact:true}).waitFor();
     seen=inboxes();
-    live.stream.send(env("c3","message.deleted","engineering","r2"));
+    live.stream.send(env("c3","message.deleted","opaque-channel-id-not-path","r2"));
     await until(()=>inboxes()>seen);
     // A closed session shows sign-in and does not reconnect.
     opened=live.stream.count();
@@ -307,6 +307,28 @@ try {
 // Keep the first-run empty workspace in the standard UI CI suite.
 await import("./channel-empty.mjs");
 
+// A stream that fails before its first open recovers with one refresh, so
+// writes made during the failed handshake are not missed.
+{
+  const boot=await makeFixture();
+  let bb;
+  try {
+    boot.stream.refuse(503);
+    bb=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
+    const page=await (await bb.newContext({viewport:{width:1280,height:850}})).newPage();
+    const errors=[];page.on("pageerror",e=>errors.push(e.message));
+    await page.goto(boot.origin+"/board/channel?workspace=w1&path=engineering");
+    await page.getByText("Release notes · Winter build",{exact:true}).waitFor();
+    await page.waitForTimeout(400);
+    const navs=await page.evaluate(()=>performance.getEntriesByType("navigation").length);
+    boot.addRoot("during-fail","engineering","Arrived during failed stream");
+    boot.stream.refuse(0);
+    await page.getByText("Arrived during failed stream",{exact:true}).waitFor({timeout:10000});
+    assert.equal(await page.evaluate(()=>performance.getEntriesByType("navigation").length),navs,"no reload for recovered stream refresh");
+    assert.deepEqual(errors,[],"no page errors during initial stream recovery");
+    console.log("PASS: a stream that failed before its first open refreshes once after recovery and shows writes made meanwhile.");
+  } finally {boot.stream.refuse(0);await bb?.close();await boot.close()}
+}
 
 // Ephemeral typing presence: snapshot updates the open thread, filters the
 // reader's own actor, and a non-empty reply draft announces presence.

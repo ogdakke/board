@@ -83,7 +83,7 @@ safe inline disposition, normalized names and empty-file refusal.
   requires Board's upload-start authority: an active member with
   `attachment:write` scope and `post` or `sync` somewhere in effective Board
   access, matching `packages/board/src/server/a2.ts:859-870` (and the Board
-  permission table in `packages/board/SPEC.md:828-829`). Before Keyring caller
+  permission table in `SPEC.md:828-829`). Before Keyring caller
   handling lands, `x-board-can` and `x-board-profile` are refused with 403
   `forbidden` on all three routes, as `/events` does. The signed `PUT` requires
   a body whose length equals the ticket size; a short or long body does not

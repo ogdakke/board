@@ -3,7 +3,7 @@ the real native modules on SQLite and PostgreSQL. No mocked authorization or
 simulated transitions; OAuth fixtures, A2 signed browser sessions and D1/D2
 stores are actual native paths.
 """
-import importlib.util, json, os, sys, unittest
+import hashlib, importlib.util, json, os, sys, unittest
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -167,7 +167,7 @@ class QueueBase(base):
         writer_task = create("writer", "writer task")
         writer_actor = writer_task["by"]
         self.assertTrue(writer_actor.endswith("+writer"), writer_actor)
-        self.assertEqual(writer_task["owner"], h["user"])
+        self.assertEqual(writer_task["owner"], h["actor"])
         self.assertEqual(writer_task["state"], "ready")
         # Sub-profile materializes writer ancestor as well; cancel its probe
         # task so it cannot take the later queue slot.
@@ -460,7 +460,7 @@ class QueueBase(base):
         # Principal owns all its profiles' tasks; a profile only its own.
         own = self.assert_ok(prof("profile_task_create", profile="own", path="general", text="own task"))["oauth"]
         self.assertEqual(own["by"], h["actor"] + "+own")
-        self.assertEqual(own["owner"], h["user"])
+        self.assertEqual(own["owner"], h["actor"])
         self.assertIsNone(prof("profile_task_manage", profile="own", task_id=own["id"], operation="assign", assigned=own["by"])["error"])
         for profile, tid, op, extra in (
             ("sibling", own["id"], "cancel", {"reason": "no"}),
@@ -475,6 +475,79 @@ class QueueBase(base):
         # Principal itself may change either.
         self.assertIsNone(prof("profile_task_manage", profile=None, task_id=own["id"], operation="assign", assigned=None)["error"])
         self.assertEqual(self.assert_ok(prof("profile_task_manage", profile=None, task_id=own["id"], operation="cancel", reason="done"))["oauth"]["state"], "canceled")
+
+    def test_mcp_create_claim_and_claim_ready_from_schema(self):
+        h, ws, g, ch, other = self.setup_m4()
+        tok = self.issue_scope(h, ws, g, m4.SCOPES)
+        claim_args = {"channel": "general", "text": "claimed on create", "idempotencyKey": "create-claim", "claim": True, "lease": 45, "token": "A" * 43}
+        made = self.ok(tok, "task_create", claim_args)
+        self.assertEqual((made["task"]["state"], made["task"]["claim"]["actor"]), ("claimed", self.agent))
+        proof = made["claim"]
+        self.assertEqual((proof["epoch"], proof["token"], proof["task"]["id"]), (made["task"]["epoch"], "A" * 43, made["task"]["id"]))
+        # Retrying the same supplied claim token recovers the same proof, as Board's claimed(id) does.
+        again = self.ok(tok, "task_create", claim_args)
+        self.assertTrue(again["replayed"])
+        self.assertEqual((again["task"]["id"], again["claim"]["epoch"], again["claim"]["token"]), (made["task"]["id"], proof["epoch"], proof["token"]))
+        done = self.ok(tok, "task_complete", {"id": made["task"]["id"], "epoch": proof["epoch"], "token": proof["token"], "result": "done"})
+        self.assertEqual((done["task"]["state"], done["task"]["result"]), ("completed", "done"))
+        # A generated token cannot be returned again on a retry that did not carry it; Board returns no claim then.
+        generated = self.ok(tok, "task_create", {"channel": "general", "text": "generated claim", "idempotencyKey": "create-generated", "claim": True, "lease": 45})
+        retried = self.ok(tok, "task_create", {"channel": "general", "text": "generated claim", "idempotencyKey": "create-generated", "claim": True, "lease": 45})
+        self.assertTrue(retried["replayed"])
+        self.assertEqual(retried["task"]["id"], generated["task"]["id"])
+        self.assertEqual(retried["task"]["state"], "claimed")
+        self.assertIsNone(retried["claim"])
+        self.ok(tok, "task_complete", {"id": generated["task"]["id"], "epoch": generated["claim"]["epoch"], "token": generated["claim"]["token"], "result": "done"})
+        plain = self.ok(tok, "task_create", {"channel": "general", "text": "not claimed", "idempotencyKey": "create-plain"})
+        self.assertNotIn("claim", plain)
+        self.assertEqual(self.ok(tok, "task_cancel", {"id": plain["task"]["id"], "reason": "done checking"})["task"]["state"], "canceled")
+        # A no-claim request keeps the pre-deploy digest (no claim field) and replays.
+        old = self.ok(tok, "task_create", {"channel": "general", "text": "legacy digest", "idempotencyKey": "legacy-key"})
+        fields = ["agent.task.create", "general", "legacy digest", "[]", "null"]
+        expected = hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
+        stored = self.sql("SELECT request_digest FROM idempotency WHERE actor_id=? AND operation='post.create' AND idempotency_key=?", (self.agent, "legacy-key"))
+        self.assertEqual(stored, [(expected,)])
+        self.assertEqual(self.ok(tok, "task_create", {"channel": "general", "text": "legacy digest", "idempotencyKey": "legacy-key"})["task"]["id"], old["task"]["id"])
+        self.ok(tok, "task_cancel", {"id": old["task"]["id"], "reason": "done checking"})
+        bad_lease = self.rpc(tok, "tools/call", name="board_task_create", arguments={"channel": "general", "text": "bad lease", "idempotencyKey": "create-bad-lease", "claim": True, "lease": 5})
+        self.assertEqual(bad_lease["error"]["code"], -32602)
+        self.denied(tok, "task_create", {"channel": "general", "text": "lease without claim", "idempotencyKey": "create-lease-no-claim", "lease": 60}, "invalid_request")
+        # The MCP schema admits up to 32 owner IDs in from while needs stays 20.
+        owners = [f"owner-{i:02d}" for i in range(32)]
+        self.assertIsNone(self.ok(tok, "task_claim_ready", {"channel": "general", "from": owners})["claim"])
+        too_many = self.rpc(tok, "tools/call", name="board_task_claim_ready", arguments={"channel": "general", "from": owners + ["owner-32"]})
+        self.assertEqual(too_many["error"]["code"], -32602)
+
+    def test_owner_filter_and_from_accept_actor_and_user_ids(self):
+        h, ws, g, ch, other = self.setup_m4()
+        tok = self.issue_scope(h, ws, g, m4.SCOPES)
+        inv = self.invite(h, ws, email="member@example.invalid")
+        member = self.finish(self.begin("invite", inv["token"], ws), "member")
+        def create_member_task(text):
+            made = self.assert_ok(self.admin("profile_task_create", member, ws, profile=None, path="general", text=text))["oauth"]
+            self.assertEqual(made["owner"], member["actor"])
+            return made["id"]
+        def cancel_member(tid):
+            self.assertIsNone(self.admin("profile_task_manage", member, ws, profile=None, task_id=tid, operation="cancel", reason="done checking")["error"])
+        def browser_list(who):
+            page = self.assert_ok(self.admin("fixture_owner_list", h, ws, path="general", owner=who))["oauth"]
+            return [t["id"] for t in page["tasks"]]
+        def mcp_list(who):
+            return [t["id"] for t in self.ok(tok, "tasks_list", {"channel": "general", "owner": who})["tasks"]]
+        tid = create_member_task("owner filter target")
+        for who in (member["actor"], member["user"]):
+            self.assertIn(tid, browser_list(who))
+            self.assertIn(tid, mcp_list(who))
+        cancel_member(tid)
+        for who in (member["actor"], member["user"]):
+            tid = create_member_task("browser from target")
+            claimed = self.assert_ok(self.admin("fixture_owner_queue_from", h, ws, path="general", from_ids=[who], ttl=60000))["oauth"]
+            self.assertEqual(claimed["task"]["id"], tid)
+            cancel_member(tid)
+            tid = create_member_task("mcp from target")
+            claimed = self.ok(tok, "task_claim_ready", {"channel": "general", "from": [who], "lease": 60})["claim"]
+            self.assertEqual(claimed["task"]["id"], tid)
+            cancel_member(tid)
 
 class QueueSqlite(QueueBase, unittest.TestCase):
     pass
