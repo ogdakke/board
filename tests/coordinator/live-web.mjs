@@ -4,11 +4,19 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {readFileSync} from "node:fs";
 const require=createRequire(new URL("../../web/package.json",import.meta.url));
-const {chromium}=require("@playwright/test");
+const {chromium,request}=require("@playwright/test");
 const {AxeBuilder}=require("@axe-core/playwright");
 const origin=process.argv[2],token=readFileSync(0,"utf8").trim();
 assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
 assert(/^[A-Za-z0-9_-]{43}$/.test(token));
+// One short-lived APIRequestContext per raw HTTP assertion: the server closes
+// idle keep-alive connections (30s default) while browser steps run; reusing
+// the page-bound request pool across that gap produced a stale-socket ECONNRESET.
+async function oneShotGet(path,storageState){
+ const api=await request.newContext({baseURL:origin,storageState});
+ try{const r=await api.get(path);return {status:r.status(),text:await r.text()};}
+ finally{await api.dispose();}
+}
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||undefined,args:["--no-sandbox","--disable-dev-shm-usage"]});
 try {
  const context=await browser.newContext({viewport:{width:1280,height:850}});
@@ -21,7 +29,7 @@ try {
    await route.fulfill({status:302,headers:{location:origin+"/auth/google/callback?"+new URLSearchParams({state,code:"owner"})}});
  });
  const home=await p.goto(origin+"/");assert.equal(home.status(),200);
- assert([400,404].includes((await p.request.get(origin+"/board/assets/%2e%2e%2findex.html")).status()));
+ const badAsset=await oneShotGet("/board/assets/%2e%2e%2findex.html");assert([400,404].includes(badAsset.status));
  await p.goto(origin+"/board/sign-in");
  await p.getByRole("heading",{name:"Welcome to Plasma."}).waitFor();
  await p.getByLabel("Sign-in method").selectOption("bootstrap");
@@ -60,7 +68,9 @@ try {
  await p.getByRole("textbox",{name:"Write a reply"}).fill("Reply with a file");
  await p.getByRole("button",{name:"Reply",exact:true}).click();
  const file=p.locator(".message-card").filter({hasText:"Reply with a file"}).getByRole("link",{name:/evidence\.txt/});await file.waitFor();
- assert.equal(await (await p.request.get(new URL(await file.getAttribute("href"),origin).href)).text(),"real bytes");
+ const attachmentHref=new URL(await file.getAttribute("href"),origin).href;
+ const attachment=await oneShotGet(attachmentHref,await context.storageState());
+ assert.equal(attachment.text,"real bytes");
  await p.locator("[aria-pressed=true][aria-label='Follow this thread']").click();
  await p.locator("[aria-pressed=false][aria-label='Follow this thread']").click();
  await p.locator("[aria-pressed=true][aria-label='Follow this thread']").waitFor();
