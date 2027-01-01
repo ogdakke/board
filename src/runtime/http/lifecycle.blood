@@ -152,14 +152,18 @@ pub fn Control.report(c: Control, ok: bool) needs { std.sys.Clock } {
     })
 }
 
-priv fn request_body_need(meta: http.RequestMeta, fallback: u64) -> u64 {
-    match meta.body_plan {
+priv fn request_body_need(meta: http.RequestMeta, chunked: bool, content_length: u64, fallback: u64) -> u64 {
+    let cap = match meta.body_plan {
         http.BodyPlan.Discard => 0u64,
         http.BodyPlan.Buffer { max_bytes } => max_bytes ?? fallback,
         http.BodyPlan.Worker { max_bytes } => max_bytes ?? fallback,
         http.BodyPlan.Spool { max_bytes } => max_bytes,
         http.BodyPlan.Pipe => fallback,
     }
+    if cap == 0u64 { 0u64 }
+    else if chunked { cap }
+    else if content_length < cap { content_length }
+    else { cap }
 }
 
 // Reserve worst-case decoded body bytes before the server reads a request body.
@@ -168,7 +172,7 @@ priv fn request_body_need(meta: http.RequestMeta, fallback: u64) -> u64 {
 // that disconnects mid-body is not reported by the native exchange hook, so a
 // hold also expires at the request deadline; pruning happens on the next
 // reservation and cannot extend past that request's admitted lifetime.
-pub fn Control.try_reserve_body(c: Control, meta: http.RequestMeta, timeout_ns: u64) -> bool needs { std.sys.Clock } {
+pub fn Control.try_reserve_body(c: Control, meta: http.RequestMeta, chunked: bool, content_length: u64, timeout_ns: u64) -> bool needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let start = if meta.start_ns == 0u64 { now } else { meta.start_ns }
     let expires_ns = std.u64.saturating_add(start, timeout_ns)
@@ -190,7 +194,7 @@ pub fn Control.try_reserve_body(c: Control, meta: http.RequestMeta, timeout_ns: 
                     .None => (),
                 }
             }
-            let need = request_body_need(meta, s.max_request_bytes)
+            let need = request_body_need(meta, chunked, content_length, s.max_request_bytes)
             if need == 0u64 { return true }
             if need > s.body_budget - s.body_reserved_bytes { return false }
             let previous = s.body_holds.remove(meta.request_id)
@@ -398,7 +402,7 @@ pub layer Gate(control: Control, handle: http.ServerHandle, request_timeout_ns: 
         if !handle.is_ready() || !control.ready() || !deadline_ok(meta, request_timeout_ns) {
             return .Reply(unavailable())
         }
-        if !control.try_reserve_body(meta, request_timeout_ns) {
+        if !control.try_reserve_body(meta, req.head.chunked, req.head.content_length, request_timeout_ns) {
             return .Reply(body_capacity_unavailable())
         }
         http.Exchange.check_head(meta, req)

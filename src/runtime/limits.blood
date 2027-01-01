@@ -5,9 +5,14 @@ namespace plasma.runtime.limits
 // Keep a browser-usable pool of connections regardless of the body cap. The
 // aggregate decoded request body budget is enforced per request at head time
 // in plasma.runtime.http.Control, not by rejecting idle/long-poll sockets.
+// Agreed listener budget with the SSE branch: 16 request connections here;
+// its 16 stream connections and 8 headroom slots make 40 native slots total,
+// fitting the 768 MiB production container beside a 512 MiB body budget.
+pub const REQUEST_CONNECTIONS: u64 = 16u64;
+
 pub fn connections_for(max_request_bytes: u64) -> Option<u64> {
     if max_request_bytes < 1024u64 || max_request_bytes > 104_857_600u64 { return .None }
-    .Some(16u64)
+    .Some(REQUEST_CONNECTIONS)
 }
 
 pub fn for_server(s: plasma.runtime.config.ServerConfig) -> Option<plasma.runtime.http.Limits> {
