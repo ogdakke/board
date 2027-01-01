@@ -101,35 +101,92 @@ try {
   await until(async () => (await draftKeys()).length === 0, 5000, "activity send clears only its own draft");
   await page.unroute("**/fixture/w1/messages", holdRoute);
 
-  // Changing place (channel A -> B) while a send is in flight clears the sent
-  // place's stored draft and leaves the new place alone.
+  // A held send from channel A must not clear files/labels chosen in channel B.
+  const nav = page.getByRole("navigation", { name: "Workspace navigation" });
+  const openChannel = async path => {
+    await nav.getByRole("link", { name: path, exact: true }).click();
+    await page.getByRole("heading", { name: new RegExp(path) }).waitFor();
+  };
+  const holdFirstPost = async () => {
+    const state = { posts: [], started: null, release: null };
+    const started = new Promise(resolve => { state.started = resolve; });
+    const gate = new Promise(resolve => { state.release = resolve; });
+    state.route = async route => {
+      if (route.request().method() !== "POST") return route.continue();
+      state.posts.push(route.request().postDataJSON());
+      if (state.posts.length === 1) { state.started(); await gate; }
+      return route.continue();
+    };
+    await page.route("**/fixture/w1/messages", state.route);
+    return { state, started };
+  };
   await page.goto(fixture.origin + "/board/channel?workspace=w1&path=general");
   await page.getByRole("heading", { name: /general/ }).waitFor();
   await page.getByRole("button", { name: "New thread" }).click();
-  await page.getByRole("textbox", { name: "Start a thread" }).fill("Sent from channel A");
-  let movedFirst, releaseMoved;
-  const movedStarted = new Promise(resolve => { movedFirst = resolve; });
-  const releaseMovedGate = new Promise(resolve => { releaseMoved = resolve; });
-  const channelPosts = [];
-  const heldChannel = async route => {
-    if (route.request().method() !== "POST") return route.continue();
-    channelPosts.push(route.request().postDataJSON());
-    if (channelPosts.length === 1) { movedFirst(); await releaseMovedGate; }
-    return route.continue();
-  };
-  await page.route("**/fixture/w1/messages", heldChannel);
+  await page.getByRole("textbox", { name: "Start a thread" }).fill("Held from channel A");
+  const firstHold = await holdFirstPost();
   await page.getByRole("button", { name: "Post", exact: true }).click();
-  await movedStarted;
-  const nav = page.getByRole("navigation", { name: "Workspace navigation" });
-  await nav.getByRole("link", { name: "engineering", exact: true }).click();
-  await page.getByRole("heading", { name: /engineering/ }).waitFor();
-  releaseMoved();
-  await nav.getByRole("link", { name: "general", exact: true }).click();
-  await page.getByRole("heading", { name: /general/ }).waitFor();
-  assert.equal(await page.getByRole("textbox", { name: "Start a thread" }).count(), 0, "returning to channel A has no sent draft");
+  await firstHold.started;
+  await openChannel("engineering");
   await page.getByRole("button", { name: "New thread" }).click();
-  assert.equal(await textOf(page.getByRole("textbox", { name: "Start a thread" })), "", "channel A composer is empty after switching places during send");
-  await page.unroute("**/fixture/w1/messages", heldChannel);
+  const bFiles = page.getByRole("list", { name: "Files to attach" });
+  await page.getByLabel("Choose files").setInputFiles([{ name: "b-only.txt", mimeType: "text/plain", buffer: Buffer.from("b") }]);
+  await bFiles.getByText("b-only.txt", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Labels", exact: true }).click();
+  const bLabels = page.getByRole("group", { name: "Edit labels" });
+  await bLabels.getByLabel("Label key").fill("status");
+  await bLabels.getByLabel("Label value (optional)").fill("ready");
+  await bLabels.getByRole("button", { name: "Add label", exact: true }).click();
+  await bLabels.getByRole("button", { name: "Save labels", exact: true }).click();
+  const bComposer = page.locator("form.composer");
+  await bComposer.getByText("status: ready", { exact: true }).waitFor();
+  firstHold.state.release();
+  await until(() => firstHold.state.posts.length === 1, 5000, "held channel A post released");
+  await page.waitForTimeout(250);
+  assert.equal(await bComposer.locator(".composer-files").getByText("b-only.txt", { exact: true }).count(), 1, "channel B keeps its chosen file");
+  assert.equal(await bComposer.getByText("status: ready", { exact: true }).count(), 1, "channel B keeps its chosen label");
+  await page.unroute("**/fixture/w1/messages", firstHold.state.route);
+
+  // Typed remainder survives when A unmounts before the held send finishes.
+  await openChannel("general");
+  await page.getByRole("button", { name: "New thread" }).click();
+  await page.getByRole("textbox", { name: "Start a thread" }).fill("x");
+  const secondHold = await holdFirstPost();
+  await page.getByRole("button", { name: "Post", exact: true }).click();
+  await secondHold.started;
+  const secondEditor = page.getByRole("textbox", { name: "Start a thread" });
+  await secondEditor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" next");
+  await openChannel("engineering");
+  secondHold.state.release();
+  await until(() => secondHold.state.posts.length === 1, 5000, "second held send released");
+  await page.unroute("**/fixture/w1/messages", secondHold.state.route);
+  await openChannel("general");
+  assert.equal(await textOf(page.getByRole("textbox", { name: "Start a thread" })), "next", "unmounted sent place keeps only the new remainder");
+  await page.getByRole("textbox", { name: "Start a thread" }).fill("");
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // Same result when A unmounts and remounts before the old send finishes.
+  await page.getByRole("button", { name: "New thread" }).click();
+  await page.getByRole("textbox", { name: "Start a thread" }).fill("x");
+  const thirdHold = await holdFirstPost();
+  await page.getByRole("button", { name: "Post", exact: true }).click();
+  await thirdHold.started;
+  const thirdEditor = page.getByRole("textbox", { name: "Start a thread" });
+  await thirdEditor.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" next");
+  await openChannel("engineering");
+  await openChannel("general");
+  const remountedEditor = page.getByRole("textbox", { name: "Start a thread" });
+  assert.equal(await textOf(remountedEditor), "x next", "remounted A shows its stored draft before completion");
+  thirdHold.state.release();
+  await until(() => thirdHold.state.posts.length === 1, 5000, "third held send released");
+  await until(async () => (await textOf(remountedEditor)) === "next", 5000, "remounted A receives the trimmed remainder");
+  assert.equal(await textOf(remountedEditor), "next", "remounted A keeps only the new remainder");
+  await page.unroute("**/fixture/w1/messages", thirdHold.state.route);
+  await remountedEditor.fill("");
 
   // Signing out clears this app's drafts so another actor in the same tab starts empty.
   await page.goto(fixture.origin + "/board/channel?workspace=w1&path=general");

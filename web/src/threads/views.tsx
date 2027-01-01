@@ -11,7 +11,7 @@ import { ActorAvatar,authorName,actorKind,Empty,ErrorNote,FileSize,isSubagent,St
 import { RouteLink } from "../components/route-link"
 import { ImagePreview } from "../components/image-preview"
 import { distinctNames,drawable,incomingFiles } from "../lib/files"
-import { readDraft,writeDraft } from "../lib/drafts"
+import { onDraftChange,readDraft,writeDraft } from "../lib/drafts"
 import { navigate,useRoute } from "../lib/routes"
 import { BoardApi,ApiError,explain,type Message,type Summary,type Thread,type Inbox,type InboxState,type FollowTarget,type Channels } from "../lib/api"
 import { useAction,useReconcile,useView,type View } from "../lib/hooks"
@@ -82,6 +82,8 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   const latestText=useRef(text)
   const liveTarget=useRef({place,ownerKey})
   liveTarget.current={place,ownerKey}
+  const mounted=useRef(true)
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[])
   // A sent message finishes even if the view changes; success clears the sent place's draft.
   const action=useAction(ctx.onSessionEnd,true)
   const pending=useRef<Draft|null>(null)
@@ -92,7 +94,13 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
   const canAttach=!task&&ctx.api.canWrite("uploadAttachment")
   const full=files.length>=MAX_FILES,filled=!!text.trim()||files.length>0
   const trigger=useRef<HTMLButtonElement>(null),restore=useRef(false)
-  useEffect(()=>{const draft=readDraft(draftOwner,place);latestText.current=draft;setText(draft);pending.current=null;unsure.current=null;if(!thread&&draft)setEditing(true)},[place,ownerKey])
+  useEffect(()=>{const draft=readDraft(draftOwner,place);latestText.current=draft;setText(draft);pending.current=null;unsure.current=null;setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);onReplyTargetChange?.(undefined);if(!thread&&draft)setEditing(true)},[place,ownerKey])
+  useEffect(()=>onDraftChange((owner,changedPlace,changedText)=>{
+    if(owner.actorId!==draftOwner.actorId||owner.workspaceId!==draftOwner.workspaceId||changedPlace!==place)return
+    latestText.current=changedText
+    setText(changedText)
+    if(!thread&&changedText)setEditing(true)
+  }),[place,ownerKey,thread,draftOwner.actorId,draftOwner.workspaceId])
   const op=task?"createTask":"post"
   const can=ctx.api.canWrite(op)
   useEffect(()=>{onReplyTargetLock?.(action.busy)},[action.busy,onReplyTargetLock])
@@ -113,18 +121,18 @@ export function Composer({ctx,channel,thread,onSent,task=false,initialOpen=false
     setFiles(a=>[...a,...distinctNames(a,chosen)].slice(0,MAX_FILES));pending.current=null
   }
   function finish(sent:Draft,sentPlace:string,sentOwner:{actorId:string;workspaceId:string}){
-    // Clear the draft that was actually sent, even if this composer now points elsewhere.
-    const sameTarget=liveTarget.current.place===sentPlace&&liveTarget.current.ownerKey===`${sentOwner.actorId}:${sentOwner.workspaceId}`
-    const latest=latestText.current
-    const remainder=latest.startsWith(sent.text)?latest.slice(sent.text.length).replace(/^\s+/,""):latest
-    const keep=sameTarget&&remainder.trim()!==""
-    setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);pending.current=null;unsure.current=null;onReplyTargetChange?.(undefined);action.clear();onSent()
+    // Read the sent place's stored draft, not stale component text; this also
+    // preserves text typed after send when the composer moved or unmounted.
+    const stored=readDraft(sentOwner,sentPlace)
+    const remainder=stored.startsWith(sent.text)?stored.slice(sent.text.length).replace(/^\s+/,""):stored
+    const sameTarget=mounted.current&&liveTarget.current.place===sentPlace&&liveTarget.current.ownerKey===`${sentOwner.actorId}:${sentOwner.workspaceId}`
+    pending.current=null;unsure.current=null;action.clear();onSent()
     if(!sameTarget){
-      // The new place's text/draft belongs to it; only the sent place's draft is cleared.
-      writeDraft(sentOwner,sentPlace,"")
+      writeDraft(sentOwner,sentPlace,remainder,true)
       return
     }
-    if(keep){
+    setFiles([]);setFileNote("");setLabels({});setLabelsOpen(false);onReplyTargetChange?.(undefined)
+    if(remainder.trim()!==""){
       setText(remainder);latestText.current=remainder;writeDraft(sentOwner,sentPlace,remainder)
       return
     }
