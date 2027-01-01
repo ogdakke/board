@@ -383,14 +383,19 @@ priv fn single_channel(ch:plasma.db.sqlite.Channel) -> http.Response fails {Erro
     reply(200u16,w.finish())
 }
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.auth.agents.Error,plasma.interactions.Error,plasma.interactions.ActorError,plasma.interactions.MentionError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    let ws=path_arg(req,0u64,128u64)?
+    if req.route_id==DISCOVERY_ROUTE {return discovery(c,req,ws)?}
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
     let p=plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?
-    let ws=path_arg(req,0u64,128u64)?
     let rid=plasma.auth.trust.new_token()?
     let w=std.json.Writer.new()
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
+    if req.route_id==ME_ROUTE {
+        let _=query(req,[],[])?
+        return me(p,rid,ws)?
+    }
     match req.route_id {
         LIST_SCHEMAS|GET_SCHEMA|CREATE_SCHEMA=>schema_response(p,ws,rid,req)?,
         LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT|BATCH_BOARD_GRANTS=>board_grants_response(p,ws,rid,req)?,
