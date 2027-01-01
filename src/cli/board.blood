@@ -647,13 +647,15 @@ priv fn bhelp_text(meta: std.json.Value, key: str)->Option<str> {
 priv fn bhelp_page(meta: std.json.Value, words: Vec<str>)->Option<str> {
     if words.len()==0u64 { return bhelp_text(meta,"root") }
     let cmd_name=bcommand_canon(meta,words[0].clone())
-    let cmd=bcommand(meta,cmd_name)
+    let cmd=bcommand(meta,cmd_name.clone())
     if cmd is .None { return .None }
     if words.len()>1u64 {
-        let sub=bsub_canon(cmd??.Null,words[1].clone())
-        if bsubcommand(cmd??.Null,sub) is .Some(_) {
-            let key="${cmd_name} ${sub}"
-            if bhelp_text(meta,key) is .Some(s) { return .Some(s) }
+        if cmd is .Some(c) {
+            let sub=bsub_canon(c,words[1].clone())
+            if bsubcommand(c,sub.clone()) is .Some(_) {
+                let key="${cmd_name} ${sub}"
+                if bhelp_text(meta,key) is .Some(s) { return .Some(s) }
+            }
         }
     }
     bhelp_text(meta,cmd_name)
@@ -684,9 +686,9 @@ priv fn bjoin_names(v: std.json.Value)->str {
 
 // ---------- dispatch ----------
 
-pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {std.sys.IoError} {
+pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {std.sys.IoError} {
     let argv: Vec<str> = Vec.new()
-    let i=1u64
+    let i=0u64
     while std.sys.Env.arg_bytes(i) is .Some(bytes) {
         match (try std.text.from_utf8_slice(bytes.view_of())) {
             .Ok(a)=>argv.push(a),
@@ -720,7 +722,7 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
         if words.len()>0u64 { target.push(words[0].clone()) }
         if words.len()>1u64 { target.push(words[1].clone()) }
         match bhelp_page(meta,target) {
-            .Some(s)=>{ bwrite_raw(s); return 0u8 },
+            .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 },
             .None=>{
                 let w=if words.len()>0u64 {words[0]} else {""}
                 return breport(bf_usage("Unknown command ${w} for plasma.", "unknown_command"),json)
@@ -729,22 +731,21 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
     }
     let cmd=if words.len()>0u64 { words[0].clone() } else { "" }
     if cmd=="" {
-        match bhelp_text(meta,"root") { .Some(s)=>{ bwrite_raw(s); return 0u8 }, .None=>return 1u8 }
+        match bhelp_text(meta,"root") { .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 }, .None=>return 1u8 }
     }
     if cmd=="help" {
         let target: Vec<str>=Vec.new()
         for k in 1u64..words.len() { target.push(words[k].clone()) }
         if target.len()==0u64 {
-            match bhelp_text(meta,"root") { .Some(s)=>{ bwrite_raw(s); return 0u8 }, .None=>return 1u8 }
+            match bhelp_text(meta,"root") { .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 }, .None=>return 1u8 }
         }
         match bhelp_page(meta,target) {
-            .Some(s)=>{ bwrite_raw(s); return 0u8 },
+            .Some(s)=>{ bwrite_raw("${s}\n"); return 0u8 },
             .None=>return breport(bf_usage("Unknown command ${target[0]} for plasma.", "unknown_command"),json),
         }
     }
     try {
         bdispatch(meta, cmd, words, flags, argv)?
-        0u8
     } catch {
         BFailure { exit, class, reason, message, details, next_why, next_cmd, hint, data_code, data_message, data_status, action_required }=>{
             let f=BFailure{exit,class,reason,message,details,next_why,next_cmd,hint,data_code,data_message,data_status,action_required}
@@ -753,8 +754,8 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
         _=>?,
     }
 }
-priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags, typed: Vec<str>)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    if cmd=="whoami" { return bcmd_whoami(typed,flags)? }
+priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags, typed: Vec<str>)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    if cmd=="whoami" { return bcmd_whoami(words,typed,flags)? }
     if cmd=="channels" { return bcmd_channels(meta,words,typed,flags)? }
     if cmd=="actors" { return bcmd_actors(words,typed,flags)? }
     if cmd=="schemas" { return bcmd_schemas(words,typed,flags)? }
@@ -772,4 +773,21 @@ priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags
     if cmd=="grants" { return bcmd_grants(words,typed,flags)? }
     if cmd=="help" { return 0u8 }
     fail bf_usage("Unknown command ${cmd} for plasma.", "unknown_command")
+}
+
+// Top-level dispatch: Board CLI owns it known board commands and global
+// options, leaving the existing server lifecycle commands and `client` entry.
+pub fn is_board_cli()->bool needs {std.sys.Env} {
+    let .Some(bytes)=std.sys.Env.arg_bytes(0u64) else { return false }
+    let first=std.text.from_utf8_slice(bytes.view_of()) ?? return false
+    if first=="client" || first=="serve" || first=="check-config" || first=="migrate" || first=="bootstrap-owner" || first=="--config" || first=="--transport" { return false }
+    let meta=bmeta()
+    if bcommand(meta,first.clone()) is .Some(_) { return true }
+    if first=="help" || first=="--help" || first=="-h" || first=="--version" || first=="-v" { return true }
+    if std.text.starts_with(first.clone(),"--") {
+        let raw=std.text.strip_prefix(first.clone(),"--")??first.clone()
+        let key=match (try std.text.split_once(raw.clone(),"=")).ok() { .Some(p)=>p.before.clone(), .None=>raw.clone() }
+        if bjson_has_str(get(meta,"globals"),key.clone()) { return true }
+    }
+    false
 }

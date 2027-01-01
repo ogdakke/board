@@ -98,11 +98,11 @@ priv fn bformat_message(m: std.json.Value, reply: bool)->str needs {std.sys.Cloc
 
 // ---------- whoami ----------
 
-fn bcmd_whoami(typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    if typed.len()>1u64 { fail bf_usage("whoami takes no arguments: pass global options only.", "invalid_arguments") }
+fn bcmd_whoami(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+    if words.len()>1u64 { fail bf_usage("whoami takes no arguments: pass global options only.", "invalid_arguments") }
     let ctx=bconnect(typed,flags)?
     let me=bcall(ctx,"GET","/me","",.Null,true,"reach the board")?
-    let disc=bcall(ctx,"GET","/","",.Null,false,"reach the board")?
+    let disc=bcall(ctx,"GET","","",.Null,false,"reach the board")?
     if ctx.json {
         let o=std.json.object()
         if me is .Object{keys, values} {

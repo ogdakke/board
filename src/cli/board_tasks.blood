@@ -18,7 +18,7 @@ priv fn bseconds(raw: str, what: str, least: i64, most: i64, said: str)->i64 fai
 }
 priv fn bleast_most(seconds: Option<str>, what: str, least: i64, most: i64, said: str)->Option<i64> fails {BFailure} {
     match seconds {
-        .Some(s)=>match bseconds(s,what,least,most,said) { n=>.Some(n) },
+        .Some(s)=>match bseconds(s,what,least,most,said)? { n=>.Some(n) },
         .None=>.None,
     }
 }
@@ -72,7 +72,7 @@ priv fn bclaim_get(ctx: BCtx, task: str)->Option<std.json.Value> needs {std.sys.
     let bytes=copy_frame(frame,n)
     let v=(try std.json.Value.parse_bytes(bytes.view_of())).ok() ?? return .None
     if !v.is_object() { return .None }
-    if bjson_str(v,"board","")!=ctx.url??"" || bjson_str(v,"task","")!=task { return .None }
+    if bjson_str(v,"board","")!=(ctx.url??"") || bjson_str(v,"task","")!=task { return .None }
     let profile=bprofile_from_header(ctx.profile)
     let stored_prof=bjson_str(v,"profile","")
     if stored_prof!=profile { return .None }
@@ -92,8 +92,8 @@ priv fn bclaim_drop(ctx: BCtx, task: str)->bool needs {std.sys.Env,std.sys.Fs,Na
     let path=bclaims_file(ctx,task)?
     Native.store(path,3,b"")==0
 }
-priv fn bclaim_proof(ctx: BCtx, task: str)->Option<std.json.Value> {
-    bclaim_get(ctx,task) catch { _=>.None }
+priv fn bclaim_proof(ctx: BCtx, task: str)->Option<std.json.Value> needs {std.sys.Env,std.sys.Fs,Native,plasma.auth.trust.Native} {
+    try { bclaim_get(ctx,task)? } catch { _=>.None }
 }
 priv fn bclaim_epoch(p: std.json.Value)->i64 {
     match (try p.get("epoch")).ok() {
@@ -106,11 +106,11 @@ priv fn bclaim_until(p: std.json.Value)->str { bjson_str(p,"until","") }
 
 priv fn bspan(ms: i64)->str {
     let mut_ms=if ms<0i64 {0i64} else {ms}
-    let rest=std.num.div_trunc(mut_ms,1000i64)
+    let rest=mut_ms/1000i64
     let out=""
-    let days=std.num.div_trunc(rest,86400i64); rest=rest-days*86400i64
-    let hours=std.num.div_trunc(rest,3600i64); rest=rest-hours*3600i64
-    let mins=std.num.div_trunc(rest,60i64); rest=rest-mins*60i64
+    let days=rest/86400i64; rest=rest-days*86400i64
+    let hours=rest/3600i64; rest=rest-hours*3600i64
+    let mins=rest/60i64; rest=rest-mins*60i64
     if days>0i64 { out.push("${days}d") }
     if hours>0i64 { out.push("${hours}h") }
     if mins>0i64 { out.push("${mins}m") }
@@ -127,7 +127,7 @@ priv fn blease_left(until: str)->str needs {std.sys.Clock,plasma.auth.trust.Nati
     if ms<60_000i64 { return bspan(((ms+999i64)/1000i64)*1000i64) }
     bspan(((ms+30_000i64)/60_000i64)*60_000i64)
 }
-priv fn bprint_claim(ctx: BCtx, task: std.json.Value, epoch: i64, until: str, more: Option<std.json.Value>) needs {std.sys.Stdio} {
+priv fn bprint_claim(ctx: BCtx, task: std.json.Value, epoch: i64, until: str, more: Option<std.json.Value>) needs {std.sys.Stdio,std.sys.Clock,plasma.auth.trust.Native} {
     if ctx.json {
         let o=std.json.object()
         o.push("task",task.clone())
@@ -196,13 +196,14 @@ priv fn bdo_claim(ctx: BCtx, flags: BFlags, target: Option<str>, ready: bool)->s
         let body=std.json.object()
         if lease is .Some(l) { body.push("lease",number(l)) }
         let made=bcall(ctx,"POST","/tasks/${bpct(id)}/claim","",body.finish(),true,"claim task #${id}")?
-        return bfinish_claim(ctx,made)
+        return bfinish_claim(ctx,made)?
     }
     if target is .None { fail bf_usage("Missing the channel to claim a task in: work, or work/ for all under it.", "missing_arguments") }
     let channel=target??""
     let wait=bleast_most(bflag(flags,"wait"),"wait",0i64,86_400i64,"a duration")?
     let deadline=if wait is .Some(w) { bnow_ms()+w*1000i64 } else { bnow_ms() }
     let asked=bnow_ms()
+    let include_wait=true
     loop {
         let body=std.json.object()
         body.push("channel",text(channel.clone()))
@@ -213,16 +214,27 @@ priv fn bdo_claim(ctx: BCtx, flags: BFlags, target: Option<str>, ready: bool)->s
             body.push("from",blist(arr))
         }
         if lease is .Some(l) { body.push("lease",number(l)) }
-        if wait is .Some(w) {
+        if wait is .Some(w) && include_wait {
             let left_ms=deadline-bnow_ms()
             let hold=if left_ms<0i64 {0i64} else {left_ms/1000i64}
             let clamped=if hold>25i64 {25i64} else {hold}
             if clamped>0i64 { body.push("wait",number(clamped)) }
         }
-        let made=bcall(ctx,"POST","/tasks/claim","",body.finish(),true,"claim a task in ${channel}")?
+        let reqbody=body.finish()
+        let made=try { bcall(ctx,"POST","/tasks/claim","",reqbody,true,"claim a task in ${channel}")? } catch {
+            BFailure { exit, class, reason, message, details, next_why, next_cmd, hint, data_code, data_message, data_status, action_required }=>{
+                if include_wait && reason=="not_supported" {
+                    include_wait=false
+                    std.json.Value.Null
+                } else {
+                    fail BFailure{exit,class,reason,message,details,next_why,next_cmd,hint,data_code,data_message,data_status,action_required}
+                }
+            },
+        }
+        if made.is_null() { continue }
         let task=get(made,"task")
         if task.is_object() {
-            return bfinish_claim(ctx,made)
+            return bfinish_claim(ctx,made)?
         }
         if wait is .None { break }
         if bnow_ms()>=deadline { break }
@@ -245,14 +257,14 @@ priv fn bfinish_claim(ctx: BCtx, made: std.json.Value)->std.json.Value needs {st
     let until=bclaim_until(claim)
     let id=bjson_str(task,"id","")
     if epoch<=0i64 || token=="" || until=="" { fail bf_class("platform","api_error","The board's claim didn't name an epoch, token, and lease.") }
-    if !bclaim_put(ctx,id.clone(),epoch,token,until.clone()) {
+    if !(bclaim_put(ctx,id.clone(),epoch,token,until.clone())?) {
         fail bf_class("platform","claim_store","Couldn't save the task claim in the claims store.")
     }
     let o=std.json.object(); o.push("task",task.clone()); o.push("claim_epoch",number(epoch)); o.push("claim_until",text(until.clone())); o.push("claim_token",text(token.clone()))
     o.finish()
 }
 
-priv fn bclaim_required(ctx: BCtx, id: str)->std.json.Value fails {BFailure} {
+priv fn bclaim_required(ctx: BCtx, id: str)->std.json.Value needs {std.sys.Env,std.sys.Fs,Native,plasma.auth.trust.Native} fails {BFailure} {
     match bclaim_proof(ctx,id) {
         .Some(p)=>p,
         .None=>{
@@ -277,7 +289,7 @@ priv fn bnote_arg(ctx: BCtx, raw: Option<str>, what: str)->str needs {std.sys.St
     trimmed
 }
 
-fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     let _=meta
     let ctx=bconnect(typed.clone(),flags)?
     let verb=if words.len()>1u64 { words[1].clone() } else { "".clone() }
@@ -352,7 +364,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
         if lease is .Some(l) { body.push("lease",number(l)) }
         let made=bcall(ctx,"POST","/tasks/${bpct(id)}/renew","",body.finish(),true,"renew the claim on #${id}")?
         let until=bjson_str(made,"until","")
-        let _=bclaim_put(ctx,id.clone(),epoch,token,until.clone())
+        let _=bclaim_put(ctx,id.clone(),epoch,token,until.clone())?
         let task=btask_from_response(made)
         if ctx.json {
             let o=std.json.object(); o.push("task",task); let c=std.json.object(); c.push("epoch",number(epoch)); c.push("until",text(until)); o.push("claim",c.finish()); bprint_json(o.finish())
@@ -364,7 +376,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
         let proof=bclaim_required(ctx,id)?
         let body=std.json.object(); body.push("epoch",number(bclaim_epoch(proof))); body.push("token",text(bclaim_token(proof)))
         let made=bcall(ctx,"POST","/tasks/${bpct(id)}/release","",body.finish(),true,"release #${id}")?
-        let _=bclaim_drop(ctx,id.clone())
+        let _=bclaim_drop(ctx,id.clone())?
         bprint_task(ctx,btask_from_response(made),"released",.None)
         return 0u8
     }
@@ -378,7 +390,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
             body.push("result",text(result))
         }
         let made=bcall(ctx,"POST","/tasks/${bpct(id)}/complete","",body.finish(),true,"complete #${id}")?
-        let _=bclaim_drop(ctx,id.clone())
+        let _=bclaim_drop(ctx,id.clone())?
         bprint_task(ctx,btask_from_response(made),"completed",.None)
         return 0u8
     }
@@ -388,7 +400,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
         let why=bnote_arg(ctx,if words.len()>3u64 {.Some(words[3].clone())} else {.None},"why it failed")?
         let body=std.json.object(); body.push("epoch",number(bclaim_epoch(proof))); body.push("token",text(bclaim_token(proof))); body.push("reason",text(why))
         let made=bcall(ctx,"POST","/tasks/${bpct(id)}/fail","",body.finish(),true,"fail #${id}")?
-        let _=bclaim_drop(ctx,id.clone())
+        let _=bclaim_drop(ctx,id.clone())?
         bprint_task(ctx,btask_from_response(made),"failed",.None)
         return 0u8
     }
@@ -402,7 +414,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
             body.push("epoch",number(bclaim_epoch(proof))); body.push("token",text(bclaim_token(proof)))
         }
         let made=bcall(ctx,"POST","/tasks/${bpct(id)}/block","",body.finish(),true,"block #${id}")?
-        let _=bclaim_drop(ctx,id.clone())
+        let _=bclaim_drop(ctx,id.clone())?
         bprint_task(ctx,btask_from_response(made),"blocked",.None)
         return 0u8
     }
@@ -464,7 +476,7 @@ fn bcmd_tasks(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: BFl
     let why=bnote_arg(ctx,if words.len()>3u64 {.Some(words[3].clone())} else {.None},"why")?
     let body=std.json.object(); body.push("reason",text(why))
     let made=bcall(ctx,"POST","/tasks/${bpct(id)}/cancel","",body.finish(),true,"cancel #${id}")?
-    let _=bclaim_drop(ctx,id.clone())
+    let _=bclaim_drop(ctx,id.clone())?
     bprint_task(ctx,btask_from_response(made),"canceled",.None)
     0u8
 }
@@ -527,10 +539,12 @@ priv fn btask_plan_body(ctx: BCtx, channel: str, path: str, flags: BFlags)->std.
     for i in 0u64..parsed.len() {
         let item=at(parsed,i)
         let body=std.json.object()
+        let has_nosync=false
         if item is .Object{keys:ks, values:vs} {
             for j in 0u64..ks.len() {
                 let k=ks.get(j).clone()
                 let v=vs.get(j).clone()
+                if k=="noSync" { has_nosync=true }
                 if k=="needs" && v.is_array() {
                     let needs: Vec<std.json.Value>=Vec.new()
                     for n in 0u64..v.len() {
@@ -556,9 +570,7 @@ priv fn btask_plan_body(ctx: BCtx, channel: str, path: str, flags: BFlags)->std.
                 } else { body.push(k,v) }
             }
         }
-        if bflag_bool(flags,"no-sync") {
-            if (try body.finish().get("noSync")).ok().is_none() { }
-        }
+        if bflag_bool(flags,"no-sync") && !has_nosync { body.push("noSync",.Bool{value:true}) }
         out.push(body.finish())
     }
     let req=std.json.object()
@@ -572,14 +584,14 @@ priv fn btask_plan_body(ctx: BCtx, channel: str, path: str, flags: BFlags)->std.
 }
 
 priv fn btask_create(ctx: BCtx, words: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
-    if words.len()<2u64 { fail bf_usage("Missing a channel to start a task in, or a thread's ID to make one of.", "missing_arguments") }
-    let target=words[1].clone()
-    if words.len()>3u64 { fail bf_usage("tasks create takes a channel and quoted text: ${words[3]} is one too many.", "invalid_arguments") }
+    if words.len()<3u64 { fail bf_usage("Missing a channel to start a task in, or a thread's ID to make one of.", "missing_arguments") }
+    let target=words[2].clone()
+    if words.len()>4u64 { fail bf_usage("tasks create takes a channel and quoted text: ${words[4]} is one too many.", "invalid_arguments") }
     if bflag_all(flags,"attach").len()>0u64 { fail bf_class("platform","not_supported","Attachments aren't wired in this CLI build yet.") }
     let file=bflag(flags,"file")
     if file is .Some(path) {
         if bis_message_ref(target) { fail bf_usage("--file holds a plan, which starts threads in a channel, and ${target} is a thread.", "invalid_arguments") }
-        if words.len()>2u64 { fail bf_usage("Text is one task's: with --file, each task in the file has its own.", "invalid_arguments") }
+        if words.len()>3u64 { fail bf_usage("Text is one task's: with --file, each task in the file has its own.", "invalid_arguments") }
         for own in ["label","needs","for","claim","lease"] {
             if bflag_has(flags,own) { fail bf_usage("--${own} is one task's: with --file, set it on each task in the file.", "invalid_arguments") }
         }
@@ -621,7 +633,7 @@ priv fn btask_create(ctx: BCtx, words: Vec<str>, flags: BFlags)->u8 needs {std.s
             fail bf_usage("${target} becomes a task as it is: its text and options belong to the thread.", "invalid_arguments")
         }
     } else {
-        let arg: Option<str>=if words.len()>2u64 { .Some(words[2].clone()) } else { .None }
+        let arg: Option<str>=if words.len()>3u64 { .Some(words[3].clone()) } else { .None }
         if arg is .None { fail bf_usage("Missing the task's text: pass it, or - to read it from stdin. --file takes a plan of several.", "missing_arguments") }
         let raw=arg??""
         let said=if raw=="-" { let r=bstdin()?; (std.text.strip_suffix(r.clone(),"\n")??r).clone() } else { raw.clone() }
@@ -647,8 +659,8 @@ priv fn btask_create(ctx: BCtx, words: Vec<str>, flags: BFlags)->u8 needs {std.s
     0u8
 }
 
-priv fn bsettled_by(ctx: BCtx, id: str, epoch: i64)->Option<std.json.Value> {
-    let thread=bcall(ctx,"GET","/messages/${bpct(id)}","",std.json.Value.Null,true,"read #${id}") catch { BFailure{..}=>return .None }
+priv fn bsettled_by(ctx: BCtx, id: str, epoch: i64)->Option<std.json.Value> needs {Native} {
+    let thread=try { bcall(ctx,"GET","/messages/${bpct(id)}","",std.json.Value.Null,true,"read #${id}")? } catch { BFailure{..}=>return .None }
     let m=get(thread,"message")
     let task=get(m,"task")
     if !task.is_object() { return .None }
@@ -658,7 +670,7 @@ priv fn bsettled_by(ctx: BCtx, id: str, epoch: i64)->Option<std.json.Value> {
     .None
 }
 
-priv fn bsignal_child(child: std.sys.IoChild, sig: i32) {
+priv fn bsignal_child(child: std.sys.IoChild, sig: i32) needs {std.sys.ProcSys} {
     let pid=std.sys.IoChild.pid(child)
     if pid>0u32 {
         provide { std.sys.ProcSys } {
@@ -667,7 +679,7 @@ priv fn bsignal_child(child: std.sys.IoChild, sig: i32) {
     }
 }
 
-priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     let dash=-1i64
     for i in 0u64..typed.len() { if typed[i]=="--" { dash=i.to_i64(); break } }
     if dash<0i64 { fail bf_usage("Missing the command to run: put it after --.", "missing_arguments") }
@@ -675,10 +687,10 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
     for i in (dash.to_u64()+1u64)..typed.len() { command.push(typed[i].clone()) }
     if command.len()==0u64 { fail bf_usage("Missing the command to run: put it after --.", "missing_arguments") }
     let ready=bflag_bool(flags,"ready")
-    let before_count=words.len()-command.len()-1u64
-    if before_count>1u64 { fail bf_usage("tasks run takes one ${if ready {"channel"} else {"task"}} before --: ${words[2]} is one too many.", "invalid_arguments") }
+    let before_count=words.len()-command.len()-2u64
+    if before_count>1u64 { fail bf_usage("tasks run takes one ${if ready {"channel"} else {"task"}} before --: ${words[3]} is one too many.", "invalid_arguments") }
     if !ready && before_count<1u64 { fail bf_usage("Missing the task to run it on: its ID, or --ready and a channel.", "missing_arguments") }
-    let target: Option<str>=if before_count>=1u64 { .Some(words[1].clone()) } else { .None }
+    let target: Option<str>=if before_count>=1u64 { .Some(words[2].clone()) } else { .None }
     let made=bdo_claim(ctx,flags,target,ready)?
     let task=get(made,"task")
     let id=bjson_str(task,"id","")
@@ -699,17 +711,22 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
     let out_stream: std.sys.Stream=if ctx.json { std.sys.Stream.File{path:"/dev/stderr",append:true} } else { std.sys.Stream.Inherit }
     let opts=std.sys.SpawnOptions { stdin: std.sys.StdinMode.Inherit, stdout: out_stream, stderr: std.sys.Stream.Inherit, own_group: true, reset_sigpipe: true }
     let watcher=std.sys.Signals.open([std.sys.Signal.Int,std.sys.Signal.Term])?
-    let spawned=try { .Some(std.sys.spawn_io(cmd,opts)?) } catch {
+    let spawned: Option<std.sys.IoChild>=try { .Some(std.sys.spawn_io(cmd,opts)?) } catch {
         std.sys.IoError { kind, path:_ }=>{
-            let _=watcher.close()
-            let _=bclaim_drop(ctx,id.clone())
-            let _=bcall(ctx,"POST","/tasks/${bpct(id)}/release","",std.json.Value.Str{value:"{\"epoch\":${epoch},\"token\":\"${token}\"}"},true,"release #${id}") catch { BFailure{..}=>{std.json.Value.Null} }
+            bclose_signals(watcher)
+            let _=bclaim_drop(ctx,id.clone())?
+            let _=(try { bcall(ctx,"POST","/tasks/${bpct(id)}/release","",std.json.Value.Str{value:"{\"epoch\":${epoch},\"token\":\"${token}\"}"},true,"release #${id}")? } catch { BFailure{..}=>std.json.Value.Null })
             if kind is .NotFound { fail bf_class("not_found","command_not_found","Couldn't run ${command[0]}. There's no such command.") }
             fail bf_class("platform","spawn_failed","Couldn't run ${command[0]}.")
         },
     }
-    let child=spawned??fail bf_class("platform","spawn_failed","Couldn't run ${command[0]}.")
-    let every_ms=if bflag(flags,"lease").is_some() { if lease??900i64*1000i64/3i64>10000i64 {lease??900i64*1000i64/3i64} else {10000i64} } else {10000i64}
+    let child=match spawned {
+        .Some(c)=>c,
+        .None=>{ bclose_signals(watcher); fail bf_class("platform","spawn_failed","Couldn't run ${command[0]}.") },
+    }
+    let lease_secs=lease??900i64
+    let every_candidate=lease_secs*1000i64/3i64
+    let every_ms=if bflag(flags,"lease").is_some() && every_candidate>10000i64 { every_candidate } else { 10000i64 }
     let started=Native.millis(0)
     let next_renew=started+every_ms.to_u64()
     let mut_exit=std.sys.Exit.Code{code:1u8}
@@ -722,7 +739,7 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
     while !done {
         // Drain signals delivered to this process.
         loop {
-            let sig=try { std.sys.Signals.try_recv(watcher)? } catch { _=>std.Option.None }
+            let sig: Option<std.sys.Signal>=try { std.sys.Signals.try_recv(watcher)? } catch { _=>.None }
             if sig is .Some(s) {
                 let num=std.sys.Signal.number(s)
                 if !sent_signal {
@@ -742,7 +759,7 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
             let renewed=try { bcall(ctx,"POST","/tasks/${bpct(id)}/renew","",body.finish(),true,"renew the claim on #${id}")? } catch { BFailure{..}=>std.json.Value.Null }
             if renewed.is_object() {
                 let new_until=bjson_str(renewed,"until",until.clone())
-                let _=bclaim_put(ctx,id.clone(),epoch,token.clone(),new_until)
+                let _=(try { bclaim_put(ctx,id.clone(),epoch,token.clone(),new_until)? } catch { _=>false })
             } else {
                 // Check whether the command settled the task itself before treating the claim as lost.
                 match bsettled_by(ctx,id.clone(),epoch) {
@@ -757,8 +774,8 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
         }
         Native.pause(50)
     }
-    let exit=std.sys.IoChild.close_exit(move child)
-    let _=watcher.close()
+    let exit=try { std.sys.IoChild.close_exit(move child)? } catch { _=>std.sys.Exit.Unknown }
+    bclose_signals(watcher)
     let code=0u8
     let signal_num=0u8
     match exit {
@@ -767,16 +784,16 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
         std.sys.Exit.Unknown=>{ code=1u8 },
     }
     if lost {
-        let _=bclaim_drop(ctx,id.clone())
+        let _=(try { bclaim_drop(ctx,id.clone())? } catch { _=>false })
         let f=bf_class("conflict","claim_lost","Lost the claim on task #${id} while the command ran, so it was stopped.")
         fail f
     }
     if interrupted!=0u8 {
         if settled is .None {
             let body=std.json.object(); body.push("epoch",number(epoch)); body.push("token",text(token.clone()))
-            let _=try { bcall(ctx,"POST","/tasks/${bpct(id)}/release","",body.finish(),true,"release #${id}")? } catch { BFailure{..}=>std.json.Value.Null }
+            let _=(try { bcall(ctx,"POST","/tasks/${bpct(id)}/release","",body.finish(),true,"release #${id}")? } catch { BFailure{..}=>std.json.Value.Null })
         }
-        let _=bclaim_drop(ctx,id.clone())
+        let _=(try { bclaim_drop(ctx,id.clone())? } catch { _=>false })
         return interrupted
     }
     let outcome_holder: Option<str>=.None
@@ -791,11 +808,11 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
             reason=if signal_num!=0u8 {"killed by signal ${signal_num}"} else {"exited ${code}"}
             body.push("reason",text(reason))
         }
-        let wrote=try { .Some(bcall(ctx,"POST","/tasks/${bpct(id)}/${verb}","",body.finish(),true,"${verb} #${id}")?) } catch {
-            BFailure{..}=>{
+        let wrote: Option<std.json.Value>=try { .Some(bcall(ctx,"POST","/tasks/${bpct(id)}/${verb}","",body.finish(),true,"${verb} #${id}")?) } catch {
+            BFailure { exit, class, reason, message, details, next_why, next_cmd, hint, data_code, data_message, data_status, action_required }=>{
                 match bsettled_by(ctx,id.clone(),epoch) {
-                    .Some(m)=>{ settled=.Some(m); std.json.Value.Null },
-                    .None=>fail f,
+                    .Some(m)=>{ settled=.Some(m); std.Option.None },
+                    .None=>fail BFailure{exit,class,reason,message,details,next_why,next_cmd,hint,data_code,data_message,data_status,action_required},
                 }
             },
         }
@@ -805,7 +822,7 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
                 outcome_holder=.Some(if code==0u8 {"completed"} else {"failed"})
             }
         }
-        let _=bclaim_drop(ctx,id.clone())
+        let _=(try { bclaim_drop(ctx,id.clone())? } catch { _=>false })
     }
     if final_task.is_null() {
         // The command settled the task itself; read what it settled as.
@@ -815,7 +832,7 @@ priv fn btask_run(ctx: BCtx, words: Vec<str>, typed: Vec<str>, flags: BFlags)->u
             get(thread,"message")
         }
         outcome_holder=.Some(bjson_str(get(final_task,"task"),"state","completed"))
-        let _=bclaim_drop(ctx,id.clone())
+        let _=(try { bclaim_drop(ctx,id.clone())? } catch { _=>false })
     }
     let the_code: Option<i64>=if code==0u8 {.None} else {.Some(code.to_i64())}
     bprint_task(ctx,final_task,outcome_holder??"completed",the_code)

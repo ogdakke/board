@@ -2,6 +2,9 @@ namespace plasma.cli
 
 // Events (wait/tail), inbox, and grants for the top-level Board CLI.
 
+priv fn bclose_signals(move w: std.sys.SignalWatcher) needs {std.sys.Signals} {
+    let _=try { w.close()? } catch { _=>{} }
+}
 priv fn bsplit(s: str, sep: str)->Vec<str> {
     let out: Vec<str>=Vec.new()
     let from=0u64
@@ -107,7 +110,7 @@ priv fn bduration_seconds(raw: str, default_secs: i64)->i64 fails {BFailure} {
 
 // ---------- wait / tail ----------
 
-priv fn bwait_query(ctx: BCtx, flags: BFlags, target: str, after: Option<str>)->str fails {BFailure} {
+priv fn bwait_query(ctx: BCtx, flags: BFlags, target: str, after: Option<str>)->str needs {Native} fails {BFailure} {
     let q=""
     let thread=bis_message_ref(target) && !bflag_has(flags,"re")
     if thread {
@@ -115,7 +118,7 @@ priv fn bwait_query(ctx: BCtx, flags: BFlags, target: str, after: Option<str>)->
         let thread_view=bcall(ctx,"GET","/messages/${bpct(id)}","",std.json.Value.Null,true,"read #${id}")?
         let root=bjson_str(get(thread_view,"message"),"id","")
         bquery_add(mut q,"re",root)
-        let use_after=if after is .Some(_) { after } else { .Some(id) }
+        let use_after: Option<str>=if after is .Some(_) { after.clone() } else { .Some(id) }
         if use_after is .Some(a) { bquery_add(mut q,"after",std.text.strip_prefix(a.clone(),"#")??a.clone()) }
         return q
     }
@@ -136,7 +139,7 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     let target=if words.len()>1u64 { words[1].clone() } else { "".clone() }
     let timeout_raw=bflag(flags,"timeout")??"30m"
     let timeout=if bflag(flags,"timeout") is .None {1800i64} else { bduration_seconds(timeout_raw.clone(),1800i64)? }
-    let after=if bflag(flags,"after") is .Some(_) { bflag(flags,"after") } else {
+    let after: Option<str>=if bflag(flags,"after") is .Some(_) { bflag(flags,"after") } else {
         // start from now: poll once with wait=0 for the current cursor
         let q0=bwait_query(ctx,flags,target.clone(),.None)?
         let q0b=if q0=="" { "wait=0".clone() } else { "${q0}&wait=0" }
@@ -174,7 +177,7 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     else { details.push("wait sees only what arrives after it starts. For what is already there, read, or pass --after <id>.") }
     let f=bf_class("timeout","timeout","Nothing matched within ${timeout_raw}.")
     let mut_f=f
-    for d in details { mut_f.details.push(d) }
+    for d in details { mut_f.details.push(d.clone()) }
     let nextw: Vec<str>=Vec.new(); nextw.push("plasma".clone()); nextw.push("read".clone())
     if target!="" { nextw.push(target.clone()) }
     mut_f.next_why.push("See what is there now"); mut_f.next_cmd.push(nextw)
@@ -208,13 +211,24 @@ fn bcmd_tail(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     let watcher=std.sys.Signals.open([std.sys.Signal.Int])?
     loop {
         loop {
-            let sig=try { std.sys.Signals.try_recv(watcher)? } catch { _=>std.Option.None }
-            if sig is .Some(_) { let _=watcher.close(); return 130u8 }
+            let sig: Option<std.sys.Signal> = try { std.sys.Signals.try_recv(watcher)? } catch { _=>.None }
+            if sig is .Some(_) { bclose_signals(watcher); return 130u8 }
             if sig is .None { break }
         }
-        let q=bwait_query(ctx,flags,target.clone(),mut_cursor.clone())?
+        let q_opt: Option<str> = try { .Some(bwait_query(ctx,flags,target.clone(),mut_cursor.clone())?) } catch {
+            BFailure { exit, class, reason, message, details, next_why, next_cmd, hint, data_code, data_message, data_status, action_required }=>{
+                bclose_signals(watcher)
+                fail BFailure{exit,class,reason,message,details,next_why,next_cmd,hint,data_code,data_message,data_status,action_required}
+            },
+        }
+        let q=if q_opt is .Some(x) { x } else { "" }
         let q2=if q=="" { "wait=1".clone() } else { "${q}&wait=1" }
-        let page=try { bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"follow ${if target=="" {"the board"} else {target.clone()}}")? } catch { BFailure{..}=>{ let _=watcher.close(); fail f } }
+        let page=try { bcall(ctx,"GET","/events",q2,std.json.Value.Null,true,"follow ${if target=="" {"the board"} else {target.clone()}}")? } catch {
+            BFailure { exit, class, reason, message, details, next_why, next_cmd, hint, data_code, data_message, data_status, action_required }=>{
+                bclose_signals(watcher)
+                fail BFailure{exit,class,reason,message,details,next_why,next_cmd,hint,data_code,data_message,data_status,action_required}
+            },
+        }
         let events=get(page,"events")
         for i in 0u64..events.len() {
             let ev=at(events,i)
@@ -234,7 +248,7 @@ priv fn binbox_item_id(item: std.json.Value)->str {
 priv fn biso_from_ms(ms: i64)->str needs {std.sys.Clock} {
     std.time.format_rfc3339(std.time.Timestamp{ns:ms*1_000_000i64})
 }
-priv fn bparse_snooze(raw: str)->str fails {BFailure} {
+priv fn bparse_snooze(raw: str)->str needs {std.sys.Clock} fails {BFailure} {
     let s=std.text.trim(raw)
     let bs:[u8]=s
     if bs.len>=2u64 {
@@ -346,7 +360,7 @@ fn bcmd_inbox(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
         return 0u8
     }
     // list or --wait
-    if bflag(flags,"unread") && bflag(flags,"read") { fail bf_usage("--unread and --read contradict each other: pass one.", "invalid_arguments") }
+    if bflag_bool(flags,"unread") && bflag_bool(flags,"read") { fail bf_usage("--unread and --read contradict each other: pass one.", "invalid_arguments") }
     let q=""
     if bflag_bool(flags,"unread") { bquery_raw(mut q,"unread","true") }
     if bflag_bool(flags,"read") { bquery_raw(mut q,"read","true") }
@@ -393,7 +407,7 @@ priv struct BPrincipal {
     audience: str,
 }
 priv fn bprincipal_empty(prefix: str, kind: str, value: str)->BPrincipal {
-    BPrincipal{prefix,kind,value,environments:[],workflow:"".clone(),branch:"".clone(),event:"".clone(),claims:[],audience:"".clone()}
+    BPrincipal{prefix:prefix.clone(),kind:kind.clone(),value:value.clone(),environments:[],workflow:"".clone(),branch:"".clone(),event:"".clone(),claims:[],audience:"".clone()}
 }
 priv fn bprincipal_kind(s: str)->bool {
     s=="user" || s=="project" || s=="github" || s=="oidc" || s=="app" || s=="all-users" || s=="all-projects" || s=="all-apps" || s=="everyone"
@@ -417,13 +431,13 @@ priv fn bprincipal_add_modifier(mut cur: BPrincipal, name: str, value: str, remo
         if cur.kind!="github" { fail bgrant_misuse("--${name} is for --github, not --${cur.kind}.") }
         if name=="workflow" {
             if cur.workflow!="" { fail bgrant_misuse("--github takes one --workflow: name the repository again for another.") }
-            cur.workflow=value
+            cur.workflow=value.clone()
         } else if name=="git-branch" {
             if cur.branch!="" { fail bgrant_misuse("--github takes one --git-branch: name the repository again for another.") }
-            cur.branch=value
+            cur.branch=value.clone()
         } else {
             if cur.event!="" { fail bgrant_misuse("--github takes one --event: name the repository again for another.") }
-            cur.event=value
+            cur.event=value.clone()
         }
         return
     }
@@ -441,7 +455,7 @@ priv fn bprincipal_add_modifier(mut cur: BPrincipal, name: str, value: str, remo
         if cur.kind!="oidc" { fail bgrant_misuse("--audience is for --oidc, not --${cur.kind}.") }
         if value=="" { fail bgrant_misuse("--audience takes what the issuer's tokens are made out to, like api://board.") }
         if cur.audience!="" { fail bgrant_misuse("--oidc takes one --audience: name the issuer again for another.") }
-        cur.audience=value
+        cur.audience=value.clone()
         return
     }
 }
@@ -453,10 +467,10 @@ priv fn bprincipals(flags: BFlags, prefixes: Vec<str>)->Vec<BPrincipal> fails {B
         let matched=""
         for p in prefixes.clone() {
             let rest=std.text.strip_prefix(name.clone(),p.clone()) ?? ""
-            if rest!="" && std.text.starts_with(name.clone(),p.clone()) && bprincipal_kind(rest) { matched=p; break }
+            if rest!="" && std.text.starts_with(name.clone(),p.clone()) && bprincipal_kind(rest) { matched=p.clone(); break }
         }
         if matched!="" {
-            if current is .Some(c) { started.push(c) }
+            match current.clone() { .Some(c)=>started.push(c), .None=>{} }
             let raw=std.text.strip_prefix(name.clone(),matched.clone())??""
             let kind=raw.clone()
             if bprincipal_takes_value(kind.clone()) {
@@ -476,13 +490,13 @@ priv fn bprincipals(flags: BFlags, prefixes: Vec<str>)->Vec<BPrincipal> fails {B
             continue
         }
         if name=="environment" || name=="workflow" || name=="git-branch" || name=="event" || name=="claim" || name=="audience" {
-            let c=match current { .Some(x)=>x, .None=>fail bgrant_misuse("--${name} goes after the --user, --project, --github, --oidc, --app, --all-users, --all-projects, --all-apps, or --everyone it's for.") }
+            let c=match current.clone() { .Some(x)=>x, .None=>fail bgrant_misuse("--${name} goes after the --user, --project, --github, --oidc, --app, --all-users, --all-projects, --all-apps, or --everyone it's for.") }
             let removing=std.text.starts_with(c.prefix.clone(),"remove-")
-            bprincipal_add_modifier(c,name.clone(),value.clone(),removing)?
+            bprincipal_add_modifier(mut c,name.clone(),value.clone(),removing)?
             current=.Some(c)
         }
     }
-    if current is .Some(c) { started.push(c) }
+    match current.clone() { .Some(c)=>started.push(c), .None=>{} }
     started
 }
 priv fn bprincipals_json(list: Vec<BPrincipal>)->Vec<std.json.Value> {
@@ -636,7 +650,7 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
             else { let out=""; for i in 0u64..grants.len() { if i>0u64 { out.push("\n") }; out.push("created ${bjson_str(at(grants,i),"id","")}") }; bwrite_raw("${out}\n") }
             return 0u8
         }
-        let list=bprincipals(flags,[""])
+        let list=bprincipals(flags,[""])?
         if list.len()==0u64 { fail bf_usage("A grant names whom it lets in: --user, --project, --github, --oidc, --app, --all-users, --all-projects, --all-apps, or --everyone.", "missing_arguments") }
         let can_values=bflag_all(flags,"can")
         if can_values.len()==0u64 { fail bf_usage("A grant says what it lets them do: --can pattern=permissions, like --can 'ci/=read,post'.", "missing_arguments") }
@@ -659,7 +673,7 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         let named=bprincipals(flags,["add-","remove-"])?
         let add: Vec<BPrincipal>=Vec.new(); let rem: Vec<BPrincipal>=Vec.new()
         for p in named {
-            if p.prefix=="add-" { add.push(p) } else { rem.push(p) }
+            if p.prefix=="add-" { add.push(p.clone()) } else { rem.push(p.clone()) }
         }
         let has_can=bflag_has(flags,"can")
         if add.len()==0u64 && rem.len()==0u64 && !has_can { fail bf_usage("grants update ${id} changes nothing: add or remove a principal, or give --can.", "missing_arguments") }
