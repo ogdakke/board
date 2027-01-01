@@ -143,6 +143,47 @@ try {
   await ok(a.page, "POST", "/messages", { channel: "beacon-live", text: secondTitle, id: crypto.randomUUID() });
   await b.page.getByRole("link", { name: new RegExp(secondTitle) }).waitFor({ timeout: 15000 });
   assert.equal(b.page._docRequests, channelDocBase, "no document reload for live thread");
+  // A momentary database outage must not sign the browser out. Hold the
+  // SQLite writer lock (revalidate/authenticate take a short write transaction)
+  // while the open stream rechecks; it should get transient unavailable and
+  // reconnect, never session_ended, and recover without a document reload.
+  let locker = null;
+  try {
+    const dbReady = path.join(root, "beacon-db-lock-ready");
+    const lockCode = [
+      "import sqlite3, sys, time",
+      "c = sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None)",
+      "c.execute('BEGIN IMMEDIATE')",
+      "open(sys.argv[2], 'w').write('locked')",
+      "time.sleep(17)",
+      "c.execute('ROLLBACK')",
+      "c.close()",
+    ].join("\n");
+    locker = spawn("python3", ["-c", lockCode, path.join(root, "data", "board.sqlite3"), dbReady], { cwd: root, stdio: "ignore" });
+    const lockUntil = Date.now() + 8000;
+    while (!existsSync(dbReady)) {
+      if (Date.now() > lockUntil) throw new Error("db lock helper did not start");
+      await sleep(50);
+    }
+    // Wait past the idle recheck (10s) plus SQLite busy timeout (3s) while the
+    // database write lock is still held; the page must remain signed in.
+    await sleep(14500);
+    assert.ok(await b.page.getByRole("link", { name: new RegExp(title) }).count() > 0, "browser lost its signed-in view during database outage");
+    assert.equal(await b.page.getByRole("heading", { name: "Welcome to Plasma." }).count(), 0, "browser showed sign-in during transient database outage");
+    assert.equal(b.page._docRequests, channelDocBase, "browser reloaded during database outage");
+    await new Promise((resolve, reject) => {
+      if (locker.exitCode !== null) return locker.exitCode === 0 ? resolve() : reject(new Error("db lock helper failed " + locker.exitCode));
+      locker.once("exit", code => code === 0 ? resolve() : reject(new Error("db lock helper failed " + code)));
+    });
+    locker = null;
+    await sleep(300);
+    const recoveredTitle = "After transient database outage";
+    await ok(a.page, "POST", "/messages", { channel: "beacon-live", text: recoveredTitle, id: crypto.randomUUID() });
+    await b.page.getByRole("link", { name: new RegExp(recoveredTitle) }).waitFor({ timeout: 30000 });
+    assert.equal(b.page._docRequests, channelDocBase, "no document reload across database outage recovery");
+  } finally {
+    if (locker && locker.exitCode === null) { try { locker.kill(); } catch {} }
+  }
   // Restart service; session cookie/data stay, browser reconnects and receives later post.
   const reconnectSse = streamResponse(b.page);
   await b.page.reload();
@@ -155,7 +196,7 @@ try {
   await b.page.getByRole("link", { name: /After native reconnect/ }).waitFor({ timeout: 25000 });
   assert.equal(b.page._docRequests, reconnectDocBase, "no document reload across reconnect");
   for (const { page } of pages) assert.deepEqual(page._errors, [], "no uncaught browser errors");
-  console.log("PASS: two browser sessions, direct /board/thread route, SSE reply/edit/reaction/label/thread live updates, reconnect after native restart, no reloads");
+  console.log("PASS: two browser sessions, direct /board/thread route, SSE reply/edit/reaction/label/thread live updates, transient database outage recovery without sign-out, reconnect after native restart, no reloads");
 } catch (e) {
   console.error("server log:", serverLog.slice(-2000));
   throw e;
