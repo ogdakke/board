@@ -20,6 +20,8 @@ struct buffer {
     int capture;
     char *disposition;
     size_t disposition_len;
+    char *location;
+    size_t location_len;
     const char *challenge_metadata;
 };
 
@@ -57,6 +59,9 @@ static size_t header(char *p, size_t size, size_t count, void *ctx) {
             free(b->disposition);
             b->disposition = NULL;
             b->disposition_len = 0;
+            free(b->location);
+            b->location = NULL;
+            b->location_len = 0;
         }
         return n;
     }
@@ -77,6 +82,20 @@ static size_t header(char *p, size_t size, size_t count, void *ctx) {
             copy[len] = 0;
             b->disposition = copy;
             b->disposition_len = len;
+        }
+        return n;
+    }
+    if (b->capture && key == 8 && !strncasecmp(p, "Location", key)) {
+        free(b->location);
+        b->location = NULL;
+        b->location_len = 0;
+        size_t len = (size_t)(end - v);
+        char *copy = malloc(len + 1);
+        if (copy) {
+            memcpy(copy, v, len);
+            copy[len] = 0;
+            b->location = copy;
+            b->location_len = len;
         }
         return n;
     }
@@ -176,12 +195,15 @@ int32_t plasma_cli_http(const unsigned char *url, uint64_t url_len,
     }
     if (capture) {
         size_t dlen = b.disposition ? b.disposition_len : 0;
-        size_t total = dlen + 1 + b.length;
+        size_t llen = b.location ? b.location_len : 0;
+        size_t total = dlen + 1 + llen + 1 + b.length;
         unsigned char *combined = malloc(total ? total : 1);
         if (!combined) goto done;
         if (dlen) memcpy(combined, b.disposition, dlen);
         combined[dlen] = '\n';
-        if (b.length) memcpy(combined + dlen + 1, b.data, b.length);
+        if (llen) memcpy(combined + dlen + 1, b.location, llen);
+        combined[dlen + 1 + llen] = '\n';
+        if (b.length) memcpy(combined + dlen + 1 + llen + 1, b.data, b.length);
         free(b.data);
         b.data = combined;
         b.length = total;
@@ -196,6 +218,7 @@ int32_t plasma_cli_http(const unsigned char *url, uint64_t url_len,
 done:
     free(b.data);
     free(b.disposition);
+    free(b.location);
     curl_slist_free_all(list);
     curl_easy_cleanup(curl);
     free(metadata);

@@ -186,6 +186,28 @@ priv fn bfiles_header_filename(disposition:str,id:str)->str {
     bfiles_save_name(picked,id)
 }
 
+priv struct BHttp {
+    resp: BResp,
+    disposition: str,
+    location: str,
+}
+
+priv fn bfiles_encode_uri_component(s:str)->str {
+    let b:[u8]=s
+    let out=std.bytes.Bytes.with_capacity(b.len*3u64)
+    let hex:[u8]="0123456789ABCDEF"
+    for c in b {
+        let plain=(c>=65u8&&c<=90u8)||(c>=97u8&&c<=122u8)||(c>=48u8&&c<=57u8)||c==45u8||c==95u8||c==46u8||c==33u8||c==126u8||c==42u8||c==39u8||c==40u8||c==41u8
+        if plain { out.push_byte(c) }
+        else {
+            out.push_byte(37u8)
+            out.push_byte(hex[(c/16u8).to_u64()])
+            out.push_byte(hex[(c%16u8).to_u64()])
+        }
+    }
+    (try out.into_str()).ok() ?? ""
+}
+
 priv fn bfiles_type_of(name:str)->str {
     let dot=-1i64
     let b:[u8]=name
@@ -304,29 +326,56 @@ priv fn bfiles_download_failure(r:BResp,id:str)->BFailure {
     bboard_failure(r,"download ${id}")
 }
 
-priv fn bfiles_upload_failure(r:BResp,doing:str,path:str,media:str)->BFailure {
+priv fn bfiles_upload_failure(r:BResp,doing:str,path:str,media:str,base:str)->BFailure {
     if r.status==400 {
         if berror(r) is .Some(e) {
             if e.0=="attachment_type_mismatch" { return bfiles_mismatched(path,media) }
         }
     }
-    bboard_failure(r,doing)
+    if r.status>=300i64 && r.status<400i64 {
+        let f=bf_class("platform","api_error","Failed to ${doing}.")
+        f.details.push("${base} answered ${r.status}")
+        f.details.push("Board           ${base}")
+        f.data_code="http_error"; f.data_message="${base} answered ${r.status}"; f.data_status=r.status
+        return f
+    }
+    let f=bboard_failure(r,doing)
+    if f.class=="usage" { f.class="usage_no_recovery" }
+    let kind=f.class.clone()
+    if (kind=="auth"||kind=="permission"||kind=="network"||kind=="platform") && base!="" {
+        f.details.push("Board           ${base}")
+    }
+    f
 }
 
 // ---------- raw HTTP ----------
 
-priv fn bfiles_send(target:str,method:str,headers:str,body:[u8],limit:u64,timeout:u64)->BResp needs {Native} fails {BFailure} {
+priv fn bfiles_send_raw(target:str,method:str,headers:str,body:[u8],limit:u64,timeout:u64,capture:bool)->BHttp needs {Native} fails {BFailure} {
     let status=0i32; let flags=0i32; let retry=0i32; let frame=0u64; let n=0u64
-    let rc=Native.request(target,method,headers,body,limit,timeout,mut status,mut flags,mut retry,mut frame,mut n)
+    let req_limit=if capture {limit | bfiles_capture_header} else {limit}
+    let rc=Native.request(target,method,headers,body,req_limit,timeout,mut status,mut flags,mut retry,mut frame,mut n)
     if rc==2 { fail bf_class("platform","response_too_large","The board's answer was too large.") }
     if rc!=0 { fail bf_class("network","network_error","Couldn't reach the board.") }
-    BResp{status:status.to_i64(),flags,retry,body:copy_frame(frame,n)}
+    let raw=copy_frame(frame,n)
+    if capture {
+        let split=bfiles_split_capture(raw)
+        BHttp{resp:BResp{status:status.to_i64(),flags,retry,body:split.2},disposition:split.0,location:split.1}
+    } else {
+        BHttp{resp:BResp{status:status.to_i64(),flags,retry,body:raw},disposition:"",location:""}
+    }
 }
 
-priv fn bfiles_headers(ctx:BCtx,auth:bool,content_type:str,extra:Vec<(str,str)>)->str {
+priv fn bfiles_send(target:str,method:str,headers:str,body:[u8],limit:u64,timeout:u64)->BResp needs {Native} fails {BFailure} {
+    let got=bfiles_send_raw(target,method,headers,body,limit,timeout,false)?
+    got.resp
+}
+
+priv fn bfiles_headers(ctx:BCtx,include_auth:bool,include_profile:bool,content_type:str,extra:Vec<(str,str)>)->str {
     let headers="Accept: application/json\nCache-Control: no-store\nUser-Agent: plasma-cli/${board_version}"
-    if auth {
+    if include_auth {
         if ctx.token!="" { headers.push("\nAuthorization: Bearer ${ctx.token}") }
+    }
+    if include_profile {
         if ctx.profile!="" { headers.push("\nx-board-profile: ${ctx.profile}") }
     }
     if content_type!="" { headers.push("\nContent-Type: ${content_type}") }
@@ -334,23 +383,138 @@ priv fn bfiles_headers(ctx:BCtx,auth:bool,content_type:str,extra:Vec<(str,str)>)
     headers
 }
 
-priv fn bfiles_raw(ctx:BCtx,method:str,path:str,query:str,body:[u8],auth:bool,content_type:str,extra:Vec<(str,str)>,limit:u64,timeout:u64)->BResp needs {Native} fails {BFailure} {
-    let target=(ctx.url??"").clone()
-    target.push(path)
-    if query!="" { target.push("?"); target.push(query) }
-    let headers=bfiles_headers(ctx,auth,content_type,extra)
-    bfiles_send(target,method,headers,body,limit,timeout)?
+priv fn bfiles_origin(url:str)->str {
+    match (try std.text.find(url.clone(),"://")).ok() {
+        .Some(at)=>{
+            let b:[u8]=url
+            let start=at+3u64
+            let i=start
+            while i<b.len {
+                if b[i]==47u8 || b[i]==63u8 || b[i]==35u8 { break }
+                i+=1u64
+            }
+            std.text.from_utf8_slice(b[..i]) ?? url.clone()
+        },
+        .None=>"",
+    }
 }
 
-priv fn bfiles_split_capture(raw:std.bytes.Bytes)->(str,std.bytes.Bytes) {
+priv fn bfiles_strip_fragment(url:str)->str {
+    match (try std.text.find(url.clone(),"#")).ok() {
+        .Some(at)=>{
+            let b:[u8]=url
+            std.text.from_utf8_slice(b[..at]) ?? url.clone()
+        },
+        .None=>url.clone(),
+    }
+}
+
+priv fn bfiles_resolve_location(base:str,location:str)->str {
+    let loc=bfiles_strip_fragment(location)
+    if std.text.starts_with(loc.clone(),"http://") || std.text.starts_with(loc.clone(),"https://") {
+        return bfiles_strip_fragment(loc)
+    }
+    let origin=bfiles_origin(base.clone())
+    if origin=="" { return loc }
+    if std.text.starts_with(loc.clone(),"//") {
+        match (try std.text.find(base.clone(),"://")).ok() {
+            .Some(at)=>{
+                let b:[u8]=base
+                let scheme=std.text.from_utf8_slice(b[..at]) ?? "http"
+                return bfiles_strip_fragment("${scheme}:${loc}")
+            },
+            .None=>return loc,
+        }
+    }
+    if std.text.starts_with(loc.clone(),"/") { return bfiles_strip_fragment("${origin}${loc}") }
+    if std.text.starts_with(loc.clone(),"?") {
+        let b:[u8]=base
+        let cut=b.len
+        let i=0u64
+        while i<b.len {
+            if b[i]==63u8 || b[i]==35u8 { cut=i; break }
+            i+=1u64
+        }
+        return bfiles_strip_fragment("${std.text.from_utf8_slice(b[..cut])??base}${loc}")
+    }
+    if std.text.starts_with(loc.clone(),"#") { return bfiles_strip_fragment(base) }
+    let cleaned=bfiles_strip_fragment(base)
+    let b:[u8]=cleaned
+    let path_start=b.len
+    match (try std.text.find(cleaned.clone(),"://")).ok() {
+        .Some(at)=>{
+            let k=at+3u64
+            while k<b.len {
+                if b[k]==47u8 || b[k]==63u8 || b[k]==35u8 { break }
+                k+=1u64
+            }
+            if k<b.len && b[k]==47u8 { path_start=k }
+        },
+        .None=>{},
+    }
+    let cut=b.len
+    let i=path_start
+    while i<b.len {
+        if b[i]==63u8 || b[i]==35u8 { cut=i; break }
+        i+=1u64
+    }
+    let slash=-1i64
+    let j=path_start
+    while j<cut {
+        if b[j]==47u8 { slash=j.to_i64() }
+        j+=1u64
+    }
+    let dir=if slash>=0i64 {
+        std.text.from_utf8_slice(b[path_start..slash.to_u64()+1u64])??"/"
+    } else {"/"}
+    bfiles_strip_fragment("${origin}${dir}${loc}")
+}
+
+priv fn bfiles_request(ctx:BCtx,method:str,path:str,query:str,body:[u8],auth:bool,content_type:str,extra:Vec<(str,str)>,limit:u64,timeout:u64)->BHttp needs {Native} fails {BFailure} {
+    let target=(ctx.url??"").clone()
+    if path!="" { target.push(path) }
+    if query!="" { target.push("?"); target.push(query) }
+    let include_auth=auth
+    let include_profile=auth
+    let hops=0u64
+    loop {
+        let headers=bfiles_headers(ctx,include_auth,include_profile,content_type,extra)
+        let got=bfiles_send_raw(target,method,headers,body,limit,timeout,true)?
+        let redirect=got.resp.status>=300i64 && got.resp.status<400i64 && got.location!=""
+        if !redirect { return got }
+        if method!="GET" && method!="HEAD" { return got }
+        if hops>=20u64 {
+            let message="${target} redirected more than 20 times."
+            let f=bf_class("network","network_error",message.clone())
+            f.data_code="too_many_redirects"; f.data_message=message; f.data_status=got.resp.status
+            fail f
+        }
+        let next=bfiles_resolve_location(target.clone(),got.location.clone())
+        if !(std.text.starts_with(next.clone(),"http://") || std.text.starts_with(next.clone(),"https://")) { return got }
+        if bfiles_origin(next.clone())!=bfiles_origin(target.clone()) { include_auth=false }
+        target=next
+        hops+=1u64
+    }
+}
+
+priv fn bfiles_raw(ctx:BCtx,method:str,path:str,query:str,body:[u8],auth:bool,content_type:str,extra:Vec<(str,str)>,limit:u64,timeout:u64)->BResp needs {Native} fails {BFailure} {
+    let got=bfiles_request(ctx,method,path,query,body,auth,content_type,extra,limit,timeout)?
+    got.resp
+}
+
+priv fn bfiles_split_capture(raw:std.bytes.Bytes)->(str,str,std.bytes.Bytes) {
     let b=raw.view_of()
     let at=0u64
     while at<b.len && b[at]!=10u8 { at+=1u64 }
     let disposition=std.text.from_utf8_slice(b[..at]) ?? ""
-    let start=if at<b.len { at+1u64 } else { at }
+    let loc_at=if at<b.len { at+1u64 } else { at }
+    let loc_end=loc_at
+    while loc_end<b.len && b[loc_end]!=10u8 { loc_end+=1u64 }
+    let location=std.text.from_utf8_slice(b[loc_at..loc_end]) ?? ""
+    let start=if loc_end<b.len { loc_end+1u64 } else { loc_end }
     let body=std.bytes.Bytes.with_capacity(if b.len>start {b.len-start} else {0u64})
     if start<b.len { body.push_bytes(b[start..b.len]) }
-    (disposition,body)
+    (disposition,location,body)
 }
 
 priv fn bfiles_obj_header(obj:std.json.Value,key:str)->str {
@@ -434,7 +598,20 @@ priv fn bfiles_sha_b64(data:[u8])->str needs {plasma.auth.trust.Native} fails {B
     std.enc.base64_str(bytes,.Standard)
 }
 
+priv fn bfiles_small_upload(ctx:BCtx,path:str,name:str,media:str,data:[u8],doing:str)->str needs {Native} fails {BFailure} {
+    let extra: Vec<(str,str)>=Vec.new()
+    extra.push(("x-board-filename",bfiles_encode_uri_component(name.clone())))
+    let r=bfiles_raw(ctx,"POST","/attachments","",data,true,media.clone(),extra,8_388_608u64,130_000u64)?
+    if r.status<200i64 || r.status>=300i64 { fail bfiles_upload_failure(r,doing,path.clone(),media.clone(),ctx.url??"") }
+    let saved=bjson_body(r)?
+    let attachment=get(saved,"attachment")
+    let id=bjson_str(attachment,"id","")
+    if id=="" { fail bf_class("platform","api_error","Failed to ${doing}.") }
+    id
+}
+
 priv fn bfiles_upload_one(ctx:BCtx,path:str,name:str,media:str,data:[u8],doing:str)->str needs {Native,plasma.auth.trust.Native} fails {BFailure} {
+    if data.len<=bfiles_four_mb { return bfiles_small_upload(ctx,path.clone(),name.clone(),media.clone(),data,doing.clone())? }
     let body=std.json.object()
     body.push("name",text(name.clone()))
     body.push("type",text(media.clone()))
@@ -442,7 +619,20 @@ priv fn bfiles_upload_one(ctx:BCtx,path:str,name:str,media:str,data:[u8],doing:s
     body.push("sha256",text(bfiles_sha_b64(data)?))
     let start_body=std.json.encode(body.finish())
     let started=bfiles_raw(ctx,"POST","/attachments/uploads","",start_body,true,"application/json",[],8_388_608u64,130_000u64)?
-    if started.status<200i64 || started.status>=300i64 { fail bfiles_upload_failure(started,doing,path.clone(),media.clone()) }
+    if started.status==404i64 {
+        match berror(started) {
+            .Some(e)=>{
+                if e.0=="not_found" {
+                    let message="This board takes files of at most 4 MB."
+                    let f=bf_class("limit","payload_too_large","Can't ${doing}. ${message}")
+                    f.data_code="too_large"; f.data_message=message; f.data_status=413i64
+                    fail f
+                }
+            },
+            .None=>{},
+        }
+    }
+    if started.status<200i64 || started.status>=300i64 { fail bfiles_upload_failure(started,doing,path.clone(),media.clone(),ctx.url??"") }
     let ticket=bjson_body(started)?
     let upload_id=bjson_str(ticket,"id","")
     let upload_url=bjson_str(ticket,"url","")
@@ -465,7 +655,7 @@ priv fn bfiles_upload_one(ctx:BCtx,path:str,name:str,media:str,data:[u8],doing:s
     }
     let finish_body:[u8]="{}"
     let finished=bfiles_raw(ctx,"POST","/attachments/uploads/${bpct(upload_id)}","",finish_body,true,"application/json",[],8_388_608u64,130_000u64)?
-    if finished.status<200i64 || finished.status>=300i64 { fail bfiles_upload_failure(finished,doing,path.clone(),media.clone()) }
+    if finished.status<200i64 || finished.status>=300i64 { fail bfiles_upload_failure(finished,doing,path.clone(),media.clone(),ctx.url??"") }
     let saved=bjson_body(finished)?
     let attachment=get(saved,"attachment")
     let id=bjson_str(attachment,"id","")
@@ -572,10 +762,9 @@ fn bcmd_download(words:Vec<str>,typed:Vec<str>,flags:BFlags)->u8 needs {std.sys.
         fail f
     }
     let ctx=bconnect(typed,flags.clone())?
-    let r=bfiles_raw(ctx,"GET","/attachments/${bpct(id.clone())}","",b"",true,"",[],bfiles_max_bytes|bfiles_capture_header,130_000u64)?
-    let split=bfiles_split_capture(r.body)
-    let disposition=split.0
-    let response=BResp{status:r.status,flags:r.flags,retry:r.retry,body:split.1}
+    let got=bfiles_request(ctx,"GET","/attachments/${bpct(id.clone())}","",b"",true,"",[],bfiles_max_bytes,130_000u64)?
+    let disposition=got.disposition
+    let response=got.resp
     if response.status<200i64 || response.status>=300i64 { fail bfiles_download_failure(response,id.clone()) }
     let explicit_path:Option<str>=if words.len()>2u64 {Option.Some(words[2].clone())} else {Option.None}
     if explicit_path is .Some(p) && p=="-" {
@@ -683,11 +872,12 @@ test "download flag-like ids are marked only for download" {
 
 test "download response header capture and 404 failure match Board" {
     let raw=std.bytes.Bytes.with_capacity(64)
-    raw.push_str("inline; filename*=UTF-8''run.log\n")
+    raw.push_str("inline; filename*=UTF-8''run.log\n\n")
     raw.push_bytes([137u8,80u8,78u8,71u8])
     let split=bfiles_split_capture(raw)
     assert split.0=="inline; filename*=UTF-8''run.log"
-    assert split.1.len()==4u64
+    assert split.1==""
+    assert split.2.len()==4u64
     assert bfiles_header_filename(split.0.clone(),"id1")=="run.log"
     let body=std.bytes.Bytes.with_capacity(64)
     body.push_str("{\"error\":{\"code\":\"attachment_not_found\",\"message\":\"not found\"}}")

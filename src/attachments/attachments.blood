@@ -365,6 +365,37 @@ priv fn upload_as(p:Caller,rid:str,ws:str,id:str,path:str,name:str,media:str,dat
     if cancelled() {mark_orphan(p,ws,id);fail Error.Cancelled}
     finalize(p,rid,ws,id,i)?
 }
+// One-request Board upload: a small file staged without a channel until a
+// message links it. It uses the hidden direct-upload quarantine channel; the
+// same link/read rules move it into the destination channel on post/reply.
+pub fn upload_unplaced(p:Caller,rid:str,ws:str,name:str,media:str,data:[u8],access:BlobAccess,limit:u64,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if data.len==0u64 {fail Error.InvalidRequest}
+    if limit==0u64 || data.len>limit || data.len>MAX_FILE || data.len>4194304u64 {fail Error.TooLarge}
+    let name=upload_name(name)?
+    let media=normalize_media(media)
+    let id=new_attachment_id()?
+    let i=Info{key:key(access,deadline,cancelled)?,size:data.len,sha256:plasma.auth.trust.sha256(data)?}
+    let owner=write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->str {
+        let ctx=context(scope,p,rid)?
+        let actor=plasma.workspaces.consume(ctx,"attachment.upload_anywhere",plasma.workspaces.workspace_target(scope)?)?
+        let now=plasma.db.sqlite.clock_ms(scope)
+        if now>9223372036854775807i64-900000i64 {fail Error.Unavailable}
+        let ch=plasma.db.sqlite.ensure_direct_channel(scope)?
+        plasma.db.sqlite.create_upload_intent(scope,plasma.db.sqlite.UploadIntent{attachment_id:id.clone(),owner_actor_id:actor.actor_id.clone(),channel_id:ch.channel_id.clone(),object_key:i.key.clone(),name:name.clone(),media_type:media.clone(),expected_size:.Some(i.size.to_i64()),expected_checksum:.Some(i.sha256.clone()),expires_ms:now+900000i64})?
+        actor.actor_id.clone()
+    })?
+    let actual=try {write_bytes(access,i,data,limit,deadline,cancelled)?} catch {
+        Error.UnknownCommit=>{verify_unknown(access,i,deadline,cancelled)?;i.clone()},
+        e=>{mark_unwritten(p,ws,id,i);fail e},
+    }
+    if !same(i,actual) {fail Error.UnknownCommit}
+    if cancelled() {mark_orphan(p,ws,id);fail Error.Cancelled}
+    write_caller(p,ws,false,|scope:plasma.db.sqlite.Scope|->AttachmentView {
+        if !plasma.db.sqlite.finalize_upload(scope,id.clone(),owner.clone(),i.key,i.size.to_i64(),i.sha256)? {fail Error.UnknownCommit}
+        view_of(plasma.db.sqlite.attachment(scope,id)? ?? fail Error.Corrupt)?
+    })?
+}
+
 pub fn reconcile(p:Caller,rid:str,ws:str,id:str,access:BlobAccess,deadline:u64,cancelled:()->bool from{cancelled})->AttachmentView needs {std.sys.Process,std.sys.Clock,sql.Db,plasma.auth.trust.Native,plasma.storage.local.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
     let i=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope|->Info {expected(pending(scope,p,rid,id)?)?})?
     verify_unknown(access,i,deadline,cancelled)?

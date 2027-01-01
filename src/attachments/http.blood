@@ -231,12 +231,16 @@ priv fn inner(c:plasma.api.admin.Config,master:str,access:plasma.attachments.Blo
     let rid=plasma.auth.trust.new_token()?
     if post {
         if !(header(req,"range") is .Missing) {fail plasma.attachments.Error.InvalidRequest}
-        let raw=optional(req,"x-board-channel")? ?? fail plasma.attachments.Error.InvalidRequest
-        let path=decode(raw,512u64)?
         let name=if optional(req,"x-board-filename")? is .Some(s) {decode_filename(s,4096u64)?} else {"file"}
         let media=optional(req,"content-type")? ?? "application/octet-stream"
         if req.body_bytes().len>limit {fail plasma.attachments.Error.TooLarge}
-        let a=plasma.attachments.upload(.Human(p),rid,ws,path,name,media,req.body_bytes(),access,limit,deadline,cancelled)?
+        let channel=optional(req,"x-board-channel")?
+        let a: plasma.attachments.AttachmentView=if channel is .Some(raw) {
+            let path=decode(raw,512u64)?
+            plasma.attachments.upload(.Human(p),rid,ws,path,name,media,req.body_bytes(),access,limit,deadline,cancelled)?
+        } else {
+            plasma.attachments.upload_unplaced(.Human(p),rid,ws,name,media,req.body_bytes(),access,limit,deadline,cancelled)?
+        }
         let out=std.json.Writer.new()
         out.begin_object();out.field("attachment",a);out.end_object()
         return http.Response{status:201u16,content_type:"application/json",headers:PRIVATE,body:http.Body.Text(out.finish())}
