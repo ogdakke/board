@@ -11,6 +11,10 @@ priv fn channel_target(move path: str) -> Target {
     Target{workspace_id:.None,resolved_workspace_id:.None,channel_id:.None,channel:.Some(Channel{workspace_id:"w",id:"c",path:path,visibility:"open",explicit_users:[],explicit_services:[]}),path:.None,object_id:.None,exists:true,visible:true,owner_actor_id:.None,owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,session_credential_id:.None,delegation_request:.None,current_grant:.None}
 }
 
+priv fn workspace_target() -> Target {
+    Target{workspace_id:.None,resolved_workspace_id:.None,channel_id:.None,channel:.None,path:.None,object_id:.None,exists:true,visible:true,owner_actor_id:.None,owner_user_id:.None,references:[],membership_change:.None,task:.None,label_kind:.None,session_credential_id:.None,delegation_request:.None,current_grant:.None}
+}
+
 // Model 1: the workspace's board access and grant rules (CanLine). Read only
 // access must refuse a post in that channel, with no narrowing involved.
 test "board access alone refuses a post that only read access allows" {
@@ -45,6 +49,33 @@ test "caller narrowing does not refuse when no narrowing was requested" {
     let ctx=empty_context(.None)
     let t=channel_target("general")
     assert narrowed(ctx,t,"message.create") is .None
+}
+
+test "every policy operation has an explicit narrowing need" {
+    let ops=operations()
+    assert ops.len()==62u64
+    for op in ops {
+        if !needs_explicit(op) { assert false }
+    }
+}
+
+test "caller narrowing task list allows workspace and readable channels and hides others" {
+    let .Some(c)=parse_can("general=read",|_:str|->bool {true}) else { assert false }
+    let ctx=empty_context(.Some(c))
+    assert narrowed(ctx,workspace_target(),"task.list") is .None
+    assert narrowed(ctx,channel_target("general"),"task.list") is .None
+    assert narrowed(ctx,channel_target("hidden"),"task.list") is .Some(.NotFound)
+}
+
+test "caller narrowing typing requires read and post" {
+    let .Some(rw)=parse_can("general=read,post",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(rw)),channel_target("general"),"typing.write") is .None
+    let .Some(ro)=parse_can("general=read",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(ro)),channel_target("general"),"typing.write") is .Some(.Forbidden)
+    let .Some(po)=parse_can("general=post",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(po)),channel_target("general"),"typing.write") is .Some(.NotFound)
+    let .Some(ne)=parse_can("other=read",|_:str|->bool {true}) else { assert false }
+    assert narrowed(empty_context(.Some(ne)),channel_target("general"),"typing.write") is .Some(.NotFound)
 }
 
 test "upload start anywhere follows Board post or sync rule" {
