@@ -70,8 +70,8 @@ def main():
             expected=hashlib.sha256(payload).hexdigest()
             def upload(data,name):
                 st,raw,_=bench.request(port,route,"POST",data,{**headers,"X-Board-Filename":quote(name,safe="")},30)
-                assert st==200,("upload",st)
-                info=json.loads(raw);assert info["size"]==len(data)
+                assert st==201,("upload",st)
+                info=json.loads(raw)["attachment"];assert info["size"]==len(data)
                 return info
             large=upload(payload,"large.bin")
             message=browser.json_call(base+"/messages","POST",{"channel":"integration","text":"attachment parity",

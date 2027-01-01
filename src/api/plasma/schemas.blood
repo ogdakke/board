@@ -8,7 +8,7 @@ priv fn schema_response(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:http
         GET_SCHEMA=>reply(200u16,std.json.encode(plasma.schemas.get(a,rid,ws,path_arg(req,1u64,128u64)?)?)),
         CREATE_SCHEMA=>{
             let v=body(req,["name","version","description","schema"],[],65536u64,32u64)?
-            let input=try {std.json.decode<plasma.schemas.Input>(v.encode())?} catch {_=>fail plasma.schemas.Error.InvalidSchema}
+            let input=try {std.json.decode<plasma.schemas.Input>(v.encode())?} catch {_=>fail plasma.schemas.Error.InvalidRequest}
             reply(200u16,std.json.encode(plasma.schemas.create(a,rid,ws,input)?))
         },
         _=>fail Error.InvalidRequest,
