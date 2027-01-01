@@ -1045,7 +1045,7 @@ priv fn bmissing_usage(cmd: str, words: Vec<str>, typed: Vec<str>, flags: BFlags
 
 // ---------- dispatch ----------
 
-pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {std.sys.IoError} {
+pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.os.Libc,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {std.sys.IoError} {
     let argv: Vec<str> = Vec.new()
     let i=0u64
     while std.sys.Env.arg_bytes(i) is .Some(bytes) {
@@ -1126,7 +1126,7 @@ pub fn run_board()->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,s
         _=>?,
     }
 }
-priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags, typed: Vec<str>)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
+priv fn bdispatch(meta: std.json.Value, cmd: str, words: Vec<str>, flags: BFlags, typed: Vec<str>)->u8 needs {std.sys.Env,std.sys.Stdio,std.sys.Fs,std.os.Libc,std.sys.Net,std.sys.Poll,std.sys.Clock,Native,std.sys.Process,std.sys.Signals,std.sys.ProcSys,plasma.auth.trust.Native} fails {BFailure,std.sys.IoError} {
     if cmd=="whoami" { return bcmd_whoami(words,typed,flags)? }
     if cmd=="channels" { return bcmd_channels(meta,words,typed,flags)? }
     if cmd=="actors" { return bcmd_actors(words,typed,flags)? }

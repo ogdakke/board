@@ -3,8 +3,9 @@
 
 Every case runs with a temporary HOME directory; the real home directory is
 never read or written. No server or network is used. Files are checked for
-exact preservation of unrelated bytes, marker-only removal, symlink and
-malformed/unreadable refusals, and idempotent second runs.
+exact preservation of unrelated bytes, marker-only removal, symlinked
+parents/final files with link and mode preservation, malformed/unreadable
+config refusals, Pi soft errors, and idempotent second runs.
 """
 import argparse
 import json
@@ -359,47 +360,109 @@ def main():
                 before = tree_snapshot(home)
                 r = run(home, ["hooks", "uninstall", "claude"], at, expect=1)
                 assert tree_snapshot(home) == before, f"shape refusal changed {bad}"
-            # Pi JSON-looking COMMAND line with bad JSON is malformed and refused.
-            pi = home / "pi-agent" / "extensions" / "board.ts"
-            write(pi, 'const COMMAND = "bad\\q"\nexport default function x() {}\n')
-            at_pi = {"HOME": str(home), "PI_CODING_AGENT_DIR": str(home / "pi-agent")}
-            before = tree_snapshot(home)
-            r = run(home, ["hooks", "uninstall", "pi"], at_pi, expect=1)
-            assert tree_snapshot(home) == before, "malformed extension changed"
-            # Symlink hook file is refused and its target stays unchanged.
-            target = home / "outside.json"
-            payload = '{"hooks":{"Stop":[{"hooks":[{"command":"plasma hook stop --agent claude"}]}]}}'
-            write(target, payload)
-            claude.parent.mkdir(parents=True, exist_ok=True)
-            if claude.exists() or claude.is_symlink():
-                claude.unlink()
-            claude.symlink_to(target)
-            before = tree_snapshot(home)
-            r = run(home, ["hooks", "uninstall", "claude"], at, expect=1)
-            assert "symbolic link" in r.stderr, r.stderr
-            assert tree_snapshot(home) == before, "symlink refusal changed files/target"
-            # Symlink parent directory is refused too.
-            claude.unlink()
-            claude.parent.rmdir()
-            outside_dir = home / "outside-dir"
-            outside_dir.mkdir()
-            (outside_dir / "settings.json").write_text(payload)
-            (home / ".claude").symlink_to(outside_dir)
-            before = tree_snapshot(home)
-            r = run(home, ["hooks", "uninstall", "claude"], at, expect=1)
-            assert tree_snapshot(home) == before, "parent symlink refusal changed files"
-            # Unreadable regular file (only meaningful when not root).
+            # Unreadable regular config (only meaningful when not root) is refused
+            # and its bytes stay unchanged.
             if os.geteuid() != 0:
-                (home / ".claude").unlink()
-                claude.parent.mkdir()
+                payload = '{"hooks":{"Stop":[{"hooks":[{"command":"plasma hook stop --agent claude"}]}]}}'
                 write(claude, payload, mode=0)
                 before = tree_snapshot(home)
                 r = run(home, ["hooks", "uninstall", "claude"], at, expect=1)
                 assert tree_snapshot(home) == before, "unreadable refusal changed files"
                 claude.chmod(0o600)
-            return {"malformed": True, "symlink": True, "unreadable": os.geteuid() != 0}
+            return {"malformed": True, "wrong_shape": True, "unreadable": os.geteuid() != 0}
         return with_home(body)
-    check("malformed, wrong-shape, symlink and unreadable files are refused without changes", refusals)
+    check("malformed, wrong-shape and unreadable config files are refused without changes", refusals)
+
+    def symlinks_pi_errors_and_modes():
+        def body(home):
+            at = {"HOME": str(home), "PI_CODING_AGENT_DIR": str(home / "pi-agent")}
+            # A symlinked parent directory is a normal dotfiles setup; edit the
+            # real settings file, keep the parent link, and preserve its mode.
+            outside_dir = home / "outside-dir"
+            outside_dir.mkdir()
+            real_cfg = outside_dir / "settings.json"
+            write(real_cfg, '{"permissions":{"allow":["Bash(plasma reply:*)","Bash(ls:*)"],"deny":["Bash(rm:*)"]},"hooks":{"Stop":[{"hooks":[{"command":"plasma hook stop --agent claude"}]}]},"x":1}', mode=0o640)
+            (home / ".claude").symlink_to(outside_dir)
+            r = run(home, ["hooks", "uninstall", "claude"], at, expect=0)
+            assert r.stdout == "Claude Code  removed  ~/.claude/settings.json\n", r.stdout
+            assert (home / ".claude").is_symlink(), "parent symlink was replaced"
+            assert real_cfg.exists()
+            parsed = json.loads(real_cfg.read_text())
+            assert parsed["permissions"]["allow"] == ["Bash(ls:*)"], parsed
+            assert parsed["hooks"] == {"Stop": []} or parsed["hooks"] == {}, parsed
+            assert stat.S_IMODE(real_cfg.stat().st_mode) == 0o640, oct(real_cfg.stat().st_mode)
+            (home / ".claude").unlink()
+
+            # Final symlink with someone else's/no hook: not installed, link and
+            # target are untouched, exit 0 (never refuse when nothing is ours).
+            claude = home / ".claude" / "settings.json"
+            claude.parent.mkdir()
+            target = home / "real-settings.json"
+            write(target, '{"hooks":{"Stop":[{"hooks":[{"command":"other-tool hook stop --agent reviewer"}]}]},"keep":true}')
+            claude.symlink_to(target)
+            before = tree_snapshot(home)
+            r = run(home, ["hooks", "uninstall", "claude"], at, expect=0)
+            assert r.stdout == "Claude Code  not installed\n", r.stdout
+            assert claude.is_symlink(), "unrelated final symlink was replaced"
+            assert tree_snapshot(home) == before, "unrelated symlink case changed files"
+
+            # Dangling symlink behaves like a missing settings file.
+            claude.unlink()
+            claude.symlink_to(home / "missing-target.json")
+            before = tree_snapshot(home)
+            r = run(home, ["hooks", "uninstall", "claude"], at, expect=0)
+            assert r.stdout == "Claude Code  not installed\n", r.stdout
+            assert claude.is_symlink() and not (home / "missing-target.json").exists()
+            assert tree_snapshot(home) == before, "dangling symlink changed files"
+
+            # Final symlink with our hook: edit the target, keep the link, and
+            # preserve the target's permission bits.
+            target.unlink()
+            write(target, '{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{"Stop":[{"hooks":[{"command":"plasma hook stop --agent claude"}]}]},"keep":true}', mode=0o640)
+            claude.unlink()
+            claude.symlink_to(target)
+            before_link = os.readlink(claude)
+            r = run(home, ["hooks", "uninstall", "claude"], at, expect=0)
+            assert r.stdout == "Claude Code  removed  ~/.claude/settings.json\n", r.stdout
+            assert claude.is_symlink() and os.readlink(claude) == before_link, "final symlink was replaced"
+            parsed = json.loads(target.read_text())
+            assert "Stop" not in parsed["hooks"] and parsed["keep"] is True, parsed
+            assert parsed["permissions"]["allow"] == ["Bash(ls:*)"], parsed
+            assert stat.S_IMODE(target.stat().st_mode) == 0o640, oct(target.stat().st_mode)
+            assert not list(home.rglob("*.board-tmp")) and not list(target.parent.glob(".blood-tmp*")), "temp files left"
+
+            # Pi read/parse errors are "not installed": exit 0, untouched. This
+            # matches Board's installedHook catch-return-null behavior.
+            pi = home / "pi-agent" / "extensions" / "board.ts"
+            for payload in [
+                'const COMMAND = "bad\\q"\nexport default function x() {}\n',
+                'const COMMAND = "other tool"\nexport default function x() {}\n',
+                '// no command line here\n',
+            ]:
+                write(pi, payload)
+                before = tree_snapshot(home)
+                r = run(home, ["hooks", "uninstall", "pi"], at, expect=0)
+                assert r.stdout == "Pi  not installed\n" and r.stderr == "", (r.stdout, r.stderr)
+                assert tree_snapshot(home) == before, "Pi non-ours/error changed the extension"
+            # Invalid UTF-8 extension is also not installed and untouched.
+            raw = b"const COMMAND = \"\\xff\"\n"
+            pi.write_bytes(raw)
+            before = tree_snapshot(home)
+            r = run(home, ["hooks", "uninstall", "pi"], at, expect=0)
+            assert r.stdout == "Pi  not installed\n" and r.stderr == "", (r.stdout, r.stderr)
+            assert tree_snapshot(home) == before, "invalid UTF-8 Pi extension changed"
+            # Unreadable Pi extension is not installed and untouched.
+            if os.geteuid() != 0:
+                write(pi, 'const COMMAND = "vb hook stop --agent pi"\n')
+                pi.chmod(0)
+                before = tree_snapshot(home)
+                r = run(home, ["hooks", "uninstall", "pi"], at, expect=0)
+                assert r.stdout == "Pi  not installed\n" and r.stderr == "", (r.stdout, r.stderr)
+                assert tree_snapshot(home) == before, "unreadable Pi extension changed"
+                pi.chmod(0o600)
+            return {"parent_symlink": True, "final_symlink": True, "mode_preserved": True, "pi_soft": True}
+        return with_home(body)
+    check("symlinked parents/files, mode preservation, and Pi read/parse errors", symlinks_pi_errors_and_modes)
 
     def cursor_version_only_and_extra_keys():
         def body(home):

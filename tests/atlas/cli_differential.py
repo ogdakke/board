@@ -11,8 +11,9 @@ pinned @vercel/board 0.89.0 CLI (`tests/parity/node_modules`) and the native
   bad      one invalid value for a string/boolean option the command takes
 
 Only the CLI name prefix is normalized (`vb`/`board` vs `plasma`). Exit code,
-stdout and stderr are compared byte for byte after normalization. Nothing
-contacts a server; HOME is a fresh temporary directory with no credentials.
+stdout and stderr are compared byte for byte after normalization. Fixture
+cases also compare isolated temp-HOME hook files (Pi malformed/unreadable
+extension stays untouched), with no server or credentials.
 """
 import argparse
 import concurrent.futures
@@ -226,6 +227,94 @@ def run_one(cmd, argv, cwd, home, timeout=15):
         }
 
 
+
+HOOK_FIXTURES = [
+    {
+        "id": "hooks|pi-invalid-json",
+        "argv": ["hooks", "uninstall", "pi"],
+        "path": ".pi/agent/extensions/board.ts",
+        "payload": b'const COMMAND = "bad\\q"\nexport default function x() {}\n',
+        "mode": 0o600,
+        "unchanged": True,
+    },
+    {
+        "id": "hooks|pi-unreadable",
+        "argv": ["hooks", "uninstall", "pi"],
+        "path": ".pi/agent/extensions/board.ts",
+        "payload": b'const COMMAND = "vb hook stop --agent pi"\nexport default function x() {}\n',
+        "mode": 0,
+        "unchanged": True,
+    },
+]
+
+
+def snapshot_tree(root):
+    out = {}
+    for base, dirs, files in os.walk(root, followlinks=False):
+        dirs.sort()
+        files.sort()
+        basep = pathlib.Path(base)
+        for name in dirs + files:
+            p = basep / name
+            rel = str(p.relative_to(root))
+            st = p.lstat()
+            if p.is_symlink():
+                out[rel] = ("link", os.readlink(p))
+            elif p.is_dir():
+                out[rel] = ("dir", st.st_mode)
+            elif p.is_file():
+                try:
+                    out[rel] = ("file", p.read_bytes(), st.st_mode)
+                except PermissionError:
+                    out[rel] = ("file-unreadable", st.st_mode, st.st_size)
+            else:
+                out[rel] = ("other", st.st_mode)
+    return out
+
+
+def run_hook_fixtures(reference, binary, node, scratch, filt, workers):
+    cases = [c for c in HOOK_FIXTURES if not filt or filt in c["id"]]
+    if not cases:
+        return []
+    rows = []
+    with tempfile.TemporaryDirectory(prefix="atlas-hook-diff-", **scratch) as raw:
+        base = pathlib.Path(raw)
+        for case in cases:
+            sides = {}
+            for side_name, cmd in (("reference", [node, str(reference)]), ("plasma", [str(binary)])):
+                home = base / case["id"].replace("|", "-").replace("/", "-") / side_name
+                home.mkdir(parents=True, mode=0o700)
+                target = home / case["path"]
+                target.parent.mkdir(parents=True, mode=0o700)
+                target.write_bytes(case["payload"])
+                target.chmod(case["mode"])
+                before = snapshot_tree(home)
+                got = run_one(cmd, case["argv"], home, home)
+                after = snapshot_tree(home)
+                sides[side_name] = (got, before, after)
+            ref, ref_before, ref_after = sides["reference"]
+            pl, pl_before, pl_after = sides["plasma"]
+            refs = normalize_reference(ref["stdout"])
+            refe = normalize_reference(ref["stderr"])
+            plas = normalize_plasma(pl["stdout"])
+            plae = normalize_plasma(pl["stderr"])
+            same = (
+                ref["rc"] == pl["rc"]
+                and ref["timed_out"] == pl["timed_out"]
+                and refs == plas
+                and refe == plae
+                and ref_before == ref_after == pl_before == pl_after
+            )
+            rows.append({
+                "id": case["id"],
+                "kind": "hooks",
+                "argv": case["argv"],
+                "same": same,
+                "reference": {"rc": ref["rc"], "stdout": refs, "stderr": refe},
+                "plasma": {"rc": pl["rc"], "stdout": plas, "stderr": plae},
+            })
+    return rows
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--binary", type=pathlib.Path, required=True)
@@ -284,10 +373,15 @@ def main():
         with concurrent.futures.ThreadPoolExecutor(max_workers=a.workers) as pool:
             for row in pool.map(compare, probes):
                 rows.append(row)
+    hook_rows = run_hook_fixtures(
+        reference, binary, a.node,
+        {"dir": str(a.scratch.resolve())} if a.scratch else {}, a.filter, a.workers,
+    )
+    rows.extend(hook_rows)
     matches = [r for r in rows if r["same"]]
     diffs = [r for r in rows if not r["same"]]
     by_kind = {}
-    for kind in ("help", "unknown", "missing", "bad"):
+    for kind in ("help", "unknown", "missing", "bad", "hooks"):
         subset = [r for r in rows if r["kind"] == kind]
         by_kind[kind] = {
             "total": len(subset),

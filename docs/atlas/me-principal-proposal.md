@@ -237,3 +237,37 @@ and return `local:user:<user_id>`. Treat project/app/GitHub/OIDC principals as
 separate schema/policy work rather than returning shapes the grant system
 cannot honor. Do not change only the `/me` string while leaving `message.by`
 and task/profile actor IDs on the old representation.
+
+## Addendum after Sol review: additive `/me` grant principal
+
+Sol's decision: do not change `/me.principal` or stored actor IDs now; a partial
+identity change is worse than leaving them. Instead propose one additive `/me`
+field that names the grant principal the caller actually writes as, e.g.:
+
+```json
+"grantPrincipal": { "kind": "user", "userId": "<user_id>" }
+```
+
+Use the same shape as a grant's `PrincipalView` (for a person:
+`{kind:"user", userId:string}`; for a project deployment, if later supported:
+`{kind:"project", projectId:string, environments:string[]}`). Return it from the
+same authenticated caller lookup that builds `/me`, without changing
+`actor`, `principal`, `profile`, `by`, task/profile actor IDs, grants, or
+cursors. Where no grant principal can be represented safely, omit/null the field
+rather than inventing one.
+
+Intended Plasma CLI use:
+- `channels create --private` builds the creator grant from `grantPrincipal`
+  instead of parsing `principal.split(':')`.
+- Grant lockout checks and recovery flags use the same field rather than
+  guessing the caller's grant identity from the `principal` string.
+- Keep all grant writes and validation server-side; this field is descriptive
+  identity, not authorization.
+
+This field is an identity answer, so agree on its name and exact shape with
+Keyring before implementing it. Keep the official SDK `creatorOf` failure on
+Plasma's current `principal` string as an open gap:
+`packages/board/src/client/client.ts:376-381` (`creatorOf` parses
+`source:kind:id[:environment]`) and `client.ts:747` (used by
+`createChannel --private`). That gap remains until either the SDK or the wire
+identity changes; the additive field does not make the pinned SDK read it.
