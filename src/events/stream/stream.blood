@@ -379,11 +379,17 @@ pub fn head_of(ws:str)->i64 needs {sql.Db} {
 // through the browser path; a lost session, a changed actor or lost membership
 // closes the stream with a fixed reason.
 pub fn check(key:str,admin:plasma.api.admin.Config,job:Job,rid:str)->Step needs {sql.Db,plasma.auth.trust.Native,std.sys.Process} {
-    let checked:Option<plasma.auth.accounts.Principal>=try {plasma.api.admin.revalidate(admin,job.token.clone())?}
-    match checked {
-        .None=>return closed("session_ended"),
-        .Some(p)=>{if p.actor_id!=job.who.actor_id {return closed("session_ended")}},
+    // A database or availability failure is not a sign-out. Only a session
+    // credential that is actually missing/invalid/expired/revoked ends the
+    // stream with session_ended; every other failure is a transient unavailable
+    // so the browser reconnects from its last event ID.
+    let p=try {plasma.api.admin.revalidate(admin,job.token.clone())?} catch {
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
+            | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
+            | plasma.auth.accounts.Error.InvalidInput => return closed("session_ended"),
+        _=>return closed("unavailable"),
     }
+    if p.actor_id!=job.who.actor_id {return closed("session_ended")}
     let start:plasma.events.delivery.Start=match job.resume.clone() {
         .Some(wire)=>plasma.events.delivery.Start.Cursor(wire),
         .None=>plasma.events.delivery.Start.Checkpoint,
@@ -415,11 +421,35 @@ priv fn start_checked(r:Registry,key:str,admin:plasma.api.admin.Config,meta:http
     // The browser stream uses the full session principal. A caller that asks
     // to be narrowed or to act as a profile is refused, never served wider.
     if !(header(req,"x-board-can") is .Missing) || !(header(req,"x-board-profile") is .Missing) || !(header(req,"x-board-scope") is .Missing) {fail StartError.Forbidden}
-    let p=try {plasma.api.admin.authenticate(admin,req,false)?} catch {_=>fail StartError.Unauthorized}
-    let handle=try {plasma.api.admin.session_handle(admin,req)?} catch {_=>fail StartError.Unauthorized}
+    let p=try {plasma.api.admin.authenticate(admin,req,false)?} catch {
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
+            | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
+            | plasma.auth.accounts.Error.InvalidInput => fail StartError.Unauthorized,
+        _=>fail StartError.Unavailable,
+    }
+    let handle=try {plasma.api.admin.session_handle(admin,req)?} catch {
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
+            | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
+            | plasma.auth.accounts.Error.InvalidInput => fail StartError.Unauthorized,
+        _=>fail StartError.Unavailable,
+    }
     let ws:str=(req.param(0u64) ?? fail StartError.Forbidden).clone()
     let rid=try {plasma.auth.trust.new_token()?} catch {_=>fail StartError.Unavailable}
-    try {plasma.events.delivery.catalog(plasma.events.delivery.Access.Browser(p.clone()),rid.clone(),ws.clone())?} catch {_=>fail StartError.Forbidden}
+    try {plasma.events.delivery.catalog(plasma.events.delivery.Access.Browser(p.clone()),rid.clone(),ws.clone())?} catch {
+        plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential
+            | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential
+            | plasma.auth.accounts.Error.InvalidInput
+            | plasma.auth.policy.AuthError.AuthRequired | plasma.auth.policy.AuthError.InvalidCredential
+            | plasma.auth.policy.AuthError.ExpiredCredential | plasma.auth.policy.AuthError.RevokedCredential
+            => fail StartError.Unauthorized,
+        plasma.events.delivery.Error.PermissionDenied | plasma.workspaces.Error.Forbidden
+            | plasma.workspaces.Error.WorkspaceNotFound
+            | plasma.auth.accounts.Error.Forbidden | plasma.auth.accounts.Error.NotFound
+            | plasma.auth.policy.AuthError.Forbidden | plasma.auth.policy.AuthError.NotFound
+            | plasma.auth.agents.Error.Forbidden | plasma.auth.agents.Error.NotFound
+            => fail StartError.Forbidden,
+        _=>fail StartError.Unavailable,
+    }
     let last_header=header(req,"last-event-id")
     let resuming=last_header is .Value
     let resume:Option<str>=match last_header {

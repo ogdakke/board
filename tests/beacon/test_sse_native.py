@@ -354,6 +354,30 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 reject_check(port, base + "/events/stream",
                              {"Accept": "text/event-stream", "Cookie": member_cookie}, 403, "lost access reconnect")
 
+                # Database temporarily unavailable while a stream is open:
+                # revalidate must close with transient unavailable, never
+                # session_ended, and the same session recovers afterwards.
+                if backend == "sqlite":
+                    db_stream = Stream(port, base + "/events/stream", owner_cookie)
+                    assert db_stream.status == 200
+                    lock = sqlite3.connect(sqlite_path, timeout=0, isolation_level=None)
+                    lock.execute("BEGIN IMMEDIATE")
+                    try:
+                        cf = db_stream.frame_with(lambda f: f["event"] == "closed", timeout=22)
+                        assert json.loads(cf["data"])["reason"] == "unavailable", "DB busy must not sign out"
+                        assert db_stream.frame(timeout=3) is None
+                    finally:
+                        lock.execute("ROLLBACK")
+                        lock.close()
+                    db_stream.close()
+                    recovered = Stream(port, base + "/events/stream", owner_cookie)
+                    assert recovered.status == 200
+                    rec_msg = owner.json_call(base + "/messages", "POST",
+                                               {"re": root_msg["id"], "text": "after db outage", "id": "after-db-outage"})["message"]
+                    rf = recovered.frame_with(lambda f: f["event"] == "envelope", timeout=8)
+                    assert json.loads(rf["data"])["subject"]["id"] == rec_msg["id"]
+                    recovered.close()
+
                 # A second invited session stays valid to hold a stream across shutdown.
                 inv2 = owner.json_call("/api/invitations/issue", "POST",
                                        {"workspaceId": ws, "email": "member@example.invalid", "role": "member"})
