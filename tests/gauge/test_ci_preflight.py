@@ -876,5 +876,141 @@ class LaneOwnershipTests(unittest.TestCase):
         self.assertFalse(build.exists())
 
 
+class FastSmokeRecordTests(unittest.TestCase):
+    def test_red_fast_smoke_stage_finishes_red_and_writes_red_record(self):
+        original_root = preflight.ROOT
+        original_check_tools = preflight.check_required_tools
+        original_stage_run = preflight.StageRunner.run
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            repo = tmp_path / "repo"
+            repo.mkdir()
+            subprocess.run(
+                ["git", "-C", str(repo), "init", "-q", "-b",
+                 "swarm/candidate-test-lane"],
+                check=True,
+            )
+            (repo / ".github" / "ci").mkdir(parents=True)
+            (repo / ".github" / "ci" / "suites.json").write_text(
+                json.dumps({"extraSuites": [], "suites": []}), encoding="utf-8",
+            )
+            scripts_dir = repo / ".github" / "scripts"
+            scripts_dir.mkdir(parents=True)
+            plan_script = scripts_dir / "ci_plan.py"
+            plan_script.write_text(
+                "import argparse, json, pathlib, subprocess\n"
+                "p = argparse.ArgumentParser()\n"
+                "p.add_argument('--root')\n"
+                "p.add_argument('--out', required=True)\n"
+                "a = p.parse_args()\n"
+                "commit = subprocess.check_output(['git', '-C', a.root, "
+                "'rev-parse', 'HEAD'], text=True).strip()\n"
+                "plan = {'candidate': commit, 'selectedSuites': [], "
+                "'fixtures': [], 'fallback': False, 'unmappedFallback': False, "
+                "'changedFiles': [], 'nativeInputHash': 'n' * 64, "
+                "'webInputHash': 'w' * 64}\n"
+                "pathlib.Path(a.out).write_text(json.dumps(plan), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            smoke_script = scripts_dir / "ci_fast_smoke.py"
+            smoke_script.write_text(
+                "import sys\n"
+                "print('FAST-SMOKE fake red')\n"
+                "raise SystemExit(1)\n",
+                encoding="utf-8",
+            )
+            (repo / "toolchain").mkdir()
+            (repo / "toolchain" / "blood.lock").write_text("version=0.0.28\n")
+            vendor = repo / "vendor" / "libpq"
+            (vendor / "include" / "postgresql").mkdir(parents=True)
+            (vendor / "lib").mkdir(parents=True)
+            (vendor / "include" / "postgresql" / "libpq-fe.h").write_text("h")
+            (vendor / "lib" / "libpq.so").write_text("so")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "user.name=T",
+                 "-c", "user.email=t@example.invalid", "commit", "-qm", "base"],
+                check=True,
+            )
+            commit = subprocess.check_output(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True,
+            ).strip()
+
+            heavy_root = tmp_path / "heavy"
+            build_dir = heavy_root / "out" / "candidate-test-lane"
+            build_dir.mkdir(parents=True)
+            binary = build_dir / "plasma"
+            binary.write_text("test-binary")
+            image = "sha256:testimage"
+            native_hash = "n" * 64
+            build_key = preflight.native_build_key(native_hash, image)
+            (build_dir / "build.json").write_text(json.dumps({
+                "schemaVersion": 2,
+                "commit": commit,
+                "tree": subprocess.check_output(
+                    ["git", "-C", str(repo), "rev-parse", "HEAD^{tree}"],
+                    text=True,
+                ).strip(),
+                "nativeInputHash": native_hash,
+                "toolchainImageId": image,
+                "nativeBuildKey": build_key,
+                "binarySha256": preflight.sha256_file(binary),
+            }), encoding="utf-8")
+
+            preflight.ROOT = repo
+            preflight.check_required_tools = lambda args, build_dir: ([], {
+                "venv": tmp_path / "venv",
+                "toolchainImageId": image,
+                "docker": "/bin/false",
+                "blood": "/bin/false",
+                "node": "/bin/false",
+            })
+
+            def stage_run(self, stage, argv, cwd, env=None):
+                if stage in ("plan", "fast-smoke"):
+                    return original_stage_run(self, stage, argv, cwd, env)
+                if stage == "toolchain":
+                    return original_stage_run(
+                        self, stage,
+                        [sys.executable, "-c",
+                         "print('blood 0.0.28 (test-stage)')"],
+                        cwd, env,
+                    )
+                if stage in (
+                    "libpq-prepare", "pkg-fetch", "typecheck", "lint",
+                    "native-unit-tests",
+                ):
+                    return original_stage_run(
+                        self, stage,
+                        [sys.executable, "-c", "pass"],
+                        cwd, env,
+                    )
+                return original_stage_run(self, stage, argv, cwd, env)
+
+            preflight.StageRunner.run = stage_run
+            try:
+                rc = preflight.main([
+                    "--no-heavy",
+                    "--heavy-root", str(heavy_root),
+                    "--build-dir", str(build_dir),
+                    "--revision", commit,
+                    "--venv", str(tmp_path / "venv"),
+                ])
+            finally:
+                preflight.ROOT = original_root
+                preflight.check_required_tools = original_check_tools
+                preflight.StageRunner.run = original_stage_run
+
+            record_path = build_dir / "preflight" / "records" / f"{commit}.json"
+            self.assertEqual(rc, 1)
+            self.assertTrue(record_path.is_file())
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            self.assertEqual(record["status"], "red")
+            smoke = [r for r in record["results"] if r["stage"] == "fast-smoke"]
+            self.assertEqual(len(smoke), 1)
+            self.assertEqual(smoke[0]["status"], "fail")
+            self.assertEqual(smoke[0]["exitCode"], 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
