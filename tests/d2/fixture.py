@@ -12,6 +12,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "perf"))
+import bench
+
 def run(args,**kw):
     return subprocess.run([str(x) for x in args],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,**kw)
 
@@ -111,8 +114,7 @@ def cluster(base):
         run(["openssl","x509","-req","-in",csr,"-CA",ca,"-CAkey",cakey,"-CAcreateserial","-days","1","-extfile",ext,"-out",crt])
         key.chmod(0o600)
         (data/"pg_hba.conf").write_text("hostssl all all 127.0.0.1/32 scram-sha-256\nhostnossl all all 127.0.0.1/32 reject\n")
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1",0));port=sock.getsockname()[1]
+        port=bench.free_port()
         cfg=dict(host="plasma.test",hostaddr="127.0.0.1",port=port,database="postgres",user="d2fixture",password=password,ca=str(ca),statement_ms=5000,lock_ms=3500,transaction_ms=12000)
         with (root/"server.log").open("w+b") as log:
             srv=subprocess.Popen([base/"bin/postgres","-D",data,"-h","127.0.0.1","-p",str(port),"-k","","-c","ssl=on","-c",f"ssl_cert_file={crt}","-c",f"ssl_key_file={key}","-c","ssl_min_protocol_version=TLSv1.2","-c","password_encryption=scram-sha-256"],env=server_env,stdout=log,stderr=log)

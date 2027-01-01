@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
@@ -10,6 +11,8 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
+import time
 from collections import deque
 
 PLACEHOLDER = re.compile(r"\{[a-z0-9_]+\}")
@@ -47,7 +50,18 @@ def write_evidence(path: str | pathlib.Path, evidence: dict) -> None:
 
 def run_captured(argv: list[str], cwd: pathlib.Path, env: dict[str, str]) -> tuple[int, list[str]]:
     """Run a suite command while streaming output and keeping a bounded tail."""
+    rc, tail, output_lines = run_captured_capture(argv, cwd, env)
+    for line in output_lines:
+        sys.stdout.write(line)
+    sys.stdout.flush()
+    return rc, tail
+
+
+def run_captured_capture(argv: list[str], cwd: pathlib.Path,
+                         env: dict[str, str]) -> tuple[int, list[str], list[str]]:
+    """Run one command and capture its full output plus bounded tail."""
     tail: deque[str] = deque(maxlen=80)
+    output_lines: list[str] = []
     proc = subprocess.Popen(
         [str(v) for v in argv], cwd=str(cwd), env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
@@ -55,10 +69,9 @@ def run_captured(argv: list[str], cwd: pathlib.Path, env: dict[str, str]) -> tup
     assert proc.stdout is not None
     try:
         for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
+            output_lines.append(line)
             tail.append(line.rstrip("\r\n")[:1000])
-        return proc.wait(), list(tail)
+        return proc.wait(), list(tail), output_lines
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -112,7 +125,11 @@ def main(argv=None) -> int:
     parser.add_argument("--revision", default=os.environ.get("GITHUB_SHA", ""))
     parser.add_argument("--shard", help="run only suites assigned to this risk shard")
     parser.add_argument("--evidence-out", type=pathlib.Path, help="write per-shard suite evidence JSON")
+    parser.add_argument("--jobs", type=int, default=2,
+                        help="number of independent suite-command workers (default 2; 1 = serial)")
     args = parser.parse_args(argv)
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
 
     root = args.root.resolve()
     plan = json.loads(args.plan.read_text())
@@ -198,10 +215,6 @@ def main(argv=None) -> int:
         f"- unmapped source fallback: `{plan.get('unmappedFallback', False)}`",
         "",
     ]
-    ran = 0
-    skipped = 0
-    failed = 0
-    seen: dict[tuple[str, ...], tuple[str, int]] = {}
     evidence = {
         "schemaVersion": 1,
         "candidate": args.revision,
@@ -222,9 +235,190 @@ def main(argv=None) -> int:
     base_env = dict(os.environ)
     base_env.pop("GITHUB_TOKEN", None)
     base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    reservation_dir = pathlib.Path(
+        base_env.get("PLASMA_PORT_RESERVATION_DIR")
+        or f"/tmp/plasma-suite-ports-{os.getuid()}"
+    )
+    reservation_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(reservation_dir, 0o700)
+    except OSError:
+        pass
+    base_env["PLASMA_PORT_RESERVATION_DIR"] = str(reservation_dir)
+
+    scratch_root = args.scratch.resolve()
+    scratch_root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(scratch_root, 0o700)
+    except OSError:
+        pass
+
+    plan_mapping = dict(mapping)
+    plan_mapping["scratch"] = "__PLASMA_SCRATCH__"
+    seen: dict[tuple[str, ...], tuple[str, int]] = {}
+    tasks: list[dict] = []
+    suites_plan: list[dict] = []
+    preparation_error: tuple[str, list[str]] | None = None
     for suite_id in selected:
         suite = suites.get(suite_id)
         if suite is None:
+            suites_plan.append({"kind": "blocked", "suite_id": suite_id})
+            continue
+        commands = suite.get(args.backend) or []
+        if not commands:
+            suites_plan.append({"kind": "no-commands", "suite_id": suite_id})
+            continue
+        events: list[dict] = []
+        for index, command in enumerate(commands, 1):
+            spec = command if isinstance(command, dict) else {"argv": command}
+            if spec.get("if_file"):
+                target = root / spec["if_file"]
+                if not target.is_file():
+                    events.append({
+                        "kind": "skip",
+                        "index": index,
+                        "missing": spec["if_file"],
+                    })
+                    continue
+            plan_argv = substitute(spec["argv"], plan_mapping)
+            plan_env = substitute(spec.get("env") or {}, plan_mapping)
+            left = unresolved(plan_argv) + unresolved(plan_env)
+            if left:
+                preparation_error = (suite_id, sorted(set(left)))
+                break
+            key = command_key([str(v) for v in plan_argv])
+            if key in seen:
+                target_suite, target_index = seen[key]
+                events.append({
+                    "kind": "dedupe",
+                    "index": index,
+                    "target_suite": target_suite,
+                    "target_index": target_index,
+                })
+                continue
+            seen[key] = (suite_id, index)
+            safe_suite = re.sub(r"[^a-z0-9-]+", "-", suite_id.lower()).strip("-") or "suite"
+            task_dir = scratch_root / f"cmd-{len(suites_plan) + 1:02d}-{safe_suite}-{args.backend}-{index}"
+            task_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(task_dir, 0o700)
+            tmp_dir = task_dir / "tmp"
+            tmp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            os.chmod(tmp_dir, 0o700)
+            command_mapping = dict(mapping)
+            command_mapping["scratch"] = str(task_dir)
+            argv = substitute(spec["argv"], command_mapping)
+            env = substitute(spec.get("env") or {}, command_mapping)
+            full_env = dict(base_env)
+            full_env.update(env)
+            full_env["TMPDIR"] = str(tmp_dir)
+            label = " ".join(str(v) for v in argv)
+            event = {
+                "kind": "run",
+                "index": index,
+                "argv": argv,
+                "env": full_env,
+                "label": label,
+                "task_id": len(tasks),
+                "suite_id": suite_id,
+            }
+            tasks.append(event)
+            events.append(event)
+        if preparation_error is not None:
+            break
+        suites_plan.append({
+            "kind": "suite",
+            "suite_id": suite_id,
+            "events": events,
+        })
+    if preparation_error is not None:
+        suite_id, left = preparation_error
+        print(
+            f"unresolved placeholders in suite {suite_id}: {left}",
+            file=sys.stderr,
+        )
+        evidence.update({"ran": 0, "skipped": 0, "failed": 0})
+        if args.evidence_out:
+            write_evidence(args.evidence_out, evidence)
+        return 1
+
+    def execute_task(event: dict) -> dict:
+        rc, tail, output_lines = run_captured_capture(event["argv"], root, event["env"])
+        return {"rc": rc, "tail": tail, "output": output_lines}
+
+    executed: dict[int, dict] = {}
+    if args.jobs == 1:
+        failed_suites: set[str] = set()
+        for suite_plan in suites_plan:
+            if suite_plan["kind"] != "suite":
+                continue
+            suite_id = suite_plan["suite_id"]
+            for event in suite_plan["events"]:
+                if event["kind"] != "run" or suite_id in failed_suites:
+                    continue
+                result = execute_task(event)
+                executed[event["task_id"]] = result
+                if result["rc"] != 0:
+                    failed_suites.add(suite_id)
+    else:
+        pending = deque(
+            event
+            for suite_plan in suites_plan if suite_plan["kind"] == "suite"
+            for event in suite_plan["events"] if event["kind"] == "run"
+        )
+        failed_suites = set()
+        serial_suites = {
+            suite_id for suite_id, suite in suites.items()
+            if isinstance(suite, dict) and suite.get("serial") is True
+        }
+        running: dict[concurrent.futures.Future, dict] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            while pending or running:
+                if pending and pending[0]["suite_id"] in serial_suites:
+                    while running:
+                        done, _ = concurrent.futures.wait(
+                            running, return_when=concurrent.futures.FIRST_COMPLETED,
+                        )
+                        for future in done:
+                            event = running.pop(future)
+                            result = future.result()
+                            executed[event["task_id"]] = result
+                            if result["rc"] != 0:
+                                failed_suites.add(event["suite_id"])
+                    event = pending.popleft()
+                    if event["suite_id"] in failed_suites:
+                        continue
+                    result = execute_task(event)
+                    executed[event["task_id"]] = result
+                    if result["rc"] != 0:
+                        failed_suites.add(event["suite_id"])
+                    continue
+                while pending and len(running) < args.jobs:
+                    if pending[0]["suite_id"] in serial_suites:
+                        break
+                    event = pending.popleft()
+                    if event["suite_id"] in failed_suites:
+                        continue
+                    running[pool.submit(execute_task, event)] = event
+                if not running:
+                    continue
+                done, _ = concurrent.futures.wait(
+                    running, return_when=concurrent.futures.FIRST_COMPLETED,
+                )
+                for future in done:
+                    event = running.pop(future)
+                    result = future.result()
+                    executed[event["task_id"]] = result
+                    if result["rc"] != 0:
+                        failed_suites.add(event["suite_id"])
+
+    stream_lines: list[str] = []
+    ran = 0
+    skipped = 0
+    failed = 0
+    for suite_plan in suites_plan:
+        kind = suite_plan["kind"]
+        suite_id = suite_plan["suite_id"]
+        if kind == "blocked":
             lines.append(f"- BLOCKED unknown suite id `{suite_id}`")
             failed += 1
             evidence["suites"][suite_id] = {"status": "blocked", "commands": []}
@@ -237,75 +431,83 @@ def main(argv=None) -> int:
                     "lastErrorLines": [f"unknown suite id {suite_id}"],
                 }
             continue
-        commands = suite.get(args.backend) or []
-        if not commands:
+        if kind == "no-commands":
             lines.append(f"- skip `{suite_id}` on `{args.backend}` (no backend command)")
             evidence["suites"][suite_id] = {"status": "no-commands", "commands": []}
             continue
         suite_evidence = {"status": "pass", "commands": []}
         evidence["suites"][suite_id] = suite_evidence
-        for index, command in enumerate(commands, 1):
-            spec = command if isinstance(command, dict) else {"argv": command}
-            if spec.get("if_file"):
-                target = root / spec["if_file"]
-                if not target.is_file():
-                    lines.append(
-                        f"- skip `{suite_id}` [{args.backend} {index}] missing optional lane test `{spec['if_file']}`"
-                    )
-                    print(f"SKIP suite={suite_id} backend={args.backend} missing={spec['if_file']}")
-                    skipped += 1
-                    suite_evidence["commands"].append({
-                        "index": index, "status": "skip", "missing": spec["if_file"],
-                    })
-                    suite_evidence["status"] = "skip"
-                    continue
-            argv = substitute(spec["argv"], mapping)
-            env = substitute(spec.get("env") or {}, mapping)
-            left = unresolved(argv) + unresolved(env)
-            if left:
-                print(
-                    f"unresolved placeholders in suite {suite_id}: {sorted(set(left))}",
-                    file=sys.stderr,
+        suite_failed = False
+        for event in suite_plan["events"]:
+            if suite_failed:
+                break
+            if event["kind"] == "skip":
+                lines.append(
+                    f"- skip `{suite_id}` [{args.backend} {event['index']}] "
+                    f"missing optional lane test `{event['missing']}`"
                 )
-                evidence.update({"ran": ran, "skipped": skipped, "failed": failed})
-                if args.evidence_out:
-                    write_evidence(args.evidence_out, evidence)
-                return 1
-            key = command_key([str(v) for v in argv])
-            if key in seen:
-                target_suite, target_index = seen[key]
-                lines.append(f"- dedupe `{suite_id}` [{args.backend} {index}] identical command already run by `{target_suite}`")
-                print(f"DEDUPE suite={suite_id} backend={args.backend} matches={target_suite}")
+                stream_lines.append(
+                    f"SKIP suite={suite_id} backend={args.backend} missing={event['missing']}\n"
+                )
                 skipped += 1
                 suite_evidence["commands"].append({
-                    "index": index,
+                    "index": event["index"], "status": "skip", "missing": event["missing"],
+                })
+                suite_evidence["status"] = "skip"
+                continue
+            if event["kind"] == "dedupe":
+                target_suite = event["target_suite"]
+                target_index = event["target_index"]
+                lines.append(
+                    f"- dedupe `{suite_id}` [{args.backend} {event['index']}] "
+                    f"identical command already run by `{target_suite}`"
+                )
+                stream_lines.append(
+                    f"DEDUPE suite={suite_id} backend={args.backend} matches={target_suite}\n"
+                )
+                skipped += 1
+                suite_evidence["commands"].append({
+                    "index": event["index"],
                     "status": "dedupe",
                     "dedupedTo": {"suite": target_suite, "index": target_index},
                 })
                 continue
-            seen[key] = (suite_id, index)
-            full_env = dict(base_env)
-            full_env.update(env)
-            label = " ".join(argv)
-            print(f"RUN suite={suite_id} backend={args.backend} cmd={label}", flush=True)
-            rc, tail = run_captured(argv, root, full_env)
-            if rc != 0:
+            result = executed.get(event["task_id"])
+            if result is None:
+                break
+            label = event["label"]
+            stream_lines.append(
+                f"RUN suite={suite_id} backend={args.backend} cmd={label}\n"
+            )
+            stream_lines.extend(result["output"])
+            if result["rc"] != 0:
                 failed += 1
-                suite_evidence["commands"].append({"index": index, "status": "fail", "exitCode": rc})
+                suite_evidence["commands"].append({
+                    "index": event["index"], "status": "fail", "exitCode": result["rc"],
+                })
                 suite_evidence["status"] = "fail"
-                lines.append(f"- FAIL `{suite_id}` [{args.backend} {index}] exit={rc}: `{label}`")
-                evidence["failure"] = {
-                    "suite": suite_id,
-                    "backend": args.backend,
-                    "command": label,
-                    "exitCode": rc,
-                    "lastErrorLines": tail,
-                }
-                print(f"FAIL suite={suite_id} exit={rc}")
+                lines.append(
+                    f"- FAIL `{suite_id}` [{args.backend} {event['index']}] "
+                    f"exit={result['rc']}: `{label}`"
+                )
+                if evidence["failure"] is None:
+                    evidence["failure"] = {
+                        "suite": suite_id,
+                        "backend": args.backend,
+                        "command": label,
+                        "exitCode": result["rc"],
+                        "lastErrorLines": result["tail"],
+                    }
+                stream_lines.append(f"FAIL suite={suite_id} exit={result['rc']}\n")
+                suite_failed = True
                 break
             ran += 1
-            suite_evidence["commands"].append({"index": index, "status": "pass", "exitCode": 0})
-            lines.append(f"- PASS `{suite_id}` [{args.backend} {index}]: `{label}`")
+            suite_evidence["commands"].append({
+                "index": event["index"], "status": "pass", "exitCode": 0,
+            })
+            lines.append(
+                f"- PASS `{suite_id}` [{args.backend} {event['index']}]: `{label}`"
+            )
     lines.append(f"- totals: ran={ran} skipped={skipped} failed={failed}")
     evidence.update({
         "result": "pass" if failed == 0 else "fail",
@@ -319,9 +521,10 @@ def main(argv=None) -> int:
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
+    sys.stdout.write("".join(stream_lines))
+    sys.stdout.flush()
     print("\n".join(lines))
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

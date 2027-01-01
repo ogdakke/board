@@ -459,7 +459,8 @@
           ],
           "if_file": "tests/beacon/test_capacity_native.py"
         }
-      ]
+      ],
+      "serial": true
     },
     {
       "id": "migration-db",
@@ -668,7 +669,8 @@
           ],
           "if_file": "tests/coordinator/attachment_conn.py"
         }
-      ]
+      ],
+      "serial": true
     },
     {
       "id": "core-domain",
@@ -852,7 +854,8 @@
             "{venv}"
           ]
         }
-      ]
+      ],
+      "serial": true
     },
     {
       "id": "cli-u4",
@@ -976,7 +979,8 @@
           ],
           "if_file": "tests/bridge/native/probe.py"
         }
-      ]
+      ],
+      "serial": true
     },
     {
       "id": "atlas-cli",

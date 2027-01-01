@@ -501,6 +501,221 @@ class FastResultAndRunnerTests(unittest.TestCase):
         self.assertEqual(mod.command_key(first), mod.command_key(second))
         self.assertNotEqual(mod.command_key(first), mod.command_key(third))
 
+    def runner_fixture(self, root: pathlib.Path, script: pathlib.Path, table: dict):
+        table_path = root / "suites.json"
+        table_path.write_text(json.dumps(table))
+        plan_path = root / "plan.json"
+        plan_path.write_text(json.dumps({"selectedSuites": [
+            row["id"] for row in table["suites"]
+        ]}))
+        scratch = root / "scratch"
+        scratch.mkdir(exist_ok=True)
+        base = [
+            sys.executable, str(ROOT / ".github/scripts/ci_run_suites.py"),
+            "--plan", str(plan_path), "--table", str(table_path),
+            "--backend", "sqlite", "--root", str(root),
+            "--binary", str(script), "--venv", str(root), "--scratch", str(scratch),
+        ]
+        return base, scratch
+
+    def test_runner_parallel_matches_serial_and_isolates_scratch_and_tmpdir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            marks = root / "marks"
+            marks.mkdir()
+            script = root / "probe.py"
+            script.write_text(
+                "import json, os, pathlib, sys\n"
+                "ident, marks, scratch = sys.argv[1:]\n"
+                "tmp = os.environ['TMPDIR']\n"
+                "pathlib.Path(marks, ident + '.json').write_text(json.dumps({\n"
+                "  'scratch': scratch, 'tmpdir': tmp,\n"
+                "  'scratch_mode': os.stat(scratch).st_mode & 0o777,\n"
+                "  'tmpdir_mode': os.stat(tmp).st_mode & 0o777,\n"
+                "}))\n"
+            )
+            def cmd(ident):
+                return [sys.executable, str(script), ident, str(marks), "{scratch}"]
+            table = {"suites": [
+                {"id": "alpha", "sqlite": [cmd("alpha1"), cmd("alpha2")], "postgres": []},
+                {"id": "beta", "sqlite": [cmd("beta1"), cmd("beta2")], "postgres": []},
+            ]}
+            base, scratch = self.runner_fixture(root, script, table)
+            serial_ev = root / "serial.json"
+            parallel_ev = root / "parallel.json"
+            serial = subprocess.run(
+                base + ["--jobs", "1", "--evidence-out", str(serial_ev)],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(serial.returncode, 0, serial.stderr)
+            parallel = subprocess.run(
+                base + ["--jobs", "2", "--evidence-out", str(parallel_ev)],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(parallel.returncode, 0, parallel.stderr)
+            self.assertEqual(json.loads(serial_ev.read_text()), json.loads(parallel_ev.read_text()))
+            self.assertEqual(
+                [line for line in serial.stdout.splitlines() if line.startswith(("RUN ", "- "))],
+                [line for line in parallel.stdout.splitlines() if line.startswith(("RUN ", "- "))],
+            )
+            rows = [json.loads((marks / f"{name}.json").read_text())
+                    for name in ("alpha1", "alpha2", "beta1", "beta2")]
+            self.assertEqual(len({row["scratch"] for row in rows}), 4)
+            self.assertEqual(len({row["tmpdir"] for row in rows}), 4)
+            for row in rows:
+                self.assertTrue(pathlib.Path(row["scratch"]).is_relative_to(scratch))
+                self.assertEqual(row["scratch_mode"], 0o700)
+                self.assertEqual(row["tmpdir"], str(pathlib.Path(row["scratch"]) / "tmp"))
+                self.assertEqual(row["tmpdir_mode"], 0o700)
+
+    def test_runner_parallel_workers_overlap_and_do_not_retry_failures(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            marks = root / "marks"
+            marks.mkdir()
+            barrier = root / "barrier.py"
+            barrier.write_text(
+                "import pathlib, sys, time\n"
+                "ident, marks = sys.argv[1:]\n"
+                "marks = pathlib.Path(marks)\n"
+                "peer = 'b' if ident == 'a' else 'a'\n"
+                "(marks / (ident + '.started')).write_text('x')\n"
+                "deadline = time.monotonic() + 5\n"
+                "while not (marks / (peer + '.started')).exists():\n"
+                "    if time.monotonic() > deadline:\n"
+                "        print('worker never overlapped', file=sys.stderr)\n"
+                "        raise SystemExit(7)\n"
+                "    time.sleep(0.02)\n"
+            )
+            table = {"suites": [{
+                "id": "alpha",
+                "sqlite": [
+                    [sys.executable, str(barrier), "a", str(marks)],
+                    [sys.executable, str(barrier), "b", str(marks)],
+                ],
+                "postgres": [],
+            }]}
+            base, _ = self.runner_fixture(root, barrier, table)
+            res = subprocess.run(base + ["--jobs", "2"], text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            fail_script = root / "fail.py"
+            fail_script.write_text(
+                "import os, sys, time\n"
+                "mode = sys.argv[1]\n"
+                "if mode == 'slow-pass': time.sleep(0.1)\n"
+                "if mode == 'fail':\n"
+                "    print('error: deliberate failure')\n"
+                "    raise SystemExit(3)\n"
+                "print('ok', mode)\n"
+            )
+            table = {"suites": [
+                {"id": "first", "sqlite": [
+                    [sys.executable, str(fail_script), "pass"],
+                    [sys.executable, str(fail_script), "fail"],
+                    [sys.executable, str(fail_script), "after"],
+                ], "postgres": []},
+                {"id": "second", "sqlite": [
+                    [sys.executable, str(fail_script), "pass"],
+                ], "postgres": []},
+            ]}
+            base, _ = self.runner_fixture(root, fail_script, table)
+            serial_ev = root / "serial-fail.json"
+            parallel_ev = root / "parallel-fail.json"
+            serial = subprocess.run(
+                base + ["--jobs", "1", "--evidence-out", str(serial_ev)],
+                text=True, capture_output=True,
+            )
+            parallel = subprocess.run(
+                base + ["--jobs", "2", "--evidence-out", str(parallel_ev)],
+                text=True, capture_output=True,
+            )
+            self.assertEqual(serial.returncode, 1)
+            self.assertEqual(parallel.returncode, 1)
+            self.assertEqual(json.loads(serial_ev.read_text()), json.loads(parallel_ev.read_text()))
+            evidence = json.loads(parallel_ev.read_text())
+            self.assertEqual(evidence["failure"]["suite"], "first")
+            self.assertEqual(evidence["failure"]["exitCode"], 3)
+            self.assertIn("error: deliberate failure", evidence["failure"]["lastErrorLines"])
+            self.assertEqual(
+                [line for line in serial.stdout.splitlines() if line.startswith("- ")],
+                [line for line in parallel.stdout.splitlines() if line.startswith("- ")],
+            )
+
+    def test_port_reservation_is_disjoint_across_parallel_processes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env = dict(
+                os.environ,
+                PLASMA_PORT_RESERVATION_DIR=str(root / "ports"),
+                PYTHONDONTWRITEBYTECODE="1",
+            )
+            probe = (
+                "import json, pathlib, sys, time\n"
+                f"sys.path.insert(0, {str(ROOT / 'tests/perf')!r})\n"
+                "import bench\n"
+                "ports = [bench.free_port() for _ in range(4)]\n"
+                "pathlib.Path(sys.argv[1]).write_text(json.dumps(ports))\n"
+                "time.sleep(0.5)\n"
+            )
+            procs = []
+            for name in ("one", "two"):
+                procs.append(subprocess.Popen(
+                    [sys.executable, "-c", probe, str(root / f"{name}.json")],
+                    env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                ))
+            for proc in procs:
+                out, err = proc.communicate(timeout=10)
+                self.assertEqual(proc.returncode, 0, out + err)
+            one = json.loads((root / "one.json").read_text())
+            two = json.loads((root / "two.json").read_text())
+            self.assertEqual(len(set(one + two)), 8)
+            for port in one + two:
+                self.assertGreaterEqual(port, 10000)
+                self.assertLess(port, 19000)
+            self.assertEqual((root / "ports").stat().st_mode & 0o777, 0o700)
+
+    def test_runner_keeps_serial_suites_exclusive_and_in_order(self):
+        table_data = json.loads((ROOT / ".github/ci/suites.json").read_text())
+        by_id = {suite["id"]: suite for suite in table_data["suites"]}
+        for suite_id in ("live-web", "events-beacon", "catalog-uploads", "bridge-sync"):
+            self.assertTrue(by_id[suite_id].get("serial"), suite_id)
+        for suite_id in ("auth-keyring", "core-domain", "cli-u4", "atlas-cli"):
+            self.assertFalse(by_id[suite_id].get("serial", False), suite_id)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            events = root / "events.txt"
+            probe = root / "probe.py"
+            probe.write_text(
+                "import pathlib, sys, time\n"
+                "events, ident = pathlib.Path(sys.argv[1]), sys.argv[2]\n"
+                "with events.open('a') as fh: fh.write('START ' + ident + '\\n')\n"
+                "time.sleep(0.15)\n"
+                "with events.open('a') as fh: fh.write('END ' + ident + '\\n')\n"
+            )
+            def cmd(ident):
+                return [sys.executable, str(probe), str(events), ident]
+            table = {"suites": [
+                {"id": "parallel-a", "sqlite": [cmd("pa1"), cmd("pa2")]},
+                {"id": "serial-b", "serial": True, "sqlite": [cmd("sb1"), cmd("sb2")]},
+                {"id": "parallel-c", "sqlite": [cmd("pc1")]},
+            ]}
+            base, _ = self.runner_fixture(root, probe, table)
+            res = subprocess.run(
+                base + ["--jobs", "2"], text=True, capture_output=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = events.read_text().splitlines()
+            start = lines.index("START sb1")
+            self.assertEqual(
+                lines[start:start + 4],
+                ["START sb1", "END sb1", "START sb2", "END sb2"],
+            )
+            self.assertEqual(
+                sorted(line.split()[1] for line in lines if line.startswith("START ")),
+                ["pa1", "pa2", "pc1", "sb1", "sb2"],
+            )
+
     def test_fixture_builder_substitutes_env_and_writes_manifest(self):
         mod = self.load("ci_build_fixtures")
         with tempfile.TemporaryDirectory() as tmp:
@@ -642,7 +857,7 @@ class FastResultAndRunnerTests(unittest.TestCase):
             marker.unlink()
             res = subprocess.run(base, text=True, capture_output=True)
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertEqual(marker.read_text(), "a\nb\n")
+            self.assertEqual(sorted(marker.read_text().splitlines()), ["a", "b"])
 
 
 class OuterTriageTests(unittest.TestCase):

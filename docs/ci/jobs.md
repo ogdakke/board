@@ -211,6 +211,17 @@ Candidate hosted runs start only through the two local helpers; do not run
    native unit tests, fast-smoke, fixtures, or suites. The restore command also
    runs the host `ldd` check that the restored `plasma` links `libpq.so.5` from
    the restored artifact and has no unresolved libraries.
+   The suite runner uses two independent workers by default. Each command gets
+   its own owner-only 0700 scratch and `TMPDIR` under the heavy root, and takes
+   loopback ports from a shared reservation directory without bind-retry
+   fallback. Command evidence and suite totals match the single-worker serial
+   run. Suites marked `serial` in `.github/ci/suites.json` run exclusively and
+   in command order with no other worker active: `live-web` (browser/Chromium),
+   `events-beacon` (stream/connection timing limits), `catalog-uploads`
+   (attachment connection/body-budget timing), and `bridge-sync` (host Blood
+   compile in the model suite). The preflight heavy reservation covers the 4g
+   build container plus the two suite workers; standalone two-worker suite runs
+   must reserve for both workers rather than reusing the single-worker budget.
    Hosted-only steps not run by local preflight remain:
    - `ci_reuse.py` exact-SHA candidate reuse verification and reason reporting.
    - Plan artifact/summary publication and job outputs.

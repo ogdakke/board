@@ -10,6 +10,8 @@ from urllib.parse import urlencode
 
 argv=sys.argv.copy()
 root=Path(__file__).resolve().parents[3]
+sys.path.insert(0,str(root/"tests/perf"))
+import bench
 def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path)
     result=importlib.util.module_from_spec(spec);spec.loader.exec_module(result);return result
@@ -22,8 +24,7 @@ NAMES=("test_literal_search_filters","test_active_search_cursor","test_discovery
 
 class NativeMcp(m4.NativeTools):
     def listener(self):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1",0)); self.port=sock.getsockname()[1]
+        self.port=bench.free_port()
         f=a5.fixture
         args=dict(config=f.CONFIG,action="listen",port=self.port,cursor_key=m4.CURSOR,mcp_helper=a5.HELPER)
         if hasattr(self,"pg"):args["pg"]=self.pg

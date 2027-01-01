@@ -13,6 +13,7 @@ import collections
 import concurrent.futures
 import contextlib
 import errno
+import fcntl
 import hashlib
 import http.client
 import json
@@ -182,7 +183,53 @@ class Monitor:
         return ret
 
 
+PORT_RESERVATION_START = 10000
+PORT_RESERVATION_SIZE = 9000
+_RESERVED_PORT_FDS: list[int] = []
+
+
+def _reserved_free_port(directory: str) -> int:
+    reservation_dir = Path(directory)
+    reservation_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(reservation_dir, 0o700)
+    with (reservation_dir / ".alloc.lock").open("a+") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            next_path = reservation_dir / "next"
+            try:
+                cursor = int(next_path.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                cursor = 0
+            for offset in range(PORT_RESERVATION_SIZE):
+                port = PORT_RESERVATION_START + ((cursor + offset) % PORT_RESERVATION_SIZE)
+                port_lock_path = reservation_dir / f"port-{port}.lock"
+                fd = os.open(port_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    os.close(fd)
+                    continue
+                try:
+                    with socket.socket() as probe:
+                        probe.bind(("127.0.0.1", port))
+                except OSError:
+                    os.close(fd)
+                    continue
+                _RESERVED_PORT_FDS.append(fd)
+                next_path.write_text(str(port + 1) + "\n", encoding="utf-8")
+                return port
+            raise RuntimeError(
+                f"no free reserved loopback port in {PORT_RESERVATION_START}-"
+                f"{PORT_RESERVATION_START + PORT_RESERVATION_SIZE - 1}"
+            )
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def free_port():
+    reservation_dir = os.environ.get("PLASMA_PORT_RESERVATION_DIR")
+    if reservation_dir:
+        return _reserved_free_port(reservation_dir)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
@@ -320,6 +367,7 @@ def serve(binary, cwd, env, port, startup_timeout=60, grace=25,
     """
     child_env = dict(env)
     attempt = 0
+    reserved_ports = bool(os.environ.get("PLASMA_PORT_RESERVATION_DIR"))
     while True:
         attempt += 1
         origin = f"http://127.0.0.1:{port}"
@@ -334,7 +382,8 @@ def serve(binary, cwd, env, port, startup_timeout=60, grace=25,
                 yield (*started_proc, port, origin)
             return
         except ServerStartupError as exc:
-            if entered or not exc.confirmed_address_in_use or attempt >= max_attempts:
+            if (reserved_ports or entered or not exc.confirmed_address_in_use
+                    or attempt >= max_attempts):
                 raise
             port = free_port()
 
