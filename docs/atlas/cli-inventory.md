@@ -236,11 +236,13 @@ implementation uses that exact predicate, so it removes hooks installed by
 `vercel board`, `vb`, `plasma`, or a Node invocation only when Board's own
 `hooks uninstall` would remove them, and it never removes lookalikes. Allow
 rules follow `cliOf` (Claude `Bash(<cli> ...:*)`; Cursor `Shell(vb)` only when
-`<cli>` is exactly `vb`). Unlike Board's direct writes, the native command
-refuses symlinks at the target or an existing parent, unreadable/non-regular
-files, malformed JSON/shape, and malformed Pi command lines before changing
-anything, preserves unrelated JSON bytes, uses an atomic sibling write, and
-never touches a real home from tests (temporary HOME only).
+`<cli>` is exactly `vb`). Symlinked parent directories and final files are
+followed (edits go to the target and keep the link; deletion of a symlinked Pi
+extension removes the link as Board does); config unreadable/non-regular files
+and malformed JSON/shape are refused before anything changes, while every Pi
+read/parse error counts as "not installed" like Board's `installedHook` catch.
+Unrelated JSON bytes and existing file permission bits are preserved, writes
+are atomic, and tests never touch the real home (temporary HOME only).
 
 Plain `http://` token transport: pinned Board does not restrict `BOARD_TOKEN`
 to HTTPS or loopback. `packages/board/src/client/node.ts:411-415` reads

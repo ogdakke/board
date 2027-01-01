@@ -58,106 +58,12 @@ priv fn brerun_after(typed: Vec<str>, after: str)->str {
 
 // ---------- event formatting ----------
 
-priv fn blive_bsub(s: str, from: u64, to: u64)->str {
-    let bs:[u8]=s
-    if from>to || to>bs.len { return "" }
-    (try std.text.from_utf8_slice(bs[from..to])).ok() ?? ""
-}
-priv fn blive_name_of(actor: std.json.Value, id: str)->str {
-    let name=bjson_str(actor,"name","")
-    if id!="" {
-        let bs:[u8]=id
-        let plus: Option<u64>=(try std.text.find(id,"+")).ok()
-        if plus is .Some(at) {
-            if at+1u64<bs.len {
-                let profile=blive_bsub(id,at+1u64,bs.len)
-                if plasma.auth.profile.valid_name(profile) {
-                    if (try std.text.find(profile,"/")).ok() is .Some(slash) {
-                        let pb:[u8]=profile
-                        return "${name}${blive_bsub(profile,slash,pb.len)}"
-                    }
-                }
-            }
-        }
-    }
-    name
-}
-priv fn blive_via_suffix(actor: std.json.Value)->str {
-    let via=get(actor,"via")
-    if !via.is_object() { return "" }
-    let vn=bjson_str(via,"name","")
-    if vn=="" { return "" }
-    let env=get(via,"environment").as_str()??""
-    if env!="" && env!="production" { return " via ${vn} (${env})" }
-    " via ${vn}"
-}
-priv fn blive_actor_shown(actor: std.json.Value, id: str)->str {
-    "${blive_name_of(actor,id)}${blive_via_suffix(actor)}"
-}
-priv fn blive_author_name(m: std.json.Value)->str {
-    let actor_id=bjson_str(get(m,"by"),"actor","")
-    let author=get(m,"author")
-    if author.is_object() {
-        let n=blive_actor_shown(author,actor_id.clone())
-        if n!="" { return n }
-    }
-    actor_id
-}
-priv fn blive_utf16_units(s: str)->u64 {
-    let bs:[u8]=s
-    let units=0u64
-    for b in bs {
-        if b<128u8 || b>=192u8 {
-            units+=if b>=240u8 {2u64} else {1u64}
-        }
-    }
-    units
-}
-priv fn blive_shorten(s: str, max_units: u64)->str {
-    let bs:[u8]=s
-    if blive_utf16_units(s)<=max_units { return s.clone() }
-    let budget=if max_units>1u64 {max_units-1u64} else {0u64}
-    let units=0u64
-    let end=bs.len
-    let i=0u64
-    while i<bs.len {
-        let b=bs[i]
-        if b<128u8 || b>=192u8 {
-            let n=if b>=240u8 {2u64} else {1u64}
-            if units+n>budget { end=i; break }
-            units+=n
-        }
-        i+=1u64
-    }
-    "${blive_bsub(s,0u64,end)}…"
-}
-priv fn blive_note_line(value: std.json.Value, max_units: u64)->str {
-    let raw=value.as_str()??""
-    let s=std.text.trim(raw)
-    let line=s.clone()
-    if (try std.text.find(s,"\n")).ok() is .Some(at) {
-        let bs:[u8]=s
-        let end=if at>0u64 && bs[at-1u64]==13u8 { at-1u64 } else { at }
-        line=blive_bsub(s,0u64,end)
-    }
-    if blive_utf16_units(line)>max_units { return blive_shorten(line,max_units) }
-    line
-}
 priv fn blive_more(parts: Vec<str>)->str {
     let out=""
     for p in parts {
         if p!="" { out.push(" · "); out.push(p) }
     }
     out
-}
-priv fn blive_profile_of(actor: str)->str {
-    let bs:[u8]=actor
-    let i=bs.len
-    while i>0u64 {
-        i-=1u64
-        if bs[i]==43u8 { return blive_bsub(actor,i+1u64,bs.len) }
-    }
-    actor.clone()
 }
 priv fn blive_task_needs(payload: std.json.Value)->str {
     let needs=get(payload,"needs")
@@ -174,16 +80,16 @@ priv fn blive_task_event(ev: std.json.Value)->str {
     let payload=get(ev,"payload")
     let actor=get(ev,"actor")
     let by=""
-    if actor.is_object() { by=" by ${blive_actor_shown(actor,bjson_str(actor,"id",""))}" }
+    if actor.is_object() { by=" by ${bfmt_actor_shown(actor,bjson_str(actor,"id",""))}" }
     match kind {
         "task.created"=>{
             let needs=blive_task_needs(payload)
-            let f=blive_profile_of(get(payload,"for").as_str()??"")
+            let f=bfmt_profile_of(get(payload,"for").as_str()??"")
             let for_s=if f!="" {"for ${f}"} else {""}
             "created${by}${blive_more([needs,for_s])}"
         },
         "task.assigned"=>{
-            let f=blive_profile_of(get(payload,"for").as_str()??"")
+            let f=bfmt_profile_of(get(payload,"for").as_str()??"")
             if f!="" { "assigned to ${f}${by}" } else { "unassigned${by}" }
         },
         "task.needs_changed"=>{
@@ -194,20 +100,20 @@ priv fn blive_task_event(ev: std.json.Value)->str {
         "task.ready"=>"ready",
         "task.expired"=>"lease ran out",
         "task.completed"=>{
-            let note=if get(payload,"result").is_null() {""} else {blive_note_line(get(payload,"result"),60u64)}
+            let note=if get(payload,"result").is_null() {""} else {bfmt_note_line(bjson_str(payload,"result",""),60u64)}
             "completed${by}${blive_more([note])}"
         },
         "task.failed"=>{
-            let note=blive_note_line(get(payload,"reason"),60u64)
+            let note=bfmt_note_line(bjson_str(payload,"reason",""),60u64)
             "failed${by}${blive_more([note])}"
         },
         "task.blocked"=>{
             let kind_s=get(payload,"kind").as_str()??""
-            let note=blive_note_line(get(payload,"reason"),60u64)
+            let note=bfmt_note_line(bjson_str(payload,"reason",""),60u64)
             "blocked${by}${blive_more([kind_s,note])}"
         },
         "task.canceled"=>{
-            let note=blive_note_line(get(payload,"reason"),60u64)
+            let note=bfmt_note_line(bjson_str(payload,"reason",""),60u64)
             "canceled${by}${blive_more([note])}"
         },
         _=>{
@@ -222,202 +128,6 @@ priv fn blive_is_task_event(kind: str)->bool {
     kind=="task.completed" || kind=="task.failed" || kind=="task.blocked" || kind=="task.unblocked" ||
     kind=="task.canceled" || kind=="task.reopened"
 }
-priv fn blive_display_emoji(name: str)->str {
-    match name {
-        "100"=>"💯",
-        "thumbs_up"=>"👍",
-        "+1"=>"👍",
-        "thumbsup"=>"👍",
-        "thumbs_down"=>"👎",
-        "-1"=>"👎",
-        "thumbsdown"=>"👎",
-        "clap"=>"👏",
-        "wave"=>"👋",
-        "pray"=>"🙏",
-        "muscle"=>"💪",
-        "ok_hand"=>"👌",
-        "point_up"=>"👆",
-        "point_down"=>"👇",
-        "point_left"=>"👈",
-        "point_right"=>"👉",
-        "raised_hands"=>"🙌",
-        "shrug"=>"🤷",
-        "facepalm"=>"🤦",
-        "heart"=>"❤️",
-        "smile"=>"😊",
-        "slightly_smiling_face"=>"😊",
-        "laugh"=>"😂",
-        "laughing"=>"😂",
-        "satisfied"=>"😂",
-        "joy"=>"😂",
-        "thinking"=>"🤔",
-        "thinking_face"=>"🤔",
-        "sad"=>"😢",
-        "cry"=>"😭",
-        "white_frowning_face"=>"😢",
-        "sob"=>"😭",
-        "angry"=>"😠",
-        "love_eyes"=>"😍",
-        "heart_eyes"=>"😍",
-        "cool"=>"😎",
-        "sunglasses"=>"😎",
-        "wink"=>"😉",
-        "surprised"=>"😮",
-        "open_mouth"=>"😮",
-        "worried"=>"😟",
-        "confused"=>"😕",
-        "neutral"=>"😐",
-        "neutral_face"=>"😐",
-        "sleeping"=>"😴",
-        "sick"=>"🤢",
-        "nauseated_face"=>"🤢",
-        "mind_blown"=>"🤯",
-        "exploding_head"=>"🤯",
-        "relieved"=>"😌",
-        "grimace"=>"😬",
-        "grimacing"=>"😬",
-        "rolling_eyes"=>"🙄",
-        "hug"=>"🤗",
-        "hugging_face"=>"🤗",
-        "zany"=>"🤪",
-        "zany_face"=>"🤪",
-        "check"=>"✅",
-        "white_check_mark"=>"✅",
-        "heavy_check_mark"=>"✅",
-        "x"=>"❌",
-        "heavy_multiplication_x"=>"❌",
-        "question"=>"❓",
-        "exclamation"=>"❗",
-        "warning"=>"⚠️",
-        "stop"=>"🛑",
-        "octagonal_sign"=>"🛑",
-        "info"=>"ℹ️",
-        "information_source"=>"ℹ️",
-        "fire"=>"🔥",
-        "star"=>"⭐",
-        "sparkles"=>"✨",
-        "lightning"=>"⚡",
-        "zap"=>"⚡",
-        "boom"=>"💥",
-        "eyes"=>"👀",
-        "green_circle"=>"🟢",
-        "large_green_circle"=>"🟢",
-        "yellow_circle"=>"🟡",
-        "large_yellow_circle"=>"🟡",
-        "red_circle"=>"🔴",
-        "blue_circle"=>"🔵",
-        "large_blue_circle"=>"🔵",
-        "white_circle"=>"⚪",
-        "black_circle"=>"⚫",
-        "rocket"=>"🚀",
-        "party"=>"🎉",
-        "tada"=>"🎉",
-        "partying_face"=>"🎉",
-        "confetti"=>"🎊",
-        "confetti_ball"=>"🎊",
-        "balloon"=>"🎈",
-        "gift"=>"🎁",
-        "trophy"=>"🏆",
-        "medal"=>"🥇",
-        "first_place_medal"=>"🥇",
-        "lightbulb"=>"💡",
-        "bulb"=>"💡",
-        "gear"=>"⚙️",
-        "wrench"=>"🔧",
-        "hammer"=>"🔨",
-        "bug"=>"🐛",
-        "link"=>"🔗",
-        "lock"=>"🔒",
-        "unlock"=>"🔓",
-        "key"=>"🔑",
-        "pin"=>"📌",
-        "pushpin"=>"📌",
-        "memo"=>"📝",
-        "clipboard"=>"📋",
-        "calendar"=>"📅",
-        "clock"=>"🕐",
-        "clock1"=>"🕐",
-        "hourglass"=>"⏳",
-        "bell"=>"🔔",
-        "megaphone"=>"📢",
-        "mega"=>"📢",
-        "speech_bubble"=>"💬",
-        "speech_balloon"=>"💬",
-        "email"=>"📧",
-        "inbox"=>"📥",
-        "inbox_tray"=>"📥",
-        "outbox"=>"📤",
-        "outbox_tray"=>"📤",
-        "package"=>"📦",
-        "folder"=>"📁",
-        "file_folder"=>"📁",
-        "file"=>"📄",
-        "page_facing_up"=>"📄",
-        "chart_up"=>"📈",
-        "chart_with_upwards_trend"=>"📈",
-        "chart_down"=>"📉",
-        "chart_with_downwards_trend"=>"📉",
-        "coffee"=>"☕",
-        "pizza"=>"🍕",
-        "beer"=>"🍺",
-        "arrow_up"=>"⬆️",
-        "arrow_down"=>"⬇️",
-        "arrow_left"=>"⬅️",
-        "arrow_right"=>"➡️",
-        "refresh"=>"🔄",
-        "arrows_counterclockwise"=>"🔄",
-        "sun"=>"☀️",
-        "sunny"=>"☀️",
-        "cloud"=>"☁️",
-        "rain"=>"🌧️",
-        "rain_cloud"=>"🌧️",
-        "snow"=>"❄️",
-        "snowflake"=>"❄️",
-        "rainbow"=>"🌈",
-        "rotating_light"=>"🚨",
-        "ship"=>"🚢",
-        _=>":${name}:",
-    }
-}
-
-// Board CLI's terminalText: escape controls for a terminal, keep UTF-8 intact.
-priv fn blive_terminal_text(s: str)->str {
-    let bs:[u8]=s
-    let out=""
-    let i=0u64
-    while i<bs.len {
-        let b=bs[i]
-        if b==13u8 && i+1u64<bs.len && bs[i+1u64]==10u8 {
-            out.push("\n"); i+=2u64; continue
-        }
-        if b==194u8 && i+1u64<bs.len && bs[i+1u64]>=128u8 && bs[i+1u64]<=159u8 {
-            // C1 controls U+0080..U+009F become U+FFFD.
-            let one:[u8]=[239u8,191u8,189u8]; out.push(std.text.from_utf8_slice(one)??"")
-            i+=2u64; continue
-        }
-        if b<128u8 {
-            if b==9u8 || b==10u8 {
-                let one:[u8]=[b]; out.push(std.text.from_utf8_slice(one)??"")
-            } else if b<32u8 {
-                // U+2400 + code point (3 UTF-8 bytes: E2 90 80..9F)
-                let one:[u8]=[226u8,144u8,128u8+b]; out.push(std.text.from_utf8_slice(one)??"")
-            } else if b==127u8 {
-                // U+2421 symbol for delete
-                let one:[u8]=[226u8,144u8,161u8]; out.push(std.text.from_utf8_slice(one)??"")
-            } else {
-                let one:[u8]=[b]; out.push(std.text.from_utf8_slice(one)??"")
-            }
-            i+=1u64
-        } else {
-            let n=if b>=240u8 {4u64} else if b>=224u8 {3u64} else {2u64}
-            let stop=if i+n<bs.len {i+n} else {bs.len}
-            let chunk=blive_bsub(s,i,stop)
-            out.push(chunk)
-            i=stop
-        }
-    }
-    out
-}
 priv fn bformat_event(ev: std.json.Value)->str {
     let kind=bjson_str(ev,"type","")
     let m=get(ev,"message")
@@ -429,7 +139,7 @@ priv fn bformat_event(ev: std.json.Value)->str {
     let where=if re=="" {ch} else {"${ch} ↳ #${re}"}
     let payload=get(ev,"payload")
     if kind=="message.posted" {
-        let who=blive_author_name(m)
+        let who=bfmt_author_name(m)
         let files=""
         let att=get(m,"attachments")
         if att.is_array() {
@@ -440,7 +150,7 @@ priv fn bformat_event(ev: std.json.Value)->str {
         return "#${id}  ${where}  ${who}: ${bjson_str(m,"text","")}${files}"
     }
     if kind=="message.edited" {
-        return "#${id}  ${where}  ${blive_author_name(m)} (edited): ${bjson_str(m,"text","")}"
+        return "#${id}  ${where}  ${bfmt_author_name(m)} (edited): ${bjson_str(m,"text","")}"
     }
     if kind=="message.deleted" {
         return "#${id}  ${where}  (message removed)"
@@ -464,10 +174,10 @@ priv fn bformat_event(ev: std.json.Value)->str {
         let emoji=bjson_str(payload,"emoji","")
         let who=""
         let actor=get(ev,"actor")
-        if actor.is_object() { who=blive_name_of(actor,bjson_str(actor,"id","")) }
+        if actor.is_object() { who=bfmt_name_of(actor,bjson_str(actor,"id","")) }
         else { who=bjson_str(get(payload,"by"),"actor","") }
         let verb=if kind=="reaction.added" {"added"} else {"removed"}
-        return "#${id}  ${where}  ${blive_display_emoji(emoji)} ${verb} by ${who}"
+        return "#${id}  ${where}  ${bfmt_emoji_shown(emoji)} ${verb} by ${who}"
     }
     if kind=="labels.changed" {
         let parts: Vec<str>=Vec.new()
@@ -486,7 +196,7 @@ priv fn bformat_event(ev: std.json.Value)->str {
         }
         let who=""
         let actor=get(ev,"actor")
-        if actor.is_object() { who=" by ${blive_name_of(actor,bjson_str(actor,"id",""))}" }
+        if actor.is_object() { who=" by ${bfmt_name_of(actor,bjson_str(actor,"id",""))}" }
         return "#${id}  ${where}  labels ${std.text.join(parts," ")}${who}"
     }
     if kind=="message.sync_failed" {
@@ -807,7 +517,7 @@ fn bcmd_wait(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
         if ctx.json {
             let o=std.json.object(); o.push("event",ev); bprint_json(ctx, o.finish())
         } else {
-            bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n")
+            bwrite_raw("${bfmt_terminal_text(bformat_event(ev))}\n")
             let cur=bjson_str(ev,"cursor","")
             bwrite_raw("next: ${brerun_after(typed,cur)}\n")
         }
@@ -874,7 +584,7 @@ fn bcmd_tail(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
             let events=get(p,"events")
             for i in 0u64..events.len() {
                 let ev=at(events,i)
-                if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${blive_terminal_text(bformat_event(ev))}\n") }
+                if ctx.json { bwrite_raw("${std.json.encode(ev)}\n") } else { bwrite_raw("${bfmt_terminal_text(bformat_event(ev))}\n") }
             }
             mut_after=.Some(bjson_str(p,"cursor",""))
         }
@@ -924,16 +634,12 @@ fn bcmd_inbox(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
         let list=get(page,"follows")
         if list.len()==0u64 { bwrite_raw(if bflag_has(flags,"before") {"no more\n"} else {"following nothing\n"}) }
         else {
-            let out=""
-            for i in 0u64..list.len() {
-                let f=at(list,i)
-                if i>0u64 { out.push("\n") }
-                let name=bjson_str(f,"channel","")
-                if name=="" { name="#${bjson_str(f,"thread","")}" }
-                out.push("${name}  ${bjson_str(f,"by","")}")
-            }
-            bwrite_raw("${out}\n")
+            let arr: Vec<std.json.Value>=Vec.new()
+            for i in 0u64..list.len() { arr.push(at(list,i).clone()) }
+            bwrite_raw("${bfmt_follows(arr)}\n")
         }
+        let older=get(page,"older")
+        if older.is_str() { bwrite_raw("(more not shown: plasma inbox follows --before ${older.as_str()??""})\n") }
         return 0u8
     }
     if verb=="follow" || verb=="unfollow" {
@@ -1013,21 +719,19 @@ fn bcmd_inbox(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sy
     let page=bcall(ctx,"GET","/me/inbox",q,std.json.Value.Null,true,"read your inbox")?
     if ctx.json { bprint_json(ctx, page); return 0u8 }
     let items=get(page,"items")
-    let out=""
-    for i in 0u64..items.len() {
-        let item=at(items,i)
-        if i>0u64 { out.push("\n") }
-        let id=bjson_str(item,"message",""); if id=="" { id=bjson_str(item,"thread","") }
-        let first=get(item,"first")
-        out.push("#${id}  ${bjson_str(first,"channel","")}  ${bauth_name(first)}: ${bfirst_line(bjson_str(first,"text",""),60)}")
+    if items.len()>0u64 {
+        let arr: Vec<std.json.Value>=Vec.new()
+        for i in 0u64..items.len() { arr.push(at(items,i).clone()) }
+        bwrite_raw("${bfmt_inbox(arr,Map.new<str,str>(),bnow_ms())}\n")
+    } else if bfmt_null(page,"older") {
+        let which=if bflag_bool(flags,"snoozed") {" snoozed"} else if bflag_bool(flags,"unread") {" unread"} else if bflag_bool(flags,"read") {" read"} else {""}
+        let labels=bflag_all(flags,"label")
+        let suffix=if labels.len()>0u64 {" with ${std.text.join(labels," ")}"} else {""}
+        if bflag(flags,"before").is_some() { bwrite_raw("no more\n") }
+        else { bwrite_raw("nothing${which} in your inbox${suffix}\n") }
     }
-    if out=="" {
-        if bflag_has(flags,"before") { bwrite_raw("no more\n") }
-        else { bwrite_raw("nothing in your inbox\n") }
-        return 0u8
-    }
-    match (try page.get("older")).ok() { .Some(o)=>{ if o.is_str() { out.push("\n(more not shown: plasma inbox --before ${o.as_str()??""})") } }, .None=>{} }
-    bwrite_raw("${out}\n")
+    let older=get(page,"older")
+    if older.is_str() { bwrite_raw("(more not shown: plasma inbox --before ${older.as_str()??""})\n") }
     let cursor=bjson_str(page,"cursor","")
     if cursor!="" && bflag(flags,"before").is_none() {
         bwrite_raw("\nnew since then: plasma inbox --wait 30m --after ${cursor}\n")
@@ -1290,13 +994,9 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         if ctx.json { bprint_json(ctx, resp); return 0u8 }
         let list=get(resp,"grants")
         if list.len()==0u64 { bwrite_raw("no grants\n"); return 0u8 }
-        let out=""
-        for i in 0u64..list.len() {
-            let g=at(list,i)
-            if i>0u64 { out.push("\n") }
-            out.push("${bjson_str(g,"id","")}  ${std.json.encode(get(g,"principals"))}  ${std.json.encode(get(g,"can"))}")
-        }
-        bwrite_raw("${out}\n")
+        let grants: Vec<std.json.Value>=Vec.new()
+        for i in 0u64..list.len() { grants.push(at(list,i).clone()) }
+        bwrite_raw("${bfmt_grants(grants)}\n")
         return 0u8
     }
     if verb=="create" {
@@ -1320,7 +1020,11 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
             let resp=bcall(ctx,"POST","/grants/batch","",body.finish(),true,"create the grants")?
             let grants=get(resp,"grants")
             if ctx.json { let o=std.json.object(); o.push("grants",grants); o.push("outcome",text("created")); bprint_json(ctx, o.finish()) }
-            else { let out=""; for i in 0u64..grants.len() { if i>0u64 { out.push("\n") }; out.push("created ${bjson_str(at(grants,i),"id","")}") }; bwrite_raw("${out}\n") }
+            else {
+                let gs: Vec<std.json.Value>=Vec.new()
+                for i in 0u64..grants.len() { gs.push(at(grants,i).clone()) }
+                bwrite_raw("${bfmt_grant_create_lines(gs)}\n")
+            }
             return 0u8
         }
         let list=bprincipals(flags,false)?
@@ -1335,7 +1039,10 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         let resp=bcall(ctx,"POST","/grants","",body.finish(),true,"create the grant")?
         let grant=get(resp,"grant")
         if ctx.json { let o=std.json.object(); o.push("grant",grant); o.push("outcome",text("created")); bprint_json(ctx, o.finish()) }
-        else { bwrite_raw("created ${bjson_str(grant,"id","")}\n") }
+        else {
+            let gs: Vec<std.json.Value>=Vec.new(); gs.push(grant.clone())
+            bwrite_raw("${bfmt_grant_create_lines(gs)}\n")
+        }
         return 0u8
     }
     if verb=="update" {
@@ -1358,7 +1065,7 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         let resp=bcall(ctx,"POST","/grants/${bpct(id)}/update","",body.finish(),true,"update grant ${id}")?
         let grant=get(resp,"grant")
         if ctx.json { let o=std.json.object(); o.push("grant",grant); o.push("outcome",text("updated")); bprint_json(ctx, o.finish()) }
-        else { bwrite_raw("updated ${bjson_str(grant,"id",id)}\n") }
+        else { bwrite_raw("${bfmt_grant_update_human(grant)}\n") }
         return 0u8
     }
     if verb=="explain" {
@@ -1408,7 +1115,7 @@ fn bcmd_grants(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         let resp=bcall(ctx,"POST","/grants/${bpct(id)}/revoke","",body.finish(),true,"revoke grant ${id}")?
         let revoked=match (try resp.get("revoked")).ok() { .Some(x)=>x.as_bool()??false, .None=>false }
         if ctx.json { let o=std.json.object(); o.push("grant",text(id)); o.push("outcome",text(if revoked {"revoked"} else {"unchanged"})); bprint_json(ctx, o.finish()) }
-        else { bwrite_raw(if revoked {"revoked ${id}\n"} else {"${id} is already gone\n"}) }
+        else { bwrite_raw("${bfmt_grant_revoke_human(id,revoked)}\n") }
         return 0u8
     }
     fail bf_usage("Unknown command ${verb} for plasma grants.", "unknown_command")

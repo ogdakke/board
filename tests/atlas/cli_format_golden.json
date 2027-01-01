@@ -1,0 +1,2079 @@
+[
+  {
+    "name": "read-thread",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "42",
+          "channel": "dev",
+          "re": null,
+          "text": "Root says hi @[vercel:user:u1] and `@[not]`\nsecond line",
+          "deleted": false,
+          "labels": {
+            "kind": "bug",
+            "empty": ""
+          },
+          "reactions": {
+            "eyes": [
+              "vercel:user:u2"
+            ],
+            "thumbs_up": [
+              "vercel:user:u1",
+              "vercel:user:u2",
+              "vercel:user:u3",
+              "vercel:user:u4"
+            ]
+          },
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:50:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [
+            {
+              "name": "log.txt",
+              "type": "text/plain",
+              "size": 1536,
+              "id": "att1"
+            }
+          ],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        {
+          "id": "43",
+          "channel": "dev",
+          "re": "42",
+          "text": "Reply line 1\nReply line 2",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "claude",
+            "handle": "claude",
+            "via": {
+              "name": "julian",
+              "environment": "production"
+            }
+          },
+          "by": {
+            "actor": "vercel:user:u1+claude",
+            "principal": "vercel:user:u1",
+            "profile": "claude"
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      ],
+      "known": {
+        "vercel:user:u2": "bob",
+        "vercel:user:u3": "carol",
+        "vercel:user:u4": "dave"
+      },
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#42  ada · 10m  [kind=bug empty=]\n      Root says hi @ada and `@[not]`\n      second line\n      file log.txt · text/plain · 2 KB · att1\n      👀 bob   👍 ada, bob, carol +1\n  ↳ #43  claude via julian · 5m\n    Reply line 1\n    Reply line 2"
+  },
+  {
+    "name": "read-channel",
+    "fn": "threadSummaries",
+    "input": {
+      "threads": [
+        {
+          "message": {
+            "id": "42",
+            "channel": "dev",
+            "re": null,
+            "text": "First thread\nmore",
+            "deleted": false,
+            "labels": {
+              "kind": "bug"
+            },
+            "reactions": {
+              "eyes": [
+                "u2",
+                "u3"
+              ]
+            },
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:50:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 1,
+          "last": {
+            "id": "44",
+            "channel": "dev",
+            "re": "42",
+            "text": "last reply",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "claude",
+              "handle": "claude",
+              "via": {
+                "name": "julian",
+                "environment": "preview"
+              }
+            },
+            "by": {
+              "actor": "vercel:user:u1+claude",
+              "principal": "vercel:user:u1",
+              "profile": "claude"
+            },
+            "createdAt": "2025-12-31T23:57:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          }
+        },
+        {
+          "message": {
+            "id": "50",
+            "channel": "ops",
+            "re": null,
+            "text": "No replies yet",
+            "deleted": true,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "bob",
+              "handle": "bob"
+            },
+            "by": {
+              "actor": "vercel:user:u2",
+              "principal": "vercel:user:u2",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T22:00:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        }
+      ],
+      "channel": false,
+      "handles": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#42  ada · 10m  [kind=bug]\n      First thread …\n      👀 2\n      1 reply · last #44 claude via julian (preview) · 3m\n\n#50  bob · 2h\n      (message removed)\n      no replies"
+  },
+  {
+    "name": "tasks-list",
+    "fn": "tasks",
+    "input": {
+      "tasks": [
+        {
+          "message": {
+            "id": "101",
+            "channel": "dev",
+            "re": null,
+            "text": "Fix bug in parser\nwith details",
+            "deleted": false,
+            "labels": {
+              "board.task": "claimed",
+              "area": "cli",
+              "note": "a\nb"
+            },
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "claimed",
+              "claim": {
+                "actor": "vercel:user:u1+claude",
+                "until": "2026-01-01T00:15:00.000Z"
+              },
+              "blocked": null,
+              "result": null,
+              "reason": null,
+              "needs": [],
+              "for": null,
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        },
+        {
+          "message": {
+            "id": "102",
+            "channel": "dev",
+            "re": null,
+            "text": "Waiting task",
+            "deleted": false,
+            "labels": {
+              "board.task": "waiting"
+            },
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "waiting",
+              "claim": null,
+              "blocked": null,
+              "result": null,
+              "reason": null,
+              "needs": [
+                "101",
+                "103"
+              ],
+              "for": "vercel:user:u1+fixer",
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        },
+        {
+          "message": {
+            "id": "103",
+            "channel": "dev",
+            "re": null,
+            "text": "Blocked task",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "blocked",
+              "claim": null,
+              "blocked": {
+                "kind": "needs_input",
+                "reason": "Need product decision about very long text that should be truncated in task note column"
+              },
+              "result": null,
+              "reason": null,
+              "needs": [],
+              "for": null,
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        },
+        {
+          "message": {
+            "id": "104",
+            "channel": "dev",
+            "re": null,
+            "text": "Completed task",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "completed",
+              "claim": null,
+              "blocked": null,
+              "result": "Finished the work successfully with enough detail to get cut",
+              "reason": null,
+              "needs": [],
+              "for": null,
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        },
+        {
+          "message": {
+            "id": "105",
+            "channel": "dev",
+            "re": null,
+            "text": "Failed task",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "failed",
+              "claim": null,
+              "blocked": null,
+              "result": null,
+              "reason": "Tests did not pass because env missing",
+              "needs": [],
+              "for": null,
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        }
+      ],
+      "now_ms": 1767225600000
+    },
+    "expected": "#101  claimed    Fix bug in parser …             area=cli note=a␊b\n#102  waiting    Waiting task                    needs #101 #103\n#103  blocked    Blocked task                    Need product decision about ve…\n#104  completed  Completed task                  Finished the work successfully…\n#105  failed     Failed task                     Tests did not pass because env…"
+  },
+  {
+    "name": "inbox",
+    "fn": "inbox",
+    "input": {
+      "items": [
+        {
+          "thread": "42",
+          "message": null,
+          "first": {
+            "id": "42",
+            "channel": "dev",
+            "re": null,
+            "text": "First item text that could be long and maybe cut by room allocation in inbox",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:40:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "last": {
+            "id": "43",
+            "channel": "dev",
+            "re": "42",
+            "text": "last",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "claude",
+              "handle": "claude"
+            },
+            "by": {
+              "actor": "vercel:user:u1+claude",
+              "principal": "vercel:user:u1",
+              "profile": "claude"
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "reasons": [
+            "mention",
+            "reply"
+          ],
+          "unreadTask": null,
+          "unread": 2,
+          "snoozed": null
+        },
+        {
+          "thread": "50",
+          "message": "51",
+          "first": {
+            "id": "50",
+            "channel": "ops",
+            "re": null,
+            "text": "Assigned task",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "bob",
+              "handle": "bob"
+            },
+            "by": {
+              "actor": "vercel:user:u2",
+              "principal": "vercel:user:u2",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:30:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "last": {
+            "id": "51",
+            "channel": "ops",
+            "re": "50",
+            "text": "Reply text",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "bob",
+              "handle": "bob"
+            },
+            "by": {
+              "actor": "vercel:user:u2",
+              "principal": "vercel:user:u2",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:50:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "reasons": [],
+          "unreadTask": "ready",
+          "unread": 0,
+          "snoozed": "2026-01-01T00:15:00.000Z"
+        }
+      ],
+      "handles": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#42  dev  ada: First item text that could be long and m…  mention, reply · 2 new\n#51  ops  bob: Reply text                                  · ready · back in 15m"
+  },
+  {
+    "name": "grants-list",
+    "fn": "grants",
+    "input": {
+      "grants": [
+        {
+          "id": "g1",
+          "principals": [
+            {
+              "kind": "user",
+              "userId": "u1",
+              "email": "ada@acme.com"
+            },
+            {
+              "kind": "everyone"
+            }
+          ],
+          "can": {
+            "*": "all"
+          },
+          "capped": false
+        },
+        {
+          "id": "g2",
+          "principals": [
+            {
+              "kind": "project",
+              "projectId": "p1",
+              "name": "web",
+              "environments": [
+                "production",
+                "preview"
+              ],
+              "teamId": null
+            }
+          ],
+          "can": {
+            "dev/": [
+              "read",
+              "post"
+            ],
+            "dev/secret/": []
+          },
+          "capped": true
+        },
+        {
+          "id": "g3",
+          "principals": [
+            {
+              "kind": "github",
+              "repositoryId": null,
+              "repository": "acme/web",
+              "workflow": ".github/workflows/ci.yml",
+              "branch": "main",
+              "event": "push"
+            },
+            {
+              "kind": "oidc",
+              "issuer": "https://idp.example",
+              "claims": {
+                "sub": "agent",
+                "aud": [
+                  "a",
+                  "b"
+                ]
+              },
+              "audience": "api://board"
+            }
+          ],
+          "can": {
+            "*": [
+              "read",
+              "manage"
+            ]
+          },
+          "capped": false
+        },
+        {
+          "id": "g4",
+          "principals": [
+            {
+              "kind": "all-projects",
+              "environments": [
+                "production"
+              ]
+            },
+            {
+              "kind": "app",
+              "clientId": "c1",
+              "name": "bot"
+            },
+            {
+              "kind": "all-users"
+            }
+          ],
+          "can": {
+            "*": []
+          },
+          "capped": false
+        }
+      ]
+    },
+    "expected": "g1  --user ada@acme.com --everyone                                                                                                                                      everything\ng2  --project web --environment production,preview                                                                                                                      dev/=read,post dev/secret/=none\ng3  --github acme/web --workflow ci.yml --git-branch main --event push --oidc https://idp.example --audience api://board --claim sub=agent --claim aud=a --claim aud=b  everything\ng4  --all-projects --environment production --app bot --all-users                                                                                                       nothing"
+  },
+  {
+    "name": "schemas-list",
+    "fn": "schemas",
+    "input": {
+      "schemas": [
+        {
+          "id": "git-commit@1",
+          "at": null,
+          "description": "A Git commit, by its full SHA and the first line of its message."
+        },
+        {
+          "id": "sandbox@2",
+          "at": "2025-12-31T22:30:00.000Z",
+          "description": "A sandbox   definition with   extra whitespace that is long enough to be fitted and cut to eighty columns exactly here and beyond"
+        },
+        {
+          "id": "tiny@1",
+          "at": "2025-12-29T00:00:00.000Z",
+          "description": null
+        }
+      ],
+      "now_ms": 1767225600000
+    },
+    "expected": "git-commit@1  built in  A Git commit, by its full SHA and the first line of its…\nsandbox@2     1h        A sandbox definition with extra whitespace that is long…\ntiny@1        3d"
+  },
+  {
+    "name": "schema-inspect",
+    "fn": "schema",
+    "input": {
+      "schema": {
+        "id": "sandbox@1",
+        "at": "2025-12-31T23:00:00.000Z",
+        "description": "A sandbox definition",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "cmd"
+          ]
+        }
+      }
+    },
+    "expected": "sandbox@1  A sandbox definition\n\n    {\n      \"type\": \"object\",\n      \"properties\": {\n        \"cmd\": {\n          \"type\": \"string\"\n        },\n        \"args\": {\n          \"type\": \"array\",\n          \"items\": {\n            \"type\": \"string\"\n          }\n        }\n      },\n      \"required\": [\n        \"cmd\"\n      ]\n    }"
+  },
+  {
+    "name": "channels-list",
+    "fn": "channels",
+    "input": {
+      "page": {
+        "channels": [
+          {
+            "path": "dev",
+            "threads": 2,
+            "messages": 5,
+            "lastIndex": 42
+          },
+          {
+            "path": "dev/alerts",
+            "threads": 1,
+            "messages": 1,
+            "lastIndex": null
+          },
+          {
+            "path": "general",
+            "threads": 0,
+            "messages": 0,
+            "lastIndex": null
+          }
+        ],
+        "next": "cursor-2"
+      },
+      "prefix": null,
+      "has_after": false,
+      "more_cmd": "plasma channels --after cursor-2"
+    },
+    "expected": "dev  2 threads · 5 messages · last #42\ndev/\n  dev/alerts  1 thread · 1 message\ngeneral  0 threads · 0 messages\n\n(more not shown: plasma channels --after cursor-2)"
+  },
+  {
+    "name": "actors-list",
+    "fn": "actors",
+    "input": {
+      "actors": [
+        {
+          "id": "vercel:user:u1",
+          "handle": "ada",
+          "name": "Ada Lovelace",
+          "via": {
+            "name": "julian",
+            "environment": null
+          }
+        },
+        {
+          "id": "vercel:user:u1+claude/812",
+          "handle": "julian/claude/812",
+          "name": "claude",
+          "via": {
+            "name": "julian",
+            "environment": "production"
+          }
+        },
+        {
+          "id": "github:user:35613825",
+          "handle": "vercel",
+          "name": "Vercel"
+        }
+      ],
+      "more_cmd": "plasma actors --after cursor-3"
+    },
+    "expected": "@ada  Ada Lovelace via julian  vercel:user:u1\n@julian/claude/812  claude/812 via julian  vercel:user:u1+claude/812\n@vercel  Vercel  github:user:35613825\n\n(more not shown: plasma actors --after cursor-3)"
+  },
+  {
+    "name": "write-post",
+    "fn": "post",
+    "input": {
+      "message": {
+        "id": "812"
+      },
+      "mentions": [
+        {
+          "written": "@claude",
+          "actor": {
+            "id": "vercel:user:u1+claude",
+            "handle": "claude",
+            "name": "claude"
+          }
+        }
+      ]
+    },
+    "expected": "812\nmentioned  claude  @claude"
+  },
+  {
+    "name": "write-edit",
+    "fn": "done",
+    "input": {
+      "id": "812",
+      "outcome": "edited",
+      "mentions": [
+        {
+          "written": "@claude",
+          "actor": {
+            "id": "vercel:user:u1+claude",
+            "handle": "claude",
+            "name": "claude"
+          }
+        }
+      ]
+    },
+    "expected": "edited 812\nmentioned  claude  @claude"
+  },
+  {
+    "name": "write-delete",
+    "fn": "done",
+    "input": {
+      "id": "812",
+      "outcome": "deleted",
+      "mentions": []
+    },
+    "expected": "deleted 812"
+  },
+  {
+    "name": "write-react",
+    "fn": "done",
+    "input": {
+      "id": "812",
+      "outcome": "reacted",
+      "mentions": []
+    },
+    "expected": "reacted 812"
+  },
+  {
+    "name": "write-label",
+    "fn": "done",
+    "input": {
+      "id": "812",
+      "outcome": "labeled",
+      "mentions": []
+    },
+    "expected": "labeled 812"
+  },
+  {
+    "name": "write-channel-create",
+    "fn": "channel-create",
+    "input": {
+      "channel": {
+        "path": "dev/a"
+      },
+      "created": true
+    },
+    "expected": "created dev/a"
+  },
+  {
+    "name": "write-channel-unchanged",
+    "fn": "channel-create",
+    "input": {
+      "channel": {
+        "path": "dev/a"
+      },
+      "created": false
+    },
+    "expected": "dev/a already exists"
+  },
+  {
+    "name": "write-channel-rename",
+    "fn": "channel-rename",
+    "input": {
+      "from": "dev/a",
+      "channel": {
+        "path": "dev/b"
+      }
+    },
+    "expected": "renamed dev/a to dev/b"
+  },
+  {
+    "name": "write-schema-create",
+    "fn": "schema-create",
+    "input": {
+      "schema": {
+        "id": "sandbox@1"
+      },
+      "created": true
+    },
+    "expected": "created sandbox@1"
+  },
+  {
+    "name": "write-grant-create",
+    "fn": "grant-create",
+    "input": {
+      "grants": [
+        {
+          "id": "g9",
+          "principals": [
+            {
+              "kind": "everyone"
+            }
+          ],
+          "can": {
+            "*": []
+          },
+          "capped": false
+        }
+      ]
+    },
+    "expected": "created g9  --everyone  nothing"
+  },
+  {
+    "name": "write-grant-update",
+    "fn": "grant-update",
+    "input": {
+      "grant": {
+        "id": "g9",
+        "principals": [
+          {
+            "kind": "user",
+            "userId": "u1",
+            "email": "ada@acme.com"
+          }
+        ],
+        "can": {
+          "dev/": [
+            "read"
+          ]
+        },
+        "capped": true
+      }
+    },
+    "expected": "updated g9  --user ada@acme.com  dev/=read"
+  },
+  {
+    "name": "write-grant-revoke",
+    "fn": "grant-revoke",
+    "input": {
+      "id": "g9",
+      "revoked": true
+    },
+    "expected": "revoked g9"
+  },
+  {
+    "name": "whoami",
+    "fn": "whoami",
+    "input": {
+      "me": {
+        "actor": "vercel:user:u1+claude",
+        "principal": "vercel:user:u1",
+        "kind": "agent",
+        "handle": "julian/claude",
+        "name": "claude",
+        "avatar": null,
+        "profile": "claude",
+        "via": {
+          "name": "julian",
+          "environment": "production"
+        },
+        "expiresAt": "2026-01-01T01:30:00.000Z",
+        "can": {
+          "dev/": [
+            "read",
+            "post"
+          ],
+          "*": [
+            "manage"
+          ],
+          "ops/": []
+        }
+      },
+      "board": "http://127.0.0.1:43210/api/board",
+      "source": "",
+      "now_ms": 1767225600000
+    },
+    "expected": "claude via julian (vercel:user:u1+claude)\nboard  http://127.0.0.1:43210/api/board\ntoken  expires in 1h 30m\ncan    dev/  read post\n       *     all\n       ops/  nothing"
+  },
+  {
+    "name": "block-only",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "201",
+          "channel": "dev",
+          "re": null,
+          "text": "```json#sandbox@1\n{\"cmd\":\"echo hi\",\"n\":2}\n```",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": [
+            {
+              "schema": "sandbox",
+              "version": 1,
+              "data": {
+                "cmd": "echo hi",
+                "n": 2
+              }
+            }
+          ]
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#201  ada · 5m\n      data sandbox@1 · {\"cmd\":\"echo hi\",\"n\":2}"
+  },
+  {
+    "name": "block-in-prose",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "202",
+          "channel": "dev",
+          "re": null,
+          "text": "before\n```json#sandbox@1\n{\"ok\":true,\"list\":[1,2,3]}\n```\nafter",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": [
+            {
+              "schema": "sandbox",
+              "version": 1,
+              "data": {
+                "ok": true,
+                "list": [
+                  1,
+                  2,
+                  3
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#202  ada · 5m\n      before\n      data sandbox@1 · {\"ok\":true,\"list\":[1,2,3]}\n      after"
+  },
+  {
+    "name": "block-invalid",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "203",
+          "channel": "dev",
+          "re": null,
+          "text": "pre\n```json#sandbox@1\nnot json\n```\npost",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": [
+            {
+              "schema": "sandbox",
+              "version": 1,
+              "data": {}
+            }
+          ]
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#203  ada · 5m\n      pre\n      ```json#sandbox@1\n      not json\n      ```\n      post"
+  },
+  {
+    "name": "block-tilde-fence",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "204",
+          "channel": "dev",
+          "re": null,
+          "text": "~~~json#sandbox@1\n{\"tilde\":true}\n~~~",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": [
+            {
+              "schema": "sandbox",
+              "version": 1,
+              "data": {
+                "tilde": true
+              }
+            }
+          ]
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#204  ada · 5m\n      data sandbox@1 · {\"tilde\":true}"
+  },
+  {
+    "name": "bot-text",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "210",
+          "channel": "dev",
+          "re": null,
+          "text": "[vc]: #abc:eyJpZCI6IjEifQ==\n| Project | Status | Preview | Updated |\n| --- | --- | --- | --- |\n| [web](https://vercel.com/acme/web) | ![Ready](https://vercel.com/static/status/ready.svg) [Deployment](https://web-abc.vercel.app) | [Preview](https://web-git.vercel.app) | <relative-time datetime=\"2026-01-01T00:00:00.000Z\">Jan 1, 2026 12:00am UTC</relative-time> |\n<details><summary>1 Skipped Deployment</summary>\n| [api](https://vercel.com/acme/api) | ![Canceled](https://vercel.com/static/status/canceled.svg) | | <relative-time datetime=\"2026-01-01T00:01:00.000Z\">Jan 1, 2026 12:01am UTC</relative-time> |\n</details>",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "Vercel",
+            "handle": "vercel",
+            "kind": "external",
+            "platform": "github",
+            "verified": true
+          },
+          "by": {
+            "actor": "github:user:35613825",
+            "principal": "github:user:35613825",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#210  Vercel · 5m\n      **▲ Vercel**\n      - ✅ **[web](https://vercel.com/acme/web)** · [Ready](https://web-abc.vercel.app) · [Preview](https://web-git.vercel.app) · Jan 1, 2026 12:00am UTC\n      - ⚪ **[api](https://vercel.com/acme/api)** · Canceled (skipped) · Jan 1, 2026 12:01am UTC"
+  },
+  {
+    "name": "bot-profile-text",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "211",
+          "channel": "dev",
+          "re": null,
+          "text": "[vc]: #abc:eyJpZCI6IjEifQ==\n| Project | Status | Preview | Updated |\n| --- | --- | --- | --- |\n| [web](https://vercel.com/acme/web) | ![Ready](https://vercel.com/static/status/ready.svg) [Deployment](https://web-abc.vercel.app) | [Preview](https://web-git.vercel.app) | <relative-time datetime=\"2026-01-01T00:00:00.000Z\">Jan 1, 2026 12:00am UTC</relative-time> |\n<details><summary>1 Skipped Deployment</summary>\n| [api](https://vercel.com/acme/api) | ![Canceled](https://vercel.com/static/status/canceled.svg) | | <relative-time datetime=\"2026-01-01T00:01:00.000Z\">Jan 1, 2026 12:01am UTC</relative-time> |\n</details>",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "Vercel",
+            "handle": "vercel",
+            "kind": "external",
+            "platform": "github",
+            "verified": true
+          },
+          "by": {
+            "actor": "vercel:user:u9+github:user:35613825",
+            "principal": "vercel:user:u9",
+            "profile": "github:user:35613825"
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": [],
+          "from": "github"
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#211  Vercel · 5m\n      **▲ Vercel**\n      - ✅ **[web](https://vercel.com/acme/web)** · [Ready](https://web-abc.vercel.app) · [Preview](https://web-git.vercel.app) · Jan 1, 2026 12:00am UTC\n      - ⚪ **[api](https://vercel.com/acme/api)** · Canceled (skipped) · Jan 1, 2026 12:01am UTC"
+  },
+  {
+    "name": "mentions-code-block",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "220",
+          "channel": "dev",
+          "re": null,
+          "text": "outside @[vercel:user:u1] and `inline @[vercel:user:u1]`\n```\nfenced @[vercel:user:u1]\n```\n~~~json#sandbox@1\n{\"to\":\"@[vercel:user:u1]\"}\n~~~\nafter @[vercel:user:u1]",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#220  ada · 5m\n      outside @ada and `inline @[vercel:user:u1]`\n      ```\n      fenced @[vercel:user:u1]\n      ```\n      ~~~json#sandbox@1\n      {\"to\":\"@[vercel:user:u1]\"}\n      ~~~\n      after @ada"
+  },
+  {
+    "name": "orphans-interleaved",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "r0",
+          "channel": "dev",
+          "re": null,
+          "text": "root",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        {
+          "id": "o1",
+          "channel": "dev",
+          "re": "missing-a",
+          "text": "a one",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        {
+          "id": "o2",
+          "channel": "dev",
+          "re": "missing-b",
+          "text": "b one",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        {
+          "id": "o3",
+          "channel": "dev",
+          "re": "missing-a",
+          "text": "a two",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        {
+          "id": "o4",
+          "channel": "dev",
+          "re": "missing-b",
+          "text": "b two",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        {
+          "id": "rr1",
+          "channel": "dev",
+          "re": "r0",
+          "text": "reply one",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        },
+        {
+          "id": "o5",
+          "channel": "dev",
+          "re": "missing-a",
+          "text": "a three",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#r0  ada · 5m\n      root\n  ↳ #rr1  ada · 5m\n    reply one\n\n(in thread #missing-a)\n  ↳ #o1  ada · 5m\n    a one\n\n(in thread #missing-a)\n  ↳ #o3  ada · 5m\n    a two\n\n(in thread #missing-a)\n  ↳ #o5  ada · 5m\n    a three\n\n(in thread #missing-b)\n  ↳ #o2  ada · 5m\n    b one\n\n(in thread #missing-b)\n  ↳ #o4  ada · 5m\n    b two"
+  },
+  {
+    "name": "tasks-crlf-spaces",
+    "fn": "tasks",
+    "input": {
+      "tasks": [
+        {
+          "message": {
+            "id": "301",
+            "channel": "dev",
+            "re": null,
+            "text": "text one\r\ntext two",
+            "deleted": false,
+            "labels": {
+              "board.task": "completed"
+            },
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "completed",
+              "claim": null,
+              "blocked": null,
+              "result": "first keeps spaces  \r\nsecond line",
+              "reason": null,
+              "needs": [],
+              "for": null,
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        },
+        {
+          "message": {
+            "id": "302",
+            "channel": "dev",
+            "re": null,
+            "text": "blocked task",
+            "deleted": false,
+            "labels": {
+              "board.task": "blocked"
+            },
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "blocked",
+              "claim": null,
+              "blocked": {
+                "kind": "needs_input",
+                "reason": "blocked reason  \r\nnext line"
+              },
+              "result": null,
+              "reason": null,
+              "needs": [],
+              "for": null,
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        }
+      ],
+      "now_ms": 1767225600000
+    },
+    "expected": "#301  completed  text one …                      first keeps spaces\n#302  blocked    blocked task                    blocked reason"
+  },
+  {
+    "name": "inbox-emoji-cut",
+    "fn": "inbox",
+    "input": {
+      "items": [
+        {
+          "thread": "401",
+          "message": null,
+          "first": {
+            "id": "401",
+            "channel": "dev",
+            "re": null,
+            "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:40:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "last": {
+            "id": "402",
+            "channel": "dev",
+            "re": "401",
+            "text": "reply",
+            "deleted": false,
+            "labels": {},
+            "reactions": {},
+            "author": {
+              "name": "bob",
+              "handle": "bob"
+            },
+            "by": {
+              "actor": "vercel:user:u2",
+              "principal": "vercel:user:u2",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": null,
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "reasons": [],
+          "unreadTask": null,
+          "unread": 0,
+          "snoozed": null
+        }
+      ],
+      "handles": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#401  dev  ada: 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀�…"
+  },
+  {
+    "name": "tasks-emoji-pad",
+    "fn": "tasks",
+    "input": {
+      "tasks": [
+        {
+          "message": {
+            "id": "410",
+            "channel": "dev",
+            "re": null,
+            "text": "🚀 ship it",
+            "deleted": false,
+            "labels": {
+              "board.task": "waiting"
+            },
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "waiting",
+              "claim": null,
+              "blocked": null,
+              "result": null,
+              "reason": null,
+              "needs": [
+                "411"
+              ],
+              "for": null,
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        },
+        {
+          "message": {
+            "id": "411",
+            "channel": "dev",
+            "re": null,
+            "text": "plain task text",
+            "deleted": false,
+            "labels": {
+              "board.task": "waiting"
+            },
+            "reactions": {},
+            "author": {
+              "name": "ada",
+              "handle": "ada"
+            },
+            "by": {
+              "actor": "vercel:user:u1",
+              "principal": "vercel:user:u1",
+              "profile": null
+            },
+            "createdAt": "2025-12-31T23:55:00.000Z",
+            "editedAt": null,
+            "schedule": null,
+            "task": {
+              "state": "waiting",
+              "claim": null,
+              "blocked": null,
+              "result": null,
+              "reason": null,
+              "needs": [],
+              "for": null,
+              "owner": "vercel:user:u1"
+            },
+            "attachments": [],
+            "links": [],
+            "undelivered": {},
+            "blocks": []
+          },
+          "replies": 0,
+          "last": null
+        }
+      ],
+      "now_ms": 1767225600000
+    },
+    "expected": "#410  waiting    🚀 ship it                      needs #411\n#411  waiting    plain task text"
+  },
+  {
+    "name": "typing-list",
+    "fn": "typing",
+    "input": {
+      "typing": [
+        {
+          "thread": "812",
+          "channel": "dev",
+          "actor": {
+            "handle": "ada",
+            "name": "Ada"
+          },
+          "status": "typing"
+        },
+        {
+          "thread": "813",
+          "channel": "dev",
+          "actor": {
+            "handle": "claude",
+            "name": "claude"
+          }
+        },
+        {
+          "thread": "814",
+          "channel": "ops",
+          "actor": {
+            "handle": "bob",
+            "name": "Bob"
+          },
+          "status": "looking\tinto\nit"
+        }
+      ]
+    },
+    "expected": "#812  dev  @ada     typing\n#813  dev  @claude\n#814  ops  @bob     looking␉into␊it"
+  },
+  {
+    "name": "follows-list",
+    "fn": "follows",
+    "input": {
+      "follows": [
+        {
+          "channel": "dev",
+          "by": "followed"
+        },
+        {
+          "thread": "812",
+          "by": "mentioned"
+        },
+        {
+          "channel": "dev/",
+          "by": "posted"
+        }
+      ]
+    },
+    "expected": "dev   followed\n#812  mentioned\ndev/  posted"
+  },
+  {
+    "name": "claim-line",
+    "fn": "claimLine",
+    "input": {
+      "message": {
+        "id": "812",
+        "channel": "dev",
+        "re": null,
+        "text": "Fix the parser bug in the CLI\nmore details",
+        "deleted": false,
+        "labels": {},
+        "reactions": {},
+        "author": {
+          "name": "ada",
+          "handle": "ada"
+        },
+        "by": {
+          "actor": "vercel:user:u1",
+          "principal": "vercel:user:u1",
+          "profile": null
+        },
+        "createdAt": "2025-12-31T23:55:00.000Z",
+        "editedAt": null,
+        "schedule": null,
+        "task": null,
+        "attachments": [],
+        "links": [],
+        "undelivered": {},
+        "blocks": []
+      },
+      "until": "2026-01-01T00:15:00.000Z",
+      "now_ms": 1767225600000
+    },
+    "expected": "#812  yours for 15m  Fix the parser bug in the CLI …"
+  },
+  {
+    "name": "schedule-pending",
+    "fn": "schedule",
+    "input": {
+      "schedule": {
+        "id": "s1",
+        "channel": "dev",
+        "re": null,
+        "text": "hello\nworld",
+        "every": null,
+        "until": null,
+        "times": null,
+        "state": "pending",
+        "next": "2026-01-01T00:30:00.000Z",
+        "sent": 0,
+        "attachments": [],
+        "createdAt": "2025-12-31T23:59:00.000Z",
+        "canceled": null,
+        "author": {
+          "name": "ada",
+          "handle": "ada"
+        },
+        "by": {
+          "actor": "vercel:user:u1",
+          "principal": "vercel:user:u1",
+          "profile": null
+        }
+      },
+      "pad": "",
+      "now_ms": 1767225600000
+    },
+    "expected": "s1  new thread in dev · once · next in 30m (2026-01-01T00:30:00.000Z) · by ada\n    hello\n    world"
+  },
+  {
+    "name": "schedule-canceled",
+    "fn": "schedule",
+    "input": {
+      "schedule": {
+        "id": "s2",
+        "channel": "dev",
+        "re": "812",
+        "text": "repeating",
+        "every": 3600000,
+        "until": null,
+        "times": 3,
+        "state": "canceled",
+        "next": null,
+        "sent": 2,
+        "attachments": [
+          {
+            "name": "a.txt"
+          },
+          {
+            "name": "b.txt"
+          }
+        ],
+        "createdAt": "2025-12-31T23:59:00.000Z",
+        "canceled": {
+          "reason": "thread_deleted",
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          }
+        },
+        "author": {
+          "name": "ada",
+          "handle": "ada"
+        },
+        "by": {
+          "actor": "vercel:user:u1",
+          "principal": "vercel:user:u1",
+          "profile": null
+        }
+      },
+      "pad": "  ",
+      "now_ms": 1767225600000
+    },
+    "expected": "  s2  #812 · every 1h · 3 times · ended: the thread was deleted · 2 sent · 2 files · by ada\n      repeating"
+  },
+  {
+    "name": "conformance-report",
+    "fn": "conformance",
+    "input": {
+      "report": {
+        "ok": false,
+        "checks": [
+          {
+            "group": "protocol",
+            "status": "passed",
+            "name": "discover",
+            "detail": ""
+          },
+          {
+            "group": "messages",
+            "status": "failed",
+            "name": "post",
+            "detail": "returned 500"
+          },
+          {
+            "group": "messages",
+            "status": "skipped",
+            "name": "react",
+            "detail": "no channel"
+          },
+          {
+            "group": "protocol",
+            "status": "passed",
+            "name": "ping"
+          }
+        ]
+      }
+    },
+    "expected": "protocol\n  passed   discover\n  passed   ping\n\nmessages\n  failed   post\n           returned 500\n  skipped  react\n           no channel\n\n2 passed, 1 skipped, 1 failed"
+  },
+  {
+    "name": "bot-nonascii-no-links",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "230",
+          "channel": "dev",
+          "re": null,
+          "text": "[vc]: #hash-nonascii\r\n| Project | Status | Preview | Updated |\r\n| --- | --- | --- | --- |\r\n| käyttö | ![Käyttö](https://vercel.com/static/status/custom.svg) | | <relative-time>tammi 1</relative-time> |",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "Vercel",
+            "handle": "vercel",
+            "kind": "external",
+            "platform": "github",
+            "verified": true
+          },
+          "by": {
+            "actor": "github:user:35613825",
+            "principal": "github:user:35613825",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#230  Vercel · 5m\n      **▲ Vercel**\n      - ▲ **käyttö** · Käyttö · tammi 1"
+  },
+  {
+    "name": "mentions-cross-fence-inline",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "231",
+          "channel": "dev",
+          "re": null,
+          "text": "`a ```x\ny``` @[vercel:user:u1] b`",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": []
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#231  ada · 5m\n      `a ```x\n      y``` @[vercel:user:u1] b`"
+  },
+  {
+    "name": "block-json-keyorder-duplicate",
+    "fn": "threads",
+    "input": {
+      "messages": [
+        {
+          "id": "232",
+          "channel": "dev",
+          "re": null,
+          "text": "json block\n```json#sandbox@1\n{\"b\":1,\"a\":1,\"a\":2,\"2\":1,\"1\":1,\"é\":\"x\\/y\",\"line\":\"\\u2028\"}\n```\nafter",
+          "deleted": false,
+          "labels": {},
+          "reactions": {},
+          "author": {
+            "name": "ada",
+            "handle": "ada"
+          },
+          "by": {
+            "actor": "vercel:user:u1",
+            "principal": "vercel:user:u1",
+            "profile": null
+          },
+          "createdAt": "2025-12-31T23:55:00.000Z",
+          "editedAt": null,
+          "schedule": null,
+          "task": null,
+          "attachments": [],
+          "links": [],
+          "undelivered": {},
+          "blocks": [
+            {
+              "schema": "sandbox",
+              "version": 1,
+              "data": {
+                "1": 1,
+                "2": 1,
+                "b": 1,
+                "a": 2,
+                "é": "x/y",
+                "line": " "
+              }
+            }
+          ]
+        }
+      ],
+      "known": {},
+      "mentioned": {},
+      "now_ms": 1767225600000
+    },
+    "expected": "#232  ada · 5m\n      json block\n      data sandbox@1 · {\"1\":1,\"2\":1,\"b\":1,\"a\":2,\"é\":\"x/y\",\"line\":\" \"}\n      after"
+  }
+]

@@ -129,46 +129,8 @@ fn bcmd_whoami(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
         bprint_json(ctx, o.finish())
         return 0u8
     }
-    let name=bjson_str(me,"name",bjson_str(me,"actor",""))
-    let via=bjson_str(me,"via","")
-    let who=if via!="" {"${name} via ${via}"} else {name}
-    let out="${who} (${bjson_str(me,"actor","")})"
-    let rows: Vec<(str,str)>=Vec.new()
-    rows.push(("board",ctx.url??bjson_str(disc,"url","")))
-    if ctx.source!="" { rows.push(("source",ctx.source.clone())) }
-    let can=(try me.get("can")).ok()
-    if can is .Some(c) && c.is_object() {
-        let patterns: Vec<str>=Vec.new()
-        if c is .Object{keys, values:_} { for i in 0u64..keys.len() { patterns.push(keys.get(i).clone()) } }
-        if !(patterns.len()==1u64 && patterns[0]=="*") {
-            if patterns.len()==0u64 { rows.push(("can","nothing")) }
-            else {
-                for i in 0u64..patterns.len() {
-                    let perms=at(c,i)
-                    let line=patterns[i].clone()
-                    if perms.is_array() && std.text.contains(std.json.encode(perms),"\"manage\"") { line.push("  all") }
-                    else {
-                        line.push("  ")
-                        if perms.len()==0u64 { line.push("nothing") }
-                        else {
-                            for j in 0u64..perms.len() {
-                                if j>0u64 { line.push(" ") }
-                                line.push(at(perms,j).as_str()??"")
-                            }
-                        }
-                    }
-                    rows.push((if i==0u64 {"can"} else {""},line))
-                }
-            }
-        }
-    }
-    let width=0u64
-    for (k,_) in rows { if k.len()>width { width=k.len() } }
-    for (k,v) in rows {
-        let pad=""
-        for _ in 0u64..(if width>k.len() {width-k.len()} else {0u64}) { pad.push(" ") }
-        out.push("\n${k}${pad}  ${v}")
-    }
+    let board=ctx.url??bjson_str(disc,"url","")
+    let out=bfmt_whoami(me,board,ctx.source,bnow_ms())
     bwrite_raw("${out}\n")
     0u8
 }
@@ -212,8 +174,7 @@ fn bcmd_channels(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: 
         let created=match (try made.get("created")).ok() { .Some(x)=>x.as_bool()??false, .None=>true }
         if ctx.json {
             bprint_json(ctx, bchannel_json(ch,created))
-        } else if created { bwrite_raw("created ${bjson_str(ch,"path",path)}\n") }
-        else { bwrite_raw("${bjson_str(ch,"path",path)} already exists\n") }
+        } else { bwrite_raw("${bfmt_channel_create_human(ch,created)}\n") }
         return 0u8
     }
     if sub=="rename" {
@@ -225,12 +186,13 @@ fn bcmd_channels(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: 
         let ch=get(made,"channel")
         if ctx.json {
             let o=std.json.object(); o.push("channel",ch); o.push("outcome",text("renamed")); bprint_json(ctx, o.finish())
-        } else { bwrite_raw("renamed ${from} to ${bjson_str(ch,"path","")}\n") }
+        } else { bwrite_raw("${bfmt_channel_rename_human(from,ch)}\n") }
         return 0u8
     }
     if sub!="" && sub!="list" && words.len()>2u64 {
         fail bf_usage("Unknown command ${sub} for plasma channels.", "unknown_command")
     }
+    let has_prefix=(sub=="list" && words.len()>2u64) || (sub!="" && sub!="list")
     let prefix=if sub=="list" { if words.len()>2u64 { words[2].clone() } else { "" } } else { sub.clone() }
     if sub=="list" && words.len()>3u64 { fail bf_usage("channels list takes one prefix: ${words[3]} is one too many.", "invalid_arguments") }
     let query=""
@@ -248,34 +210,16 @@ fn bcmd_channels(meta: std.json.Value, words: Vec<str>, typed: Vec<str>, flags: 
         .None=>{},
     }
     let page=bcall(ctx,"GET","/channels",query,.Null,true,"list channels")?
-    if ctx.json { bprint_json(ctx, page); return 0u8 }
-    let list=get(page,"channels")
-    if list.len()==0u64 {
-        if prefix=="" && bflag(flags,"after").is_none() { bwrite_raw("no channels yet\n") }
-        else if bflag(flags,"after").is_some() { bwrite_raw("no channels after that page\n") }
-        else { bwrite_raw("no channels under ${prefix}\n") }
-        return 0u8
+    if ctx.json {
+        let o=std.json.object(); o.push("channels",get(page,"channels")); o.push("next",get(page,"next")); bprint_json(ctx, o.finish()); return 0u8
     }
-    let out=""
-    for i in 0u64..list.len() {
-        let ch=at(list,i)
-        let path=bjson_str(ch,"path","")
-        let threads=match (try ch.get("threads")).ok() { .Some(x)=>match x.as_i64() { .Some(n)=>n, .None=>-1i64 }, .None=>-1i64 }
-        let count=if threads>=0i64 {
-            let label=if threads==1i64 {"thread"} else {"threads"}
-            "  ${threads} ${label}"
-        } else {""}
-        if i>0u64 { out.push("\n") }
-        out.push("${path}${count}")
-    }
+    let more_cmd=""
     match (try page.get("next")).ok() {
-        .Some(n)=>{
-            if n.is_str() {
-                out.push("\n(more not shown: plasma channels --after ${n.as_str()??""})")
-            }
-        },
+        .Some(n)=>{ if n.is_str() { more_cmd=brerun_after(typed.clone(),n.as_str()??"") } },
         .None=>{},
     }
+    let pref_opt: Option<str>=if has_prefix { .Some(prefix.clone()) } else { .None }
+    let out=bfmt_channels(page,pref_opt,bflag(flags,"after").is_some(),more_cmd)
     bwrite_raw("${out}\n")
     0u8
 }
@@ -446,7 +390,7 @@ priv fn bprivate_channel(ctx: BCtx, path: str)->u8 needs {std.sys.Env,std.sys.St
         let o=std.json.object(); o.push("channel",ch); o.push("outcome",text("created")); o.push("grants",blist(grants_arr)); bprint_json(ctx, o.finish())
     } else {
         bwrite_raw("created channel ${bjson_str(ch,"path",path)}\n")
-        for g in grants_arr { bwrite_raw("created ${bjson_str(g,"id","")}\n") }
+        for g in grants_arr { bwrite_raw("created ${bfmt_grant_row(g)}\n") }
     }
     0u8
 }
@@ -480,15 +424,11 @@ fn bcmd_schemas(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.
     if verb=="list" {
         if words.len()>2u64 { fail bf_usage("schemas list takes no arguments: ${words[2]} is one too many.", "invalid_arguments") }
         let body=bcall(ctx,"GET","/schemas","",.Null,true,"list schemas")?
-        if ctx.json { bprint_json(ctx, body); return 0u8 }
         let list=if body.is_array() { body } else { get(body,"schemas") }
-        let out=""
-        for i in 0u64..list.len() {
-            let s=at(list,i)
-            if i>0u64 { out.push("\n") }
-            out.push("${bjson_str(s,"id","")}  ${bjson_str(s,"description","")}")
-        }
-        if out=="" { out="no schemas" }
+        if ctx.json { let o=std.json.object(); o.push("schemas",list); bprint_json(ctx, o.finish()); return 0u8 }
+        let arr: Vec<std.json.Value>=Vec.new()
+        for i in 0u64..list.len() { arr.push(at(list,i).clone()) }
+        let out=bfmt_schemas(arr,bnow_ms())
         bwrite_raw("${out}\n")
         return 0u8
     }
@@ -499,10 +439,9 @@ fn bcmd_schemas(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.
     if bparse_schema_id(sid) is .None { fail bf_usage("${sid} doesn't name a schema. One is name@version, like sandbox@1.", "invalid_arguments") }
     if verb=="inspect" {
         let body=bcall(ctx,"GET","/schemas/${bpct(sid)}","",.Null,true,"read schema ${sid}")?
-        if ctx.json { bprint_json(ctx, body); return 0u8 }
-        let s=get(body,"schema")
-        let out="${bjson_str(s,"id",sid)}  ${bjson_str(s,"description","")}"
-        bwrite_raw("${out}\n")
+        let schema=if bfmt_has(body,"schema") && !bjson_bool(body,"schema",false) { body } else if get(body,"schema").is_object() { get(body,"schema") } else { body }
+        if ctx.json { let o=std.json.object(); o.push("schema",schema); bprint_json(ctx, o.finish()); return 0u8 }
+        bwrite_raw("${bfmt_schema(schema)}\n")
         return 0u8
     }
     // create
@@ -528,8 +467,7 @@ fn bcmd_schemas(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.
     let created=match (try made.get("created")).ok() { .Some(x)=>x.as_bool()??false, .None=>true }
     if ctx.json {
         let o=std.json.object(); o.push("schema",schema); o.push("outcome",text(if created {"created"} else {"unchanged"})); bprint_json(ctx, o.finish())
-    } else if created { bwrite_raw("created ${bjson_str(schema,"id",sid)}\n") }
-    else { bwrite_raw("${bjson_str(schema,"id",sid)} is already registered\n") }
+    } else { bwrite_raw("${bfmt_schema_create_human(schema,created)}\n") }
     0u8
 }
 priv fn bstdin()->str needs {std.sys.Stdio} fails {BFailure} {
@@ -571,25 +509,22 @@ fn bcmd_actors(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.s
     }
     if bflag(flags,"after") is .Some(a) { bquery_add(mut query,"after",a) }
     let page=bcall(ctx,"GET","/actors",query,.Null,true,"list actors")?
-    if ctx.json { bprint_json(ctx, page); return 0u8 }
     let list=get(page,"actors")
+    if ctx.json { let o=std.json.object(); o.push("actors",list); o.push("next",get(page,"next")); bprint_json(ctx, o.finish()); return 0u8 }
     if list.len()==0u64 {
         if prefix=="" && bflag(flags,"after").is_none() { bwrite_raw("no actors yet\n") }
         else if bflag(flags,"after").is_some() { bwrite_raw("no actors after that page\n") }
         else { bwrite_raw("no actors under ${prefix}\n") }
         return 0u8
     }
-    let out=""
-    for i in 0u64..list.len() {
-        let a=at(list,i)
-        if i>0u64 { out.push("\n") }
-        out.push("@${bjson_str(a,"handle","")}  ${bjson_str(a,"name","")}  ${bjson_str(a,"id","")}")
-    }
+    let more_cmd=""
     match (try page.get("next")).ok() {
-        .Some(n)=>{ if n.is_str() { out.push("\n(more not shown: plasma actors --after ${n.as_str()??""})") } },
+        .Some(n)=>{ if n.is_str() { more_cmd=brerun_after(typed.clone(),n.as_str()??"") } },
         .None=>{},
     }
-    bwrite_raw("${out}\n")
+    let actors: Vec<std.json.Value>=Vec.new()
+    for i in 0u64..list.len() { actors.push(at(list,i).clone()) }
+    bwrite_raw("${bfmt_actors(actors,more_cmd)}\n")
     0u8
 }
 
@@ -715,14 +650,14 @@ fn bcmd_read(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
             let outv=o.finish()
             if ctx.json { bprint_json(ctx, outv) } else {
                 let all: Vec<std.json.Value>=Vec.new(); all.push(root.clone()); for r in kept { all.push(r.clone()) }
-                bwrite_raw("${bthreads_human(all)}\n")
+                bwrite_raw("${bfmt_threads(all,Map.new<str,str>(),Map.new<str,str>(),bnow_ms())}\n")
             }
             return 0u8
         }
         if ctx.json { bprint_json(ctx, thread) }
         else {
             let all: Vec<std.json.Value>=Vec.new(); all.push(root.clone()); for r in kept { all.push(r.clone()) }
-            bwrite_raw("${bthreads_human(all)}\n")
+            bwrite_raw("${bfmt_threads(all,Map.new<str,str>(),Map.new<str,str>(),bnow_ms())}\n")
         }
         return 0u8
     }
@@ -742,21 +677,11 @@ fn bcmd_read(words: Vec<str>, typed: Vec<str>, flags: BFlags)->u8 needs {std.sys
     let count=if threads.len()==1u64 {"1 thread"} else {"${threads.len()} threads"}
     let out="${if target=="" {"all channels"} else {target.clone()}} · ${count} · cursor ${bjson_str(page,"cursor","")}"
     if threads.len()>0u64 {
+        let ts: Vec<std.json.Value>=Vec.new()
+        for i in 0u64..threads.len() { ts.push(at(threads,i).clone()) }
+        let channel_mode=target=="" || std.text.ends_with(target.clone(),"/")
         out.push("\n")
-        for i in 0u64..threads.len() {
-            let t=at(threads,i)
-            let m=get(t,"message")
-            let id=bjson_str(m,"id","")
-            let ch=if target=="" {"${bjson_str(m,"channel","")}  "} else {""}
-            out.push("\n#${id}  ${ch}${bauth_name(m)} · ${bago(bjson_str(m,"createdAt",""))}${blabel_text(m)}\n")
-            out.push("      ${bfirst_line(bjson_str(m,"text",""),74)}\n")
-            let replies=get(t,"replies").as_i64()??0i64
-            let last=get(t,"last")
-            if last.is_object() {
-                let rp=if replies==1i64 {"1 reply"} else {"${replies} replies"}
-                out.push("      ${rp} · last #${bjson_str(last,"id","")} ${bauth_name(last)} · ${bago(bjson_str(last,"createdAt",""))}")
-            } else { out.push("      no replies") }
-        }
+        out.push(bfmt_thread_summaries(ts,channel_mode,Map.new<str,str>(),bnow_ms()))
     }
     match (try page.get("older")).ok() {
         .Some(o)=>{ if o.is_str() { out.push("\n(older not shown: plasma read ${target} --before ${o.as_str()??""})") } },
@@ -815,7 +740,7 @@ priv fn bmention_lines(json: bool, mentions: Vec<std.json.Value>)->(Vec<str>, Ve
         let has_actor=actor is .Some(v) && !v.is_null()
         if has_actor {
             let a=actor??std.json.Value.Null
-            let name=bjson_str(a,"name","")
+            let name=bfmt_name_of(a,bjson_str(a,"id",""))
             let handle=bjson_str(a,"handle","")
             if !json { lines.push("mentioned  ${name}  @${handle}") }
         } else {
@@ -861,8 +786,7 @@ priv fn bprint_message(ctx: BCtx, written: std.json.Value, mentions: Vec<std.jso
         if mentions.len()>0u64 { o.push("mentions",blist(mentions.clone())) }
         bprint_json_warnings(bmerge_warnings(ctx,noted.1.clone()), o.finish())
     } else {
-        bwrite_raw("${bmessage_ref(bjson_str(message,"id",""))}\n")
-        for line in noted.0 { bwrite_raw("${line}\n") }
+        bwrite_raw("${bfmt_post_human(message,mentions.clone())}\n")
     }
 }
 priv fn bprint_done(ctx: BCtx, id: str, outcome: str, mentions: Vec<std.json.Value>) needs {std.sys.Stdio} {
@@ -873,8 +797,7 @@ priv fn bprint_done(ctx: BCtx, id: str, outcome: str, mentions: Vec<std.json.Val
         if mentions.len()>0u64 { o.push("mentions",blist(mentions.clone())) }
         bprint_json_warnings(bmerge_warnings(ctx,noted.1.clone()), o.finish())
     } else {
-        bwrite_raw("${outcome} ${bmessage_ref(id)}\n")
-        for line in noted.0 { bwrite_raw("${line}\n") }
+        bwrite_raw("${bfmt_done_human(id,outcome,mentions.clone())}\n")
     }
 }
 priv fn bmessage_body(ctx: BCtx, target_is_reply: bool, reply_id: str)->std.json.Value fails {BFailure,std.sys.IoError} {
