@@ -524,7 +524,8 @@ authorization requests. Existing MCP metadata is unchanged.
 ### Rate limits
 
 Rate limits are split so an unauthenticated caller cannot spend a signed-in
-caller's budget and cannot turn token guessing into database work.
+caller's budget and so a flood of well-shaped random tokens has bounded
+database cost.
 
 1. **Public discovery and metadata.** A fixed process-wide bucket of 60
    requests per second with burst 120 covers unauthenticated discovery,
@@ -544,33 +545,35 @@ caller's budget and cannot turn token guessing into database work.
    token). Counters live in a fixed 4096-entry least-recently-used table with
    a fixed-size struct per entry, roughly a few hundred KiB total. The oldest
    idle entry is evicted when full and recreated on the credential's next
-   verified request. The table stores counters only, never an authorization
-   decision; every request still performs the full live token, grant,
-   membership and revocation checks. One credential's overage returns 429
-   without slowing another credential.
+   verified request. The table stores counters and a digest hint only, never
+   an authorization decision; every request still performs the full live
+   token, grant, membership and revocation checks. One credential's overage
+   returns 429 without slowing another credential.
 
-Token guessing and database protection:
+Bounded work for well-shaped random tokens:
 
-- Before any database lookup, a presented token must pass the strict
-  `board_at_<64>` shape check and a fixed-size rotating membership filter of
-  issued token digests. The filter is sized for active one-hour tokens, holds
-  two generations of at most 2 MiB each, is populated from the database at
-  startup and updated on issue/refresh/revoke, and never contains raw tokens.
-  A random guess fails the filter and is charged to the small failed bucket
-  with no database access. False positives only cause a normal database check
-  and never admit a token; a full filter fails closed to the database check
-  while the failed bucket caps verification failures. Stale revoked or
-  expired digests age out within one token lifetime.
-- A real token always passes the filter because the filter has no false
-  negatives for tokens issued within that lifetime, so legitimate callers are
-  not blocked by an attacker exhausting the failed bucket. The database sees
-  valid-token checks and bounded false positives, not random guesses.
-- Repeated failures for one presented digest use a bounded 1024-entry
-  negative-attempt table and count against the same failed bucket; no raw
-  guessed value is stored, only a keyed digest.
-- All three structures are allocated once per process with fixed bounds:
-  public discovery, failed/unverified, negative-attempt and per-credential
-  tables do not grow with request count, token count, user count or hostnames.
+- A presented token must pass the strict `board_at_<64>` shape check before
+  any lookup. Tokens are 64 random characters, so guessing a valid token is not
+  a realistic risk; the goal here is only to bound database work from a flood
+  of well-shaped random values.
+- The same fixed 4096-entry table used for per-credential buckets records the
+  digest of recently verified tokens as a hint, never an authorization
+  decision. Every request whose digest appears there still runs the full live
+  verification against the database. A digest absent from the table is a
+  first-time lookup and passes through a fixed rate and concurrency gate before
+  its one database lookup. Successful first-time verification adds the digest
+  hint and its credential bucket to the table; failed lookup charges the small
+  failed bucket. No separate negative-attempt table is kept.
+- A flood of random tokens can fill the unknown-lookup rate and concurrency
+  gate. While that gate is full, a brand new valid token whose digest is not
+  yet in the table receives 429 `rate_limited` with `Retry-After: 1` for a
+  short interval. It succeeds once the gate has room. A token whose digest is
+  already in the table (a caller that has used it recently) skips the
+  unknown-lookup gate, is fully verified, and is limited only by its own
+  per-credential bucket. Random guesses never enter the table on failure.
+- All structures are allocated once per process with fixed bounds: public
+  discovery, failed/unverified and the 4096-entry digest/bucket table do not
+  grow with request count, token count, user count or hostnames.
 
 Authentication limits are evaluated in-process; the existing shared ingress
 limiter and any operator proxy may also apply their own limits. No limit uses
@@ -730,13 +733,16 @@ no accidental state change.
 22. Rate limits and budgets: public discovery is capped by its own bucket and
     cannot reduce bearer authentication or per-credential budgets; missing,
     malformed and failed tokens consume only the small failed/unverified
-    bucket and can never block a valid credential; separate valid credentials
-    have independent per-credential budgets; the per-credential table stays
-    bounded under more than 4096 synthetic credential IDs; a sustained
-    invalid-token flood returns 429 and causes no database verification for
-    random tokens rejected by the membership filter; valid tokens still
-    verify during that flood; no identity, token or guessed value appears in
-    the 429 body; MCP and cookie limits are unaffected.
+    bucket; separate valid credentials have independent per-credential
+    budgets; the 4096-entry table stays bounded under more than 4096 synthetic
+    credential IDs; a sustained flood of well-shaped random tokens is limited
+    by the unknown-lookup rate and concurrency gate so database work stays
+    bounded; during that flood a recently used valid token still verifies and
+    succeeds through its per-credential bucket, while a brand new valid token
+    gets a short 429 with `Retry-After: 1` and succeeds once the gate has
+    room; failed random digests are not inserted into the hint table; no
+    identity, token or guessed value appears in the 429 body; MCP and cookie
+    limits are unaffected.
 23. Token leakage: test logs, stderr, error bodies, headers, events, audit
     rows, cursors and database projections contain neither the raw access
     token nor refresh token; malformed token errors do not echo input.
