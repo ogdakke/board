@@ -28,25 +28,32 @@ Jobs:
    and actual native listener persistence/authorization smoke.
 6. `fixture-queue` / `fixture-intake` (parallel with the native build): when
    the plan's selected suites need a native test fixture, each active fixture
-   is built once (with `BLOOD_JOBS=4`), packed with its helper and SHA-256
-   manifest, and uploaded as a same-run immutable artifact. Both backend risk
-   jobs download the exact artifact ID with `digest-mismatch: error` and verify
-   the manifest candidate and file hashes. Fixtures are skipped when not
+   is built once (with `BLOOD_JOBS=4`), packed with its binary/helper/provider
+   and SHA-256 manifest, and uploaded as a same-run immutable artifact. Risk
+   shard jobs download the exact artifact ID with `digest-mismatch: error` and
+   verify the manifest candidate and file hashes. Fixtures are skipped when not
    selected.
-7. `fast-risk`: runs only SQLite commands selected from
-   `.github/ci/suites.json`; prepares web/Playwright only when the `live-web`
-   suite is selected. Queue runs its seven SQLite test IDs, Intake its five
-   SQLite test IDs and H1 its seven SQLite test IDs once in this lane.
-8. `fast-risk-postgres` (parallel): runs only PostgreSQL commands from
-   selected suites on a disposable native PostgreSQL 18 fixture. Queue runs
-   its seven PG test IDs and Intake its five PG test IDs; it does not repeat
-   SQLite classes or build fixtures. All 31 distinct test IDs remain covered
-   across the two lanes: 19 SQLite IDs run only in the SQLite lane and 12 PG
-   IDs run only in the PostgreSQL lane; the old PG job re-ran 19 SQLite tests.
-9. `fast-result`: verifies required results, writes metrics/artifact summary
-   (target schema, suites, cache hit/miss, artifact hashes) and on `main`
-   publishes an assigned `[ci-triage]` issue on failure. Non-main failures are
-   summary-only.
+7. Risk shards (parallel reusable-workflow jobs in `risk-shard.yml`): the plan
+   computes active `shard:backend` jobs from each selected suite's `"shard"`
+   field and backend commands. Current jobs are `fast-risk-live-web-sqlite`,
+   `fast-risk-live-web-postgres`, `fast-risk-core-domain-sqlite` and
+   `fast-risk-core-domain-postgres`. `core-domain` contains the core-domain
+   suite; `live-web` merges the remaining small/browser/auth/coordinator/CLI
+   suites so every shard's test time exceeds its setup time, and includes both
+   SQLite and PostgreSQL live-web entries (plus Node, Playwright and the web
+   build whenever `live-web` is selected). The SQLite shard runs SQLite
+   classes only; the PostgreSQL shard runs PostgreSQL classes only and a
+   disposable native PostgreSQL 18 fixture. `ci_run_suites.py --shard <id>`
+   filters suites and writes skipped optional `if_file` steps plus dedupe lines
+   and totals into the job step summary. Skipped optional steps remain visible
+   in green shards. Queue runs seven SQLite and seven PG IDs; Intake runs five
+   SQLite and five PG IDs; H1 runs seven SQLite IDs and seven added PG IDs.
+8. `fast-result`: verifies that every planned shard job is present and
+   `success`, and every unplanned shard is `skipped`. A missing, skipped,
+   failed or cancelled planned shard (or an unplanned shard that ran) blocks
+   the run. It writes metrics/artifact summary (target schema, suites, shard
+   jobs, cache hit/miss, artifact hashes) and on `main` publishes an assigned
+   `[ci-triage]` issue on failure. Non-main failures are summary-only.
 
 Concurrency: main fast runs keep the running job and only newest pending run
 (`cancel-in-progress: false` on main); PR/branch fast runs cancel superseded
@@ -67,10 +74,10 @@ when unset, so fixture builds pass `BLOOD_JOBS=4` explicitly: probe run
 retain one worker until separately measured.
 
 Before the fixture split, main `dcc463f` run 53161408455 ran both fixtures in
-both risk jobs: fast-risk 306s and fast-risk-postgres 388s (job wall), with
-the PG lane repeating Queue/Intake/H1 SQLite classes and recompiling both
-binaries. Test IDs are the same method names before and after:
-Queue SQLite/PG `test_task_lifecycle_event_snapshots_and_hold_kind`,
+both risk jobs; after fixture reuse, main `dcc463f`/candidate runs measured the
+Risk queue/Intake suite in seconds instead of rebuilding in each lane. Test
+IDs were preserved across the split: Queue SQLite/PG
+`test_task_lifecycle_event_snapshots_and_hold_kind`,
 `test_batch_key_limit_and_all_or_none`,
 `test_profile_claim_isolation_assignment_and_list_subtree`,
 `test_swarm_profile_targets_implicit_channel_and_plan`,
@@ -81,38 +88,30 @@ Queue SQLite/PG `test_task_lifecycle_event_snapshots_and_hold_kind`,
 `test_legacy_channel_id_follows_convert_and_unfollow`,
 `test_rename_with_legacy_and_path_follow_rows`,
 `test_follows_page_channels_first_then_threads`,
-`test_filters_combinations_and_event_coalescing`; H1 SQLite
+`test_filters_combinations_and_event_coalescing`; H1 SQLite/PG
 `test_native_first_post_and_replay`,
 `test_membership_visibility_and_actor_bound_cursor`,
 `test_actor_autocomplete_reactions_and_mentions`,
 `test_native_task_routes_projection_and_fencing`,
 `test_inbox_follow_and_snooze_routes`, `test_label_and_batch_routes`,
-`test_strict_scope_and_cursor`. SQLite lane keeps all 19 SQLite IDs; PG lane
-keeps all 12 PG IDs and no longer repeats the 19 SQLite IDs. Providers
-`sqlite-local` stays in fast-risk and `pg-local` stays in fast-risk-postgres.
-Sharding providers/Queue/Intake into separately booted jobs was measured not
-faster because each job repeats checkout, Blood cache restore, libpq and the
-disposable PostgreSQL/venv setup; building the two fixtures in parallel jobs
-and reusing them removes the repeated compile while keeping one PostgreSQL
-setup.
+`test_strict_scope_and_cursor`. Main's later Intake status test is also run on
+both backends. Providers `sqlite-local` and `pg-local` run on their matching
+backend shards.
 
-Measured after implementation on candidate `739f6e7`, run
-[53164856592](https://github.com/ogdakke/plasma/actions/runs/53164856592)
-(green): `fixture-queue` 83s and `fixture-intake` 78s ran in parallel with
-`native-root-build` 82s, so fixture creation added no critical-path time;
-risk jobs started at 16:20:33Z. `fast-risk` finished in 138s (down from 306s)
-and `fast-risk-postgres` in 179s (down from 388s on main `dcc463f` run
-53161408455). Those after-run walls include an extra `cli-u4` suite (55s) and
-`ci-workflow` suite (1s) selected by the candidate diff that the before-run did
-not have. Within them the Queue/Intake core-domain portion fell from 261s to
-55s on SQLite and from 337s to 52s on PostgreSQL; Queue PG tests took 27.7s,
-Intake PG 16.8s, providers PG 5.2s. Both fixture artifacts were reused with
-verified candidate/SHA manifests and no rebuild inside either risk job. Total
-branch run was 288s (16:18:52Z–16:23:40Z); main-only browser/OCI work runs in
-parallel and previously completed 60s after root (short of the 179s risk
-window), so the main push→verified critical path should be bounded by the risk
-job rather than the old 514s run. Final main measurement will be recorded after
-this branch merges and a main push produces the exact OCI artifact.
+Sharded full-matrix measurement on candidate `d8a4d6e` (now includes Window's
+`live-web` SQLite+PostgreSQL entries and main's attachment connection suite),
+run [53169711341](https://github.com/ogdakke/plasma/actions/runs/53169711341),
+green in **407s** (16:59:23Z -> 17:06:10Z). The previous unsharded full-suite
+baseline [53163675224](https://github.com/ogdakke/plasma/actions/runs/53163675224)
+took **633s** (16:09:16Z -> 16:19:49Z), a 226s (35.7%) wall reduction. Total
+non-skipped runner time was 1069s (17.82 min) old versus 1047s (17.45 min)
+sharded: risk time dropped 865s -> 686s but parallel fixture jobs (134s) and a
+slower root build (151s vs 87s) offset most of it. Per-shard final timings:
+`live-web-sqlite` 217s total (101s setup / 111s tests),
+`live-web-postgres` 232s (60s / 171s), `core-domain-sqlite` 106s (~35s / 69s),
+`core-domain-postgres` 131s (~30s / 93s). Every shard has tests longer than
+setup, so no further merge was made; skipped optional `if_file` tests and totals
+appear in each job summary.
 
 Caches are dependency/content-addressed: pinned Blood archive, Blood fetched
 packages keyed by `package.lock`, `package.blood`, `toolchain/blood.lock`;
@@ -123,18 +122,27 @@ candidate and verified by same-run artifact ID/digest/attempt checks.
 ## Suite table (`.github/ci/suites.json`)
 
 One small JSON table maps path patterns to flags, high-risk classification and
-backend commands (`sqlite`, `postgres`) with placeholders. Lanes add suites by
-editing the table, not the workflow. Current coverage includes:
+backend commands (`sqlite`, `postgres`) with placeholders. Every suite must
+also set `"shard"` to a shard implemented by the risk jobs. A missing/invalid
+shard fails the plan with `suite <id> missing valid shard`; an unknown suite id
+fails with `unknown selected suite id: <id>`; a shard without a matching
+workflow job blocks in `fast-result` because the planned shard is missing.
+Lanes add suites by editing the table, not the workflow; the shard coverage
+test in `tests/gauge/test_ci_plan.py` currently expects `core-domain:sqlite`,
+`core-domain:postgres`, `live-web:sqlite` and `live-web:postgres`. Current
+coverage includes:
 
 - auth/keyring (signed MCP/root OAuth + Keyring HTTP/MCP profiles);
 - protocol/MCP (signed MCP OAuth + C2/C8 contracts);
 - events/Beacon (SSE, backpressure, C8);
 - migration/db (real local SQLite and PostgreSQL provider/restart, migrate CLI);
-- catalog/uploads (Catalog native parity, providers, SQLite/PostgreSQL);
+- catalog/uploads (Catalog native parity, providers, attachment-connection
+  stress, SQLite/PostgreSQL);
 - core domain (tasks/messages/workspaces/runtime servers; providers plus Queue
-  and Intake native scripts when present; task path changes also select
-  `cli-u4`);
-- live web (built UI/Playwright, interactions/typing);
+  and Intake native scripts and H1 SQLite/PostgreSQL tests; task path changes
+  also select `cli-u4`);
+- live web (built UI/Playwright plus Window native-human SQLite/PostgreSQL; no
+  optional `if_file` guard on the PostgreSQL entry, so missing browser fails);
 - CLI U4 (real native CLI, SQLite/PostgreSQL);
 - bridge sync (model and native probe when present);
 - CI workflow and build/provenance checks.
@@ -149,6 +157,42 @@ fast commands.
 fails if any path is unmapped. Any unmapped non-docs path in a diff turns on all
 suites and all risk flags. For auth, migration/db, tasks, messages, events and
 data-safety changes both SQLite and PostgreSQL jobs run in parallel.
+
+## Candidate runs: preflight and mail-safe dispatch
+
+Candidate hosted runs start only through the two local helpers; do not run
+`gh workflow run ci.yml` directly on a candidate branch.
+
+1. `scripts/ci-preflight` runs through the shared heavy admission wrapper,
+   requires a clean tree, and evaluates `ci_plan.py` for the exact `HEAD`. It
+   runs the pinned toolchain/typecheck/lint/build in the heavy build image,
+   then native unit tests and every selected suite on each applicable backend
+   (SQLite and, when selected, PostgreSQL with a local PG fixture). The build
+   binary, web `dist`, and fixtures are reused for the same commit/tree/input
+   hashes; no duplicate build is made. It writes a small record with commit,
+   tree, plan, build digest, per-stage results and suite totals under
+   `$HEAVY_ROOT/out/<lane>/preflight/records/<commit>.json` (default lane is
+   derived from `swarm/candidate-<name>`). A failed stage records a red record
+   and exits non-zero; fix the failure before dispatching.
+2. `scripts/ci-dispatch --branch swarm/candidate-<name>` refuses a dirty tree,
+   a missing/red/stale-structure record (including a record not produced via
+   heavy admission), a remote branch head that differs from local `HEAD`, or a
+   branch that already has any `ci.yml` run for the same SHA. It cancels the
+   branch's older unfinished `ci.yml` runs, then calls `candidate-ci.yml` on
+   `main` and waits for the new `ci.yml` run. On success it prints the green run
+   URL. On failure it exits non-zero and prints the failed job, failed step,
+   first error line and run URL; the worker who started the run owns the fix.
+3. `.github/workflows/candidate-ci.yml` is a tiny `workflow_dispatch` workflow
+   on `main` with only `actions: write` and `contents: read`. It validates the
+   input branch against `^swarm/candidate-[a-z0-9-]+$` and full SHA, checks the
+   branch head equals that SHA, and dispatches `ci.yml` on that ref with the
+   built-in `GITHUB_TOKEN`. Inputs are passed through environment variables,
+   never interpolated into shell. The resulting `ci.yml` run is triggered by
+   `github-actions[bot]`, remains visibly red on failure, and GitHub's workflow
+   run notifications follow the triggering actor rather than a human account.
+
+This path only adds dispatch plumbing; main's push-triggered `ci.yml` and
+automatic deploy inputs/behavior are unchanged.
 
 ## Outer matrix and old job coverage
 

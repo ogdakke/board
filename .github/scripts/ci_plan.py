@@ -117,6 +117,22 @@ def active_fixtures(root: pathlib.Path, selected: list[str], table: dict) -> lis
     return active
 
 
+def active_risk_jobs(selected: list[str], table: dict) -> list[str]:
+    by_id = {suite["id"]: suite for suite in table["suites"]}
+    jobs: set[str] = set()
+    for suite_id in selected:
+        suite = by_id.get(suite_id)
+        if suite is None:
+            raise ValueError(f"unknown selected suite id: {suite_id}")
+        shard = suite.get("shard")
+        if not isinstance(shard, str) or re.fullmatch(r"[a-z0-9][a-z0-9-]*", shard) is None:
+            raise ValueError(f"suite {suite_id} missing valid shard")
+        for backend in ("sqlite", "postgres"):
+            if suite.get(backend):
+                jobs.add(f"{shard}:{backend}")
+    return sorted(jobs)
+
+
 def run_git(root: pathlib.Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
 
@@ -229,6 +245,7 @@ def build_plan(root: pathlib.Path, candidate: str, baseline: str | None,
     run_build = True
     flags = set(classification["flags"])
     selected = classification["selectedSuites"]
+    risk_jobs = active_risk_jobs(selected, table)
     plan = {
         "schemaVersion": 1,
         "candidate": candidate,
@@ -240,6 +257,7 @@ def build_plan(root: pathlib.Path, candidate: str, baseline: str | None,
         "changedCount": len(changed),
         "changedFiles": changed[:200],
         "selectedSuites": selected,
+        "riskJobs": risk_jobs,
         "unmapped": classification["unmapped"],
         "unmappedFallback": classification["unmappedFallback"],
         "flags": sorted(flags),
@@ -281,6 +299,7 @@ def plan_outputs(plan: dict) -> list[str]:
         f"has_fixtures={truth('hasFixtures')}",
         f"fixtures={','.join(plan['fixtures'])}",
         f"selected_suites={','.join(plan['selectedSuites'])}",
+        f"risk_jobs={','.join(plan['riskJobs'])}",
         f"unmapped_count={len(plan['unmapped'])}",
         f"unmapped_fallback={truth('unmappedFallback')}",
         f"baseline={plan['baseline'] or ''}",

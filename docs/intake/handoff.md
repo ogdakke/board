@@ -85,4 +85,32 @@ Changes:
   objects; this CLI is JSON-only (no human-row renderer). `inbox follows`,
   `--wait`/`--after` are not part of this slice.
 
-Evidence (to be filled from the exact-commit local preflight through heavy):
+Evidence (local preflight through heavy: build/fixture 4096m, priority 5;
+SQLite suite 2048m, PostgreSQL suite 1536m; exact code commit `b71bc7c` before
+the final `origin/main` merge `cd13fe9`):
+
+- `blood --frozen check --all-errors` and `tests/coordinator/lint_gate.py`
+  (`1` tracked unfinished integration port, no other warnings/errors) passed.
+  Native unit tests `76/76` passed. Root artifact sha256
+  `52bbdb9c49bf0c091ba4d9d11e43accc126b3dfd82f5e80794d99079d940ecdd`;
+  fixture queue/ intake built from the same tree (`65701cf8…`,
+  `babf44cf…`).
+- `ci_plan.py --baseline 4a9ed59` selected `cli-u4, core-domain,
+  migration-db, protocol-mcp` with fixtures `queue,intake` (no unmapped
+  fallback).
+- SQLite selected suites: `cli-u4` PASS 113 checks (including the new
+  paging/filter/window assertions); `core-domain` providers local PASS,
+  queue 9/9, intake 6/6 and H1 7/7; `migration-db` migrate CLI PASS;
+  `protocol-mcp` MCP OAuth 163 checks, c2 11/11, c8 10/10.
+- PostgreSQL 18.7 TLS/SCRAM selected suites: `cli-u4` PASS 115 checks;
+  `core-domain` providers PG PASS, queue 9/9, intake 6/6; `migration-db`
+  deduped to identical core-domain command; `protocol-mcp` MCP OAuth 165
+  checks (c2/c8 are SQLite-only).
+- Both local suite scripts passed and exited 0. The final branch also merges
+  `origin/main` `cd13fe9` (timestamp formatter, CI dispatcher, H1 PG test)
+  cleanly; its local preflight is repeated on the merged commit before push.
+- Existing MCP clients: `board_inbox_list` keeps `state`, `label`, `cursor`,
+  `nextCursor` and the sealed cursor format; legacy filter-bound cursors are
+  accepted when no new filter field is sent. New rows add only optional fields
+  and extra output fields; installed CLI tolerance of additive schema/result
+  fields is Queue's separate change.
