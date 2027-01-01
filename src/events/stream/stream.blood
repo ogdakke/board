@@ -341,7 +341,7 @@ test "close frames carry only the three reasons" {
 
 // Runs one check per due stream. A failure ends only that stream, except a token
 // failure, which stops the batch and leaves the rest due for the next nap.
-pub fn run(r:Registry,key:str,admin:plasma.api.admin.Config,pg:bool,move jobs:Vec<Job>,now:u64) needs {sql.Db,plasma.auth.trust.Native,std.sys.Process} {
+pub fn run(r:Registry,key:str,admin:plasma.api.admin.Config,move jobs:Vec<Job>,now:u64) needs {sql.Db,plasma.auth.trust.Native,std.sys.Process} {
     let names:Vec<str>=Vec.new()
     let found:Vec<i64>=Vec.new()
     for job in move jobs {
@@ -349,7 +349,7 @@ pub fn run(r:Registry,key:str,admin:plasma.api.admin.Config,pg:bool,move jobs:Ve
         let i=0u64
         while i<names.len() {if names[i]==job.workspace {cached=found[i]}; i+=1u64}
         let head:i64=if cached!=-2i64 {cached} else {
-            let h=if pg {head_pg(job.workspace.clone())} else {head_of(job.workspace.clone())}
+            let h=head_of(job.workspace.clone())
             names.push(job.workspace.clone())
             found.push(h)
             h
@@ -363,12 +363,8 @@ pub fn run(r:Registry,key:str,admin:plasma.api.admin.Config,pg:bool,move jobs:Ve
     }
 }
 
-// Newest event number for a workspace, or -1 when unknown. One cheap row read on
-// SQLite, or on Postgres when pg is set.
-pub fn head_pg(ws:str)->i64 needs {sql.Db} {
-    let h:Option<i64>=try {plasma.db.postgres.read(ws,|s| plasma.db.postgres.head(s)?.last_seq)?}
-    match h {.Some(v)=>v,.None=>-1i64}
-}
+// Newest event number for a workspace, or -1 when unknown. One cheap row read
+// through the shared dialect-aware repository facade.
 pub fn head_of(ws:str)->i64 needs {sql.Db} {
     let h:Option<i64>=try {plasma.db.sqlite.read(ws,|s| plasma.db.sqlite.head(s)?.last_seq)?}
     match h {.Some(v)=>v,.None=>-1i64}

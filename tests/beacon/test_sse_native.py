@@ -284,9 +284,20 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
                 last_cursor = f["id"]
 
                 # Retention gap: a valid cursor below the new floor gets reset then fresh cursor.
+                # Free both healthy owner streams first so the bounded cap does not reject the gap
+                # probe; a closed pull stream keeps its slot until the configured idle timeout.
+                resumed.close()
+                burst.close()
                 db_exec("UPDATE stream_heads SET retention_floor=last_seq WHERE workspace_id=?", (ws,))
-                gap = Stream(port, base + "/events/stream", owner_cookie, {"Last-Event-ID": cursor})
-                assert gap.status == 200
+                t0 = time.monotonic()
+                gap = None
+                while time.monotonic() - t0 < 10:
+                    gap = Stream(port, base + "/events/stream", owner_cookie, {"Last-Event-ID": cursor})
+                    if gap.status == 200:
+                        break
+                    gap.close()
+                    time.sleep(0.1)
+                assert gap.status == 200, f"abandoned owner streams did not free cap within 10s: {gap.status}"
                 gr = gap.frame_with(lambda f: f["event"] == "reset")
                 assert json.loads(gr["data"])["reason"] == "cursor_expired" and gr["id"]
                 assert gap.frame(timeout=3) is None

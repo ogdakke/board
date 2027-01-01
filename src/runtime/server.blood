@@ -291,7 +291,7 @@ priv fn pump_sqlite(path: str, streams: plasma.events.stream.Registry, key: str,
             let done:Result<(),sql.Error> = try {
                 provide {sql.sqlite.Open(path, busy_ms: 3000u64)} {
                     plasma.db.sqlite.configure()?
-                    plasma.events.stream.run(streams, key, admin, false, move jobs, std.sys.Clock.now())
+                    plasma.events.stream.run(streams, key, admin, move jobs, std.sys.Clock.now())
                 }
             }
             let _=done
@@ -302,7 +302,7 @@ priv fn pump_sqlite(path: str, streams: plasma.events.stream.Registry, key: str,
 priv fn pump_pg_batch(pg: plasma.db.postgres.Config, streams: plasma.events.stream.Registry, key: str, admin: plasma.api.admin.Config, move jobs: Vec<plasma.events.stream.Job>) -> () needs {std.sys.Clock,std.sys.Process,plasma.db.postgres.Native,plasma.auth.trust.Native} {
     let done:Result<(),sql.Error> = try {
         provide {plasma.db.postgres.Open(pg.clone())} {
-            plasma.events.stream.run(streams, key, admin, true, move jobs, std.sys.Clock.now())
+            plasma.events.stream.run(streams, key, admin, move jobs, std.sys.Clock.now())
         }
     }
     let _=done
