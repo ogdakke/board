@@ -131,7 +131,7 @@ class DelegatedShape(unittest.TestCase):
         local=[n for n in http if not n.startswith(('board_attachment_','board_typing'))]
         self.assertEqual(http,mcp.V8_HTTP_CATALOG)
         self.assertEqual(local,mcp.V8_STDIO_CATALOG)
-        self.assertEqual((len(http),len(local)),(16,12))
+        self.assertEqual((len(http),len(local)),(17,13))
         self.assertIn('plasma.typing.Port.Live(typing)',(ROOT/'src/runtime/server.blood').read_text())
         self.assertIn('plasma.attachments.Files.Unavailable,plasma.typing.Port.Unavailable',(ROOT/'src/runtime/stdio/stdio.blood').read_text())
         for name,want,pattern in (

@@ -167,19 +167,24 @@ test "body reservation budget preserves connection pool and clean overload" {
         assert c.try_reserve_body(m5, false, 104_857_600u64, 30_000_000_000u64)
         assert !c.try_reserve_body(m6, false, 104_857_600u64, 30_000_000_000u64)
         assert !c.try_reserve_body(m6, true, 0u64, 30_000_000_000u64)
-        assert c.body_reserved() == 524_288_000u64
         let get = http.RequestMeta { request_id: 7u64, body_plan: http.BodyPlan.Discard }
         assert c.try_reserve_body(get, false, 0u64, 30_000_000_000u64)
         c.release_body(get)
         let small = http.RequestMeta { request_id: 8u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
         assert c.try_reserve_body(small, false, 1024u64, 30_000_000_000u64)
-        assert c.body_reserved() == 524_288_000u64 + 1024u64
+        let rest = http.RequestMeta { request_id: 9u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        // Five 100 MiB reservations leave exactly 12 MiB of the 512 MiB budget.
+        assert !c.try_reserve_body(rest, false, 12_582_912u64, 30_000_000_000u64)
         c.release_body(small)
-        assert c.body_reserved() == 524_288_000u64
+        assert c.try_reserve_body(rest, false, 12_582_912u64, 30_000_000_000u64)
+        let full = http.RequestMeta { request_id: 10u64, body_plan: http.BodyPlan.Worker { max_bytes: .Some(104_857_600u64) } }
+        assert !c.try_reserve_body(full, false, 1u64, 30_000_000_000u64)
+        c.release_body(rest)
         c.release_body(m1)
-        assert c.body_reserved() == 419_430_400u64
         assert c.try_reserve_body(m6, false, 104_857_600u64, 30_000_000_000u64)
-        assert c.body_reserved() == 524_288_000u64
+        assert c.try_reserve_body(rest, false, 12_582_912u64, 30_000_000_000u64)
+        assert !c.try_reserve_body(full, false, 1u64, 30_000_000_000u64)
+        c.release_body(rest)
         c.release_body(m6)
     }
 }
