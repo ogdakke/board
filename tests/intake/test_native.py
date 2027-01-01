@@ -76,7 +76,9 @@ class Intake(unittest.TestCase):
     def pending_count(self,actor):
         return self.sql("SELECT count(*) FROM inbox WHERE workspace_id=? AND actor_id=? AND reasons_json='[]' AND snoozed_until_ms<0 AND item_id LIKE ?",(self.ws,actor,"@pending:%"))[0][0]
     def follow_thread(self,actor,root):
-        self.bulk_execute([("INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES(?,?,?,?,?,?,?)",(self.ws,actor,"thread",root,int(time.time()*1000),False,"asked"))])
+        rows=self.sql("SELECT thread_id FROM messages WHERE workspace_id=? AND message_id=?",(self.ws,root))
+        self.assertEqual(len(rows),1)
+        self.bulk_execute([("INSERT INTO follows(workspace_id,actor_id,target_type,target_id,followed_ms,excluded,how) VALUES(?,?,?,?,?,?,?)",(self.ws,actor,"thread",rows[0][0],int(time.time()*1000),False,"asked"))])
     def make_reader(self,kind,owner_user=None,scopes=None):
         if scopes is None:
             scopes=["board:read","inbox:read","inbox:write","actor:read","message:write","interaction:write","task:read","task:work","task:manage","attachment:write","events:read"]
