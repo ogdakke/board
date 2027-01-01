@@ -88,7 +88,7 @@ try {
     await until(()=>live.stream.count()>=1);
     // An envelope for a new message refreshes the open channel.
     live.addRoot("live-1","engineering","Live arrival\n\nDelivered over the event stream.");
-    live.stream.send(env("c1","message.created","engineering","live-1"));
+    live.stream.send(env("c1","message.created","opaque-channel-id-not-path","live-1"));
     await page.getByText("Live arrival").waitFor({timeout:5000});
     // A reset reopens the stream from its fresh cursor, and the refresh comes after that reopen.
     let opened=live.stream.count(),seen=threads();
@@ -107,7 +107,7 @@ try {
     await page.getByRole("link",{name:"Inbox",exact:true}).click();
     await page.getByRole("heading",{name:"Inbox",exact:true}).waitFor();
     seen=inboxes();
-    live.stream.send(env("c3","message.deleted","engineering","r2"));
+    live.stream.send(env("c3","message.deleted","opaque-channel-id-not-path","r2"));
     await until(()=>inboxes()>seen);
     // A closed session shows sign-in and does not reconnect.
     opened=live.stream.count();
