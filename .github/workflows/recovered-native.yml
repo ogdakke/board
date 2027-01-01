@@ -1,13 +1,14 @@
 name: Recovered native provider fixtures
 on:
-  push:
-    branches: [main, swarm/integration]
-  pull_request:
+  schedule:
+    # Hourly, offset from the outer matrix and from :00.
+    - cron: '43 * * * *'
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main-push' || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+  group: ${{ github.event_name == 'schedule' && 'plasma-recovered-hourly' || 'plasma-recovered-ondemand' }}
+  cancel-in-progress: ${{ github.event_name == 'schedule' }}
 jobs:
   native-fixture:
     runs-on: ubuntu-24.04
@@ -108,3 +109,22 @@ jobs:
             pg-driver) sh tests/d2/run.sh ;;
             *) exit 64 ;;
           esac
+
+  ci-failure-triage:
+    needs: [native-fixture]
+    if: always() && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish visible failure triage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          WORKFLOW_NAME: ${{ github.workflow }}
+        run: python3 .github/scripts/ci_failure_signal.py
