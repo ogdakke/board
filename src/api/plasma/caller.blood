@@ -5,6 +5,17 @@ namespace plasma.api.plasma
 // that doesn't parse is refused, never read as if it weren't there.
 // Profile grammar and RFC 8941 header parsing live in one pure module
 // shared by workspace HTTP and MCP.
+// Cookie routes on this slice keep their existing credential/profile handling
+// and apply only the caller's x-board-can narrowing.
+priv fn claim_can(req:http.Request,p:plasma.auth.accounts.Principal) -> plasma.auth.accounts.Principal fails {Error} {
+    let who=p.clone()
+    match header(req,"x-board-can") {
+        .Invalid=>fail Error.InvalidScope,
+        .Missing=>{},
+        .Value{value}=>{who.can=.Some(plasma.auth.policy.parse_can(value,plasma.workspaces.valid_path) ?? fail Error.InvalidScope)},
+    }
+    who
+}
 priv fn as_claimed(req:http.Request,ws:str,p:plasma.auth.accounts.Principal) -> plasma.auth.accounts.Principal needs {sql.Db} fails {Error,plasma.auth.accounts.Error,sql.Error,plasma.db.sqlite.Error} {
     let who=match header(req,"x-board-profile") {
         .Invalid=>fail Error.InvalidProfile,
@@ -19,10 +30,5 @@ priv fn as_claimed(req:http.Request,ws:str,p:plasma.auth.accounts.Principal) -> 
     // The name this one replaced. Ignored, it would leave the caller wider
     // than whoever sent it meant.
     if !(header(req,"x-board-scope") is .Missing) {fail Error.InvalidScope}
-    match header(req,"x-board-can") {
-        .Invalid=>fail Error.InvalidScope,
-        .Missing=>{},
-        .Value{value}=>{who.can=.Some(plasma.auth.policy.parse_can(value,plasma.workspaces.valid_path) ?? fail Error.InvalidScope)},
-    }
-    who
+    claim_can(req,who)?
 }

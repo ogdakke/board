@@ -87,6 +87,7 @@
         "^src/api/mcp_auth/",
         "^src/mcp/auth/",
         "^src/api/plasma/plasma\\.blood$",
+        "^src/api/plasma/(governance|explain)\\.blood$",
         "^src/contracts/auth/",
         "^tests/keyring/"
       ],
@@ -144,6 +145,23 @@
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
             "D2_LIBPQ_SO": "{libpq_so}"
           }
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/keyring/test_grants_authz.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}"
+          ],
+          "if_file": "tests/keyring/test_grants_authz.py"
         }
       ],
       "postgres": [
@@ -200,6 +218,25 @@
             "D2_LIBPQ_SO": "{libpq_so}",
             "D2_PG_NATIVE": "{pg_native}"
           }
+        },
+        {
+          "argv": [
+            "{venv_python}",
+            "tests/keyring/test_grants_authz.py",
+            "--binary",
+            "{binary}",
+            "--repo",
+            "{repo}",
+            "--revision",
+            "{revision}",
+            "--venv",
+            "{venv}",
+            "--scratch",
+            "{scratch}",
+            "--pg-native",
+            "{pg_native}"
+          ],
+          "if_file": "tests/keyring/test_grants_authz.py"
         }
       ]
     },
@@ -581,7 +618,10 @@
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
-            "D2_LIBPQ_SO": "{libpq_so}"
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "LANE_BACKEND": "sqlite",
+            "LANE_BIN": "{fixture_queue_bin}",
+            "LANE_HELPER": "{fixture_queue_helper}"
           }
         },
         {
@@ -593,7 +633,10 @@
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
-            "D2_LIBPQ_SO": "{libpq_so}"
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "LANE_BACKEND": "sqlite",
+            "LANE_BIN": "{fixture_intake_bin}",
+            "LANE_HELPER": "{fixture_intake_helper}"
           }
         }
       ],
@@ -627,7 +670,10 @@
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
-            "D2_LIBPQ_SO": "{libpq_so}"
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "LANE_BACKEND": "postgres",
+            "LANE_BIN": "{fixture_queue_bin}",
+            "LANE_HELPER": "{fixture_queue_helper}"
           }
         },
         {
@@ -639,7 +685,10 @@
           "env": {
             "A2_PYTHON": "{venv_python}",
             "D2_LIBPQ_INCLUDE": "{libpq_include}",
-            "D2_LIBPQ_SO": "{libpq_so}"
+            "D2_LIBPQ_SO": "{libpq_so}",
+            "LANE_BACKEND": "postgres",
+            "LANE_BIN": "{fixture_intake_bin}",
+            "LANE_HELPER": "{fixture_intake_helper}"
           }
         }
       ]
@@ -791,6 +840,46 @@
           "if_file": "tests/bridge/native/probe.py"
         }
       ]
+    }
+  ],
+  "fixtures": [
+    {
+      "id": "queue",
+      "suite": "core-domain",
+      "if_file": "tests/queue/run.sh",
+      "argv": [
+        "sh",
+        "tests/queue/run.sh"
+      ],
+      "env": {
+        "A2_PYTHON": "python3",
+        "LANE_BUILD_ONLY": "1",
+        "LANE_OUT": "{fixture_out}/queue"
+      },
+      "outputs": {
+        "binary": "queue/queue",
+        "helper": "queue/helper_fixture.py",
+        "provider": "queue/provider.py"
+      }
+    },
+    {
+      "id": "intake",
+      "suite": "core-domain",
+      "if_file": "tests/intake/run.sh",
+      "argv": [
+        "sh",
+        "tests/intake/run.sh"
+      ],
+      "env": {
+        "A2_PYTHON": "python3",
+        "INTAKE_SKIP_TESTS": "1",
+        "INTAKE_OUT": "{fixture_out}/intake"
+      },
+      "outputs": {
+        "binary": "intake/intake",
+        "helper": "intake/helper_fixture.py",
+        "provider": "intake/provider.py"
+      }
     }
   ]
 }

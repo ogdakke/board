@@ -115,13 +115,14 @@ pub fn wire_access(ctx:AuthContext) -> Vec<PermissionsAt> {
 
 // The operation's permission in Vercel Board's words. An operation this does
 // not know is refused to a narrowed caller, never let through.
-priv enum Needs {Nothing,Read,One(str),Owned,Everywhere}
+priv enum Needs {Nothing,Read,One(str),Owned,Everywhere,Root(str)}
 priv fn needs(op:str) -> Needs {
     match op {
         // These say what the workspace holds; each channel's own content is
         // decided where it is read.
         "workspace.list" | "workspace.read" | "channel.list" | "search" | "events.list" | "events.replay" | "events.stream" |
         "skills.read" | "inbox.read_self" | "inbox.update_self" | "session.revoke_self" => .Nothing,
+        "grant.list" => .Root("manage"),
         "channel.read" | "message.read" | "thread.read" | "attachment.read" | "task.read" | "actor.list" | "actor.discover" => .Read,
         "message.create" | "message.reply" | "message.edit_self" | "message.delete_self" | "mention.write" | "task.create" |
         "attachment.upload" | "attachment.delete_self" => .One("post"),
@@ -141,6 +142,7 @@ priv fn narrowed(ctx:AuthContext,t:Target,op:str) -> Option<AuthError> {
     match needs(op) {
         .Nothing=>.None,
         .Everywhere=>if can_everywhere(c,"manage") {.None} else {.Some(.Forbidden)},
+        .Root(p)=>if can_gives(c,p,"") {.None} else {.Some(.Forbidden)},
         _=>{
             if at=="" {return .Some(.Forbidden)}
             let reads=can_gives(c,"read",at)

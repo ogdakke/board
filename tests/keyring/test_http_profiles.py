@@ -95,34 +95,31 @@ class ProfileHttp(a5.HttpOAuth):
         r=self.browser_get(base+"/channels","x-board-can: not a can\r\n")
         self.assertEqual(r["status"],400);self.assertEqual(json.loads(r["body"])["error"]["code"],"invalid_scope")
 
-    def test_pat_bearer_profile_and_mixed_auth(self):
+    def test_pat_bearer_refused_without_profile_or_mixed_auth(self):
         root_actor,root_handle=self.sql("SELECT actor_id,handle FROM actors WHERE user_id=?",(self.uid,))[0]
         base="/workspaces/"+self.ws
         made=self.json_response(self.post_json("/api/tokens/issue",{"workspaceId":self.ws,"name":"profile-pat","access":"full","days":1}),201)
         token=made["token"]
         self.assertTrue(token.startswith("pbt_"))
-        # Bearer GET with a profile header is authorized without a browser cookie.
+        # The workspace cookie routes refuse any bearer credential, even a
+        # valid full-scope PAT, before profile or caller handling.
         av="https://example.com/pat.png"
-        r=self.bearer(token,"GET",base+"/channels",extra=f'x-board-profile: Pat;avatar="{av}"\r\n')
-        self.assertEqual(r["status"],200,r["body"][:120])
+        for method,path,body in [
+            ("GET",base+"/channels",None),
+            ("POST",base+"/messages",{"channel":"general","text":"pat post"}),
+        ]:
+            for extra in ["", f'x-board-profile: Pat;avatar="{av}"\r\n']:
+                r=self.bearer(token,method,path,body,extra)
+                self.assertEqual(r["status"],403,r["body"][:120])
+                self.assertEqual(json.loads(r["body"])["error"]["code"],"forbidden")
         self.assertEqual(self.profile_rows(),[])
-        r=self.bearer(token,"POST",base+"/messages",{"channel":"general","text":"pat post"},f'x-board-profile: Pat;avatar="{av}"\r\n')
-        self.assertIn(r["status"],(200,201),r["body"][:200])
-        msg=json.loads(r["body"])["message"]
-        pat=root_actor+"+pat"
-        self.assertEqual(msg["by"]["actor"],pat)
-        self.assertEqual(msg["by"]["profile"],"pat")
-        self.assertEqual(msg["author"]["id"],pat)
-        self.assertEqual(msg["author"]["handle"],root_handle+"/pat")
-        self.assertEqual(msg["author"]["name"],"Pat")
-        self.assertEqual(msg["author"]["avatar"],av)
-        self.assertEqual(self.profile_rows(),[(pat,root_actor)])
-        # Bearer invalid headers/scope and wrong token fail closed.
+        self.assertIsNone(self.actor(root_actor+"+pat"))
+        # Invalid bearer tokens and headers do not bypass the refusal either.
+        self.assertEqual(self.bearer("pbt_"+"A"*43,"GET",base+"/channels")["status"],403)
         r=self.bearer(token,"GET",base+"/channels",extra="x-board-profile: not a name\r\n")
-        self.assertEqual(r["status"],400);self.assertEqual(json.loads(r["body"])["error"]["code"],"invalid_profile")
+        self.assertEqual(r["status"],403);self.assertEqual(json.loads(r["body"])["error"]["code"],"forbidden")
         r=self.bearer(token,"GET",base+"/channels",extra="x-board-scope: whatever\r\n")
-        self.assertEqual(r["status"],400);self.assertEqual(json.loads(r["body"])["error"]["code"],"invalid_scope")
-        self.assertEqual(self.bearer("pbt_"+"A"*43,"GET",base+"/channels")["status"],401)
+        self.assertEqual(r["status"],403);self.assertEqual(json.loads(r["body"])["error"]["code"],"forbidden")
         # Bearer beside a browser cookie is rejected before any authority use.
         cookie="Cookie: "+"; ".join(k+"="+v for k,v in self.cookies.items())+"\r\n"
         r=self.raw_http("GET",base+"/channels",f"Authorization: Bearer {token}\r\n"+cookie)

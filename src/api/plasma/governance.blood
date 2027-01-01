@@ -77,8 +77,8 @@ priv fn board_grants_response(p:plasma.auth.accounts.Principal,ws:str,rid:str,re
         let _=query(req,[],[])?
         return plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope|->http.Response {
             let ctx=plasma.workspaces.browser_context(s,p,rid)?
+            let _=plasma.workspaces.consume(ctx,"grant.list",plasma.workspaces.workspace_target(s)?)?
             let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
-            let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
             if m.role!="owner"&&(m.role!="admin"||(plasma.auth.policy.board_at_pattern(ctx.board_access,"*")&32i64)==0i64) {fail plasma.workspaces.Error.Forbidden}
             let rows=plasma.db.sqlite.list_board_grants(s)?
             let w=std.json.Writer.new();w.begin_object();w.key("grants");w.begin_array();for g in rows {grant_view(mut w,s,g)?};w.end_array();w.end_object();reply(200u16,w.finish())
@@ -91,8 +91,8 @@ priv fn board_grants_response(p:plasma.auth.accounts.Principal,ws:str,rid:str,re
     let lockout=if (try v.get("lockMeOut")) is .Ok(x) {x.as_bool()??fail Error.InvalidRequest} else {false}
     plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|s:plasma.db.sqlite.Scope|->http.Response {
         let ctx=plasma.workspaces.browser_context(s,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.update",plasma.workspaces.workspace_target(s)?)?
         let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
-        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
         if m.role!="admin"&&m.role!="owner" {fail plasma.workspaces.Error.Forbidden}
         let before=plasma.db.sqlite.list_board_grants(s)?
         let old:Option<plasma.db.sqlite.BoardGrant>=.None
@@ -155,8 +155,8 @@ priv fn board_grants_batch(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:h
     if items.len()==0u64||items.len()>16u64 {fail Error.InvalidRequest}
     plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|s:plasma.db.sqlite.Scope|->http.Response {
         let ctx=plasma.workspaces.browser_context(s,p,rid)?
+        let _=plasma.workspaces.consume(ctx,"workspace.update",plasma.workspaces.workspace_target(s)?)?
         let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
-        let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
         if m.role!="owner"&&m.role!="admin" {fail plasma.workspaces.Error.Forbidden}
         let before=plasma.db.sqlite.list_board_grants(s)?
         let after=before.clone()

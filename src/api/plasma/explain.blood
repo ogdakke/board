@@ -52,9 +52,9 @@ priv fn explain_board_grant(p:plasma.auth.accounts.Principal,ws:str,rid:str,req:
     if app is .Some(id) {if id==""||id.len()>2048u64 {fail Error.InvalidRequest}}
     plasma.db.sqlite.read(ws,|s:plasma.db.sqlite.Scope|->http.Response {
         let ctx=plasma.workspaces.browser_context(s,p,rid)?
-        let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
         let _=plasma.workspaces.consume(ctx,"workspace.read",plasma.workspaces.workspace_target(s)?)?
-        let lists=m.role=="owner"||(m.role=="admin"&&(plasma.auth.policy.board_at_pattern(ctx.board_access,"*")&plasma.auth.policy.CAN_MANAGE)!=0i64)
+        let .Some(m)=ctx.membership else {fail plasma.workspaces.Error.Forbidden}
+        let lists=(m.role=="owner"||(m.role=="admin"&&(plasma.auth.policy.board_at_pattern(ctx.board_access,"*")&plasma.auth.policy.CAN_MANAGE)!=0i64))&&plasma.auth.policy.allows(ctx.clone(),"grant.list",plasma.workspaces.workspace_target(s)?)
         if (user.is_some()||app.is_some())&&!lists {fail plasma.workspaces.Error.Forbidden}
         let stand=if user is .Some(uid) {user_standing(s,uid)?} else if app is .Some(client) {app_standing(s,client)?} else {user_standing(s,p.user_id)?}
         let hidden=false

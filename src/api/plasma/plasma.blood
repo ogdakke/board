@@ -37,22 +37,6 @@ pub fn header(req:http.Request,sought:str) -> Header {
     result
 }
 priv fn origin(c:Config,req:http.Request) fails {Error} {
-    match header(req,"authorization") {
-        .Invalid=>fail Error.WrongOrigin,
-        .Value{value:_}=>{
-            // Bearer credentials never combine with a browser cookie. A
-            // bearer request is not a cookie request, so CSRF/Origin is not
-            // its authority; if a browser supplies Origin it must be exact.
-            if !(header(req,"cookie") is .Missing) {fail Error.WrongOrigin}
-            match header(req,"origin") {
-                .Value{value}=>{if value!=c.admin.google.public_origin {fail Error.WrongOrigin}},
-                .Invalid=>fail Error.WrongOrigin,
-                _=>(),
-            }
-            return
-        },
-        .Missing=>{},
-    }
     match header(req,"origin") {
         .Value{value}=>{if value!=c.admin.google.public_origin {fail Error.WrongOrigin}},
         .Invalid=>fail Error.WrongOrigin,
@@ -63,6 +47,9 @@ priv fn origin(c:Config,req:http.Request) fails {Error} {
         .Invalid=>fail Error.WrongOrigin,
         _=>(),
     }
+    // Authorization with a cookie is deliberately not interchangeable with
+    // an agent bearer token. No mixed credential ambiguity.
+    if !(header(req,"authorization") is .Missing) {fail Error.WrongOrigin}
 }
 priv fn reply(status:u16,body:str) -> http.Response {
     http.Response{status,content_type:"application/json",headers:"Cache-Control: private, no-store\r\nVary: Origin, Cookie\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n",body:http.Body.Text(body.clone())}
