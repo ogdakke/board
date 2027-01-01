@@ -9,6 +9,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -644,6 +645,34 @@ class FastResultAndRunnerTests(unittest.TestCase):
                 [line for line in serial.stdout.splitlines() if line.startswith("- ")],
                 [line for line in parallel.stdout.splitlines() if line.startswith("- ")],
             )
+
+    def test_runner_reports_sigkill_as_oom_and_keeps_exit_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            script = root / "killed.py"
+            script.write_text(
+                "import os, signal\n"
+                "os.kill(os.getpid(), signal.SIGKILL)\n"
+            )
+            table = {"suites": [{
+                "id": "killer",
+                "sqlite": [[sys.executable, str(script)]],
+                "postgres": [],
+            }]}
+            base, _ = self.runner_fixture(root, script, table)
+            evidence = root / "evidence.json"
+            res = subprocess.run(
+                base + ["--jobs", "2", "--evidence-out", str(evidence)],
+                text=True, capture_output=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            data = json.loads(evidence.read_text())
+            self.assertTrue(data["failure"].get("oom"))
+            self.assertEqual(data["failure"]["exitCode"], -9)
+            self.assertIn("OOM: suite=killer backend=sqlite", res.stdout)
+            self.assertIn("FAIL suite=killer exit=-9", res.stdout)
+            self.assertTrue(any(line.startswith("OOM:")
+                                for line in data["failure"]["lastErrorLines"]))
 
     def test_runner_signal_kills_child_process_groups_without_orphans(self):
         with tempfile.TemporaryDirectory() as tmp:

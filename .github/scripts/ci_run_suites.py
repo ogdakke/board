@@ -533,23 +533,40 @@ def main(argv=None) -> int:
             stream_lines.extend(result["output"])
             if result["rc"] != 0:
                 failed += 1
-                suite_evidence["commands"].append({
+                oom = result["rc"] in (-9, 137)
+                command_evidence = {
                     "index": event["index"], "status": "fail", "exitCode": result["rc"],
-                })
+                }
+                tail = list(result["tail"])
+                oom_line = (
+                    f"OOM: suite={suite_id} backend={args.backend} command exited "
+                    f"{result['rc']} (SIGKILL; possible memory limit OOM)"
+                    if oom else ""
+                )
+                if oom:
+                    command_evidence["oom"] = True
+                    tail.append(oom_line)
+                suite_evidence["commands"].append(command_evidence)
                 suite_evidence["status"] = "fail"
                 lines.append(
                     f"- FAIL `{suite_id}` [{args.backend} {event['index']}] "
                     f"exit={result['rc']}: `{label}`"
                 )
+                if oom:
+                    lines.append(f"- {oom_line}")
                 if evidence["failure"] is None:
                     evidence["failure"] = {
                         "suite": suite_id,
                         "backend": args.backend,
                         "command": label,
                         "exitCode": result["rc"],
-                        "lastErrorLines": result["tail"],
+                        "lastErrorLines": tail,
                     }
+                    if oom:
+                        evidence["failure"]["oom"] = True
                 stream_lines.append(f"FAIL suite={suite_id} exit={result['rc']}\n")
+                if oom:
+                    stream_lines.append(oom_line + "\n")
                 suite_failed = True
                 break
             ran += 1

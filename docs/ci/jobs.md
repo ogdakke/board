@@ -168,8 +168,11 @@ Candidate hosted runs start only through the two local helpers; do not run
    release lane named for promotion (currently Keyring `mcp-as`, then Bridge
    `batch-1`, then Queue `batch-2`). Jobs that only run an existing binary
    reserve `2048m` for SQLite suites and `1536m` for PostgreSQL suites, never
-   `4096m`. `scripts/ci-preflight` runs through the shared heavy admission
-   wrapper, requires a clean tree, checks docker/pinned Blood/node/Python venv
+   `4096m`. Full preflight reserves `3584m` for both the heavy job and the
+   pinned build container; if an OOM kill occurs, report it clearly as OOM and
+   return preflight to the `4096m` reservation. `scripts/ci-preflight` runs
+   through the shared heavy admission wrapper, requires a clean tree, checks
+   docker/pinned Blood/node/Python venv
    before any build or suite, and evaluates `ci_plan.py` for the exact `HEAD`.
    It runs the pinned toolchain/typecheck/lint/build in the heavy build image,
    then native unit tests and selected suites on each applicable backend

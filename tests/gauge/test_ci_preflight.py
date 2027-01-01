@@ -59,6 +59,30 @@ class SchedulingDefaultsTests(unittest.TestCase):
         self.assertIn("2048m", docs)
         self.assertIn("1536m", docs)
 
+    def test_preflight_reservation_and_oom_stage_classification(self):
+        self.assertEqual(preflight.PREFLIGHT_MEM_MIB, 3584)
+        self.assertEqual(preflight.PREFLIGHT_DOCKER_MEMORY, "3584m")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            runner = preflight.StageRunner(root, dict(os.environ))
+            rc, _, _ = runner.run(
+                "fake-oom",
+                [sys.executable, "-c",
+                 "print('OOM: synthetic stage message'); raise SystemExit(137)"],
+                root,
+            )
+            self.assertEqual(rc, 137)
+            row = runner.results[-1]
+            self.assertTrue(row.get("oom"))
+            self.assertEqual(row["firstError"], "OOM: synthetic stage message")
+            rc, _, _ = runner.run(
+                "fake-normal-fail",
+                [sys.executable, "-c", "print('FAIL: ordinary'); raise SystemExit(1)"],
+                root,
+            )
+            self.assertEqual(rc, 1)
+            self.assertFalse(runner.results[-1].get("oom"))
+
 
 class ToolCheckTests(unittest.TestCase):
     def setUp(self):

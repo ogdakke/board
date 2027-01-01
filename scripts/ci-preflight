@@ -319,6 +319,15 @@ class StageRunner:
             log_path.write_text("".join(output), encoding="utf-8")
         duration = round(time.monotonic() - start, 3)
         error = first_error_line(output) if rc != 0 else ""
+        oom_lines = [
+            clean_line(line) for line in output
+            if clean_line(line).startswith("OOM:")
+        ]
+        oom = rc != 0 and (bool(oom_lines) or rc in (-9, 137))
+        if oom:
+            error = oom_lines[0] if oom_lines else (
+                f"OOM: stage {stage} was killed by SIGKILL (exit {rc})"
+            )
         row = {
             "stage": stage,
             "status": "pass" if rc == 0 else "fail",
@@ -326,6 +335,8 @@ class StageRunner:
             "durationSeconds": duration,
             "log": str(log_path),
         }
+        if oom:
+            row["oom"] = True
         if error:
             row["firstError"] = error
         self.results.append(row)
@@ -348,7 +359,7 @@ def maybe_reexec_heavy(args, lane: str, admitted: bool) -> bool:
     env["HEAVY_ROOT"] = str(args.heavy_root)
     os.chdir(ROOT)
     command = [
-        str(heavy), "--lane", f"preflight-{lane}", "--mem", "4096m",
+        str(heavy), "--lane", f"preflight-{lane}", "--mem", PREFLIGHT_DOCKER_MEMORY,
         "--priority", str(args.priority), "--",
         sys.executable, str(pathlib.Path(__file__).resolve()), *sys.argv[1:],
     ]
@@ -447,6 +458,8 @@ def parse_suite_summary(output: str) -> dict:
 
 TOOL_TIMEOUT = 10.0
 DEFAULT_PRIORITY = 5.0
+PREFLIGHT_MEM_MIB = 3584
+PREFLIGHT_DOCKER_MEMORY = f"{PREFLIGHT_MEM_MIB}m"
 VENV_IMPORT_CHECK = "import cryptography, psycopg, requests, boto3"
 PRODUCT_PREFIXES = ("src/", "toolchain/", "skills/")
 
@@ -1709,11 +1722,19 @@ def main(argv=None) -> int:
         return finish(False)
 
     def docker_run(stage: str, container_argv: list[str], extra_env: dict[str, str] | None = None):
+        cid_root = pathlib.Path(os.environ.get("HEAVY_CIDFILE_DIR") or run_dir)
+        safe_stage = re.sub(r"[^A-Za-z0-9_.-]", "_", stage)
+        cid_path = cid_root / f"preflight-{safe_stage}-{os.getpid()}.cid"
+        try:
+            cid_path.unlink()
+        except OSError:
+            pass
         command = [
-            "docker", "run", "--rm", "--init", "-i", "--network", "bridge",
-            "--cpus", "4", "--memory", "4g", "--shm-size", "1g",
+            "docker", "run", "--init", "-i", "--network", "bridge",
+            "--cpus", "4", "--memory", PREFLIGHT_DOCKER_MEMORY, "--shm-size", "1g",
             "--pids-limit", "2048", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges",
+            "--cidfile", str(cid_path),
             "-u", f"{os.getuid()}:{os.getgid()}",
             "-v", f"{ROOT}:/src",
             "-v", f"{build_dir}:/out",
@@ -1733,7 +1754,46 @@ def main(argv=None) -> int:
         for key, value in container_env.items():
             command.extend(["-e", f"{key}={value}"])
         command.extend(["-w", "/src", "plasma-agent-build", *container_argv])
-        return runner.run(stage, command, ROOT, base_env)
+        rc, output, error = runner.run(stage, command, ROOT, base_env)
+        cid = ""
+        oom = False
+        try:
+            if cid_path.is_file():
+                cid = cid_path.read_text(encoding="utf-8").strip()
+            if cid:
+                inspected = subprocess.run(
+                    ["docker", "inspect", "--format",
+                     "{{.State.OOMKilled}} {{.State.ExitCode}}", cid],
+                    capture_output=True, text=True, timeout=15,
+                )
+                parts = inspected.stdout.strip().split()
+                if inspected.returncode == 0 and parts and parts[0].lower() == "true":
+                    oom = True
+        except (OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            if cid:
+                try:
+                    subprocess.run(
+                        ["docker", "rm", "-f", cid],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            try:
+                cid_path.unlink()
+            except OSError:
+                pass
+        if oom and rc != 0:
+            message = (
+                f"OOM: preflight stage {stage} container was OOM-killed at the "
+                f"{PREFLIGHT_MEM_MIB} MiB memory limit"
+            )
+            if runner.results and runner.results[-1].get("stage") == stage:
+                runner.results[-1]["oom"] = True
+                runner.results[-1]["firstError"] = message
+            print(message, file=sys.stderr, flush=True)
+        return rc, output, error
 
     rc, version_out, _ = docker_run("toolchain", ["blood", "--version"])
     expected_version = toolchain_version()
