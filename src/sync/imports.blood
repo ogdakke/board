@@ -1,0 +1,796 @@
+namespace plasma.sync
+
+// Native sync imports, receipts and lookups. Every mutation runs inside one
+// workspace transaction and revalidates the exact principal, entries, channel
+// sync authority and target associations. No provider/network is contacted.
+
+priv fn iso(ms:i64) -> str {
+    std.time.format_rfc3339(std.time.Timestamp{ns:ms*1000000i64})
+}
+
+priv fn valid_message_id(id:str) -> bool {
+    if id.len==0u64 || id.len>128u64 {return false}
+    let bs:[u8]=id
+    for b in bs {if b.to_u32()==0u32 {return false}}
+    true
+}
+
+priv fn unique_str(values:Vec<str>) -> Vec<str> {
+    let out:Vec<str>=[]
+    for v in values {
+        let seen=false
+        for old in out {if old==v {seen=true;break}}
+        if !seen {out.push(v.clone())}
+    }
+    out
+}
+
+priv fn rewrite_mentions(text:str,principal:str,entries:Vec<plasma.db.sqlite.SyncEntryRow>) -> str fails {Error} {
+    if entries.len()==0u64 {return text.clone()}
+    let tokens=try {plasma.interactions.mention_tokens(text)?} catch {_=>fail Error.InvalidRequest}
+    let bytes:[u8]=text
+    let out=std.bytes.Bytes.with_capacity(bytes.len+64u64)
+    let at=0u64
+    let changed=false
+    for tok in tokens {
+        if tok.start<at || tok.end>bytes.len || tok.end<=tok.start {fail Error.InvalidRequest}
+        out.push_bytes(bytes[at..tok.start])
+        let replacement:Option<str>=if tok.exact {
+            let found=false
+            for e in entries {
+                if std.text.starts_with(tok.value,"${e.key}:") {found=true;break}
+            }
+            if found {.Some("@[${principal}+${tok.value}]")} else {.None}
+        } else {.None}
+        match replacement {
+            .Some(s)=>{out.push_str(s);changed=true},
+            .None=>out.push_bytes(bytes[tok.start..tok.end]),
+        }
+        at=tok.end
+    }
+    out.push_bytes(bytes[at..bytes.len])
+    if !changed {return text.clone()}
+    let result=try {out.into_str()?} catch {_=>fail Error.InvalidRequest}
+    if plasma.sync.model.units(result)>10000u64 {text.clone()} else {result}
+}
+
+priv fn actually_mentioned(original:str,rewritten:str,plans:Vec<AuthorPlan>) -> Vec<AuthorPlan> fails {Error} {
+    let values:Vec<str>=[]
+    let first=try {plasma.interactions.mention_tokens(original)?} catch {_=>fail Error.InvalidRequest}
+    for t in first {if t.exact {values.push(t.value.clone())}}
+    if rewritten!=original {
+        let second=try {plasma.interactions.mention_tokens(rewritten)?} catch {_=>fail Error.InvalidRequest}
+        for t in second {if t.exact {values.push(t.value.clone())}}
+    }
+    let out:Vec<AuthorPlan>=[]
+    for plan in plans {
+        let found=false
+        for v in values {
+            if v==plan.actor_id || v==plan.profile_id {found=true;break}
+        }
+        if found {out.push(plan.clone())}
+    }
+    out
+}
+
+priv fn channel_path_of(scope:plasma.db.sqlite.Scope,channel_id:str) -> str needs {sql.Db} fails {Error,sql.Error} {
+    let ch=plasma.db.sqlite.channel(scope,channel_id)? ?? fail Error.Corrupt
+    ch.path.clone()
+}
+
+priv fn validate_own_attachments(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,channel_id:str,ids:Vec<str>) needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    if ids.len()>10u64 {fail Error.InvalidRequest}
+    let unique=unique_str(ids)
+    if unique.len()!=ids.len() {fail Error.InvalidRequest}
+    let now=plasma.db.sqlite.clock_ms(scope)
+    for id in ids {
+        if id=="" || id.len>128u64 {fail Error.InvalidRequest}
+        let .Some(a)=plasma.db.sqlite.attachment(scope,id)? else {fail Error.InvalidRequest}
+        if a.owner_actor_id!=p.actor_id || a.channel_id!=channel_id || a.status!="staged" || a.message_id is .Some(_) || a.expires_ms<=now || a.size is .None || a.checksum is .None {fail Error.InvalidRequest}
+    }
+}
+
+priv fn snapshot_files(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,channel_id:str,inputs:Vec<LinkInput>) -> (u64,Vec<str>) needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    let ids:Vec<str>=[]
+    for l in inputs {
+        if l.snapshot is .Some(s) {
+            if s.files.len()>20u64 {fail Error.InvalidRequest}
+            for f in s.files {
+                if f.name=="" || plasma.sync.model.units(f.name)>1000u64 {fail Error.InvalidRequest}
+                if f.url is .Some(u) {if u.len>4000u64 {fail Error.InvalidRequest}}
+                if f.attachment_id is .Some(id) {ids.push(id.clone())}
+            }
+        }
+    }
+    let distinct=unique_str(ids)
+    let now=plasma.db.sqlite.clock_ms(scope)
+    for id in distinct {
+        if id=="" || id.len>128u64 {fail Error.InvalidRequest}
+        let .Some(a)=plasma.db.sqlite.attachment(scope,id)? else {fail Error.InvalidRequest}
+        if a.owner_actor_id!=p.actor_id || a.channel_id!=channel_id || a.status!="staged" || a.message_id is .Some(_) || a.expires_ms<=now || a.size is .None || a.checksum is .None {fail Error.InvalidRequest}
+    }
+    (distinct.len(),distinct)
+}
+
+priv fn normalized_links(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,ctx:plasma.auth.policy.AuthContext,ws:str,channel_id:str,carried:u64,inputs:Vec<LinkInput>) -> Vec<plasma.messages.LinkView> needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    if inputs.len()>10u64 {fail Error.InvalidRequest}
+    let (copied_count,copied_ids)=snapshot_files(scope,p,channel_id,inputs)?
+    if carried+copied_count>10u64 {fail Error.TooMany}
+    let out:Vec<plasma.messages.LinkView>=[]
+    for l in inputs {
+        if l.url=="" || l.url.len>4000u64 {fail Error.InvalidRequest}
+        let snapshot:Option<plasma.messages.LinkSnapshotView>=if l.snapshot is .Some(s) {
+            if s.author=="" || s.author.len>256u64 {fail Error.InvalidRequest}
+            validate_import_text(s.text,true)?
+            if s.created_at is .Some(c) {if c.len>64u64 {fail Error.InvalidRequest}}
+            let files:Vec<plasma.messages.LinkFileView>=[]
+            for f in s.files {
+                let att:Option<plasma.messages.AttachmentView>=if f.attachment_id is .Some(id) {
+                    let .Some(a)=plasma.db.sqlite.attachment(scope,id)? else {fail Error.InvalidRequest}
+                    let size=a.size ?? fail Error.InvalidRequest
+                    if size<0i64 || size>104857600i64 {fail Error.Corrupt}
+                    .Some(plasma.messages.AttachmentView{id:a.attachment_id.clone(),name:a.name.clone(),media_type:a.media_type.clone(),size:size.to_u64()})
+                } else {.None}
+                files.push(plasma.messages.LinkFileView{name:f.name.clone(),url:f.url.clone(),attachment:att})
+            }
+            .Some(plasma.messages.LinkSnapshotView{author:s.author.clone(),text:s.text.clone(),created_at:s.created_at.clone(),files:files})
+        } else {.None}
+        let mut_message=l.message.clone()
+        let mut_snapshot=snapshot
+        let mut_url=l.url.clone()
+        let mut_unavailable=l.unavailable.clone()
+        let mut_message_ref:Option<str>=.None
+        if l.message is .Some(id) {
+            if valid_message_id(id) {
+                if plasma.db.sqlite.message(scope,id)? is .Some(m) {
+                    if !m.deleted {
+                        let path=channel_path_of(scope,m.channel_id)?
+                        if read_at(ctx,ws,path) {
+                            let .Some(actor)=plasma.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
+                            let files:Vec<plasma.messages.LinkFileView>=[]
+                            for a in plasma.db.sqlite.attached_to(scope,m.message_id,20i64)? {
+                                files.push(plasma.messages.LinkFileView{name:a.name.clone(),url:.None,attachment:.None})
+                            }
+                            mut_snapshot=.Some(plasma.messages.LinkSnapshotView{author:actor.display_name.clone(),text:m.text.clone(),created_at:.Some(iso(m.created_ms)),files:files})
+                            mut_message_ref=.Some(m.message_id.clone())
+                        }
+                    }
+                }
+            }
+        }
+        out.push(plasma.messages.LinkView{url:mut_url,message:mut_message_ref,snapshot:mut_snapshot,unavailable:mut_unavailable})
+    }
+    out
+}
+
+priv fn replace_mentions(scope:plasma.db.sqlite.Scope,message_id:str,plans:Vec<AuthorPlan>) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    for old in plasma.db.sqlite.mentions_for_message(scope,message_id,51i64)? {let _=plasma.db.sqlite.remove_mention(scope,message_id,old.actor_id)?}
+    let ids:Vec<str>=[]
+    for m in plans {
+        let seen=false
+        for old in ids {if old==m.actor_id {seen=true;break}}
+        if !seen {
+            ids.push(m.actor_id.clone())
+            let _=plasma.db.sqlite.add_mention(scope,message_id,m.actor_id.clone())?
+        }
+    }
+}
+
+priv fn ensure_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ws:str,ctx:plasma.auth.policy.AuthContext,path:str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if !plasma.workspaces.valid_path(path) {fail Error.InvalidRequest}
+    if plasma.db.sqlite.channel_path(scope,path)? is .Some(_) {
+        let _=plasma.workspaces.authorize_channel(scope,p,rid,path,"channel.read")?
+        if !sync_at(ctx,ws,path) {fail Error.Forbidden}
+        return
+    }
+    let _=plasma.workspaces.authorize_workspace(scope,p,rid,"workspace.read")?
+    if !sync_at(ctx,ws,path) {fail Error.Forbidden}
+    let id=plasma.auth.trust.new_token()?
+    plasma.db.sqlite.insert_channel(scope,id,path,"workspace")?
+}
+
+priv fn resolve_post_target(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ws:str,ctx:plasma.auth.policy.AuthContext,input:ImportInput) -> (str,Option<str>,Option<str>,str,str) needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if input.channel.is_some()==input.re.is_some() {fail Error.InvalidRequest}
+    if input.channel is .Some(_) {
+        let path=(input.channel.clone()??fail Error.InvalidRequest).clone()
+        if input.after is .Some(_) {fail Error.InvalidRequest}
+        ensure_channel(scope,p,rid,ws,ctx,path.clone())?
+        let ch=plasma.db.sqlite.channel_path(scope,path.clone())? ?? fail Error.Corrupt
+        (ch.channel_id.clone(),.None,.None,plasma.auth.trust.new_token()?,path.clone())
+    } else {
+        let parent_id=input.re??fail Error.InvalidRequest
+        if !valid_message_id(parent_id) {fail Error.MessageNotFound}
+        let .Some(parent)=plasma.db.sqlite.message(scope,parent_id)? else {fail Error.MessageNotFound}
+        let root=if parent.root_id is .Some(root_id) {
+            plasma.db.sqlite.message(scope,root_id)? ?? fail Error.Corrupt
+        } else {parent.clone()}
+        if root.root_id is .Some(_) || root.thread_id!=parent.thread_id || root.channel_id!=parent.channel_id {fail Error.Corrupt}
+        if parent.deleted || root.deleted {fail Error.MessageDeleted}
+        let path=channel_path_of(scope,root.channel_id)?
+        let _=plasma.workspaces.authorize_channel(scope,p,rid,path,"channel.read")?
+        if !sync_at(ctx,ws,path) {fail Error.Forbidden}
+        if input.after is .Some(anchor_id) {
+            if !valid_message_id(anchor_id) {fail Error.InvalidAfter}
+            let .Some(anchor)=plasma.db.sqlite.message(scope,anchor_id)? else {fail Error.InvalidAfter}
+            if anchor.thread_id!=root.thread_id || anchor.channel_id!=root.channel_id {fail Error.InvalidAfter}
+            let latest=plasma.db.sqlite.latest_thread_messages(scope,root.message_id,1i64)?
+            if latest.len()!=1u64 {fail Error.Corrupt}
+            if latest[0u64].message_id!=anchor_id {fail Error.NewerMessage}
+        }
+        let reply_to:Option<str>=if parent.message_id==root.message_id {.None} else {.Some(parent.message_id.clone())}
+        (root.channel_id.clone(),.Some(root.message_id.clone()),reply_to,root.thread_id.clone(),path)
+    }
+}
+
+priv fn validate_origin(from_key:Option<str>,origin:OriginInput,root_id:Option<str>,thread_id:str) fails {Error} {
+    let .Some(key)=from_key else {fail Error.BadOrigin}
+    if !valid_key_text(key) {fail Error.BadOrigin}
+    if !valid_target_location(key,origin.thread) {fail Error.BadOrigin}
+    if origin.channel is .Some(c) {if !valid_target_location(key,c) {fail Error.BadOrigin}}
+    if origin.context is .Some(c) {if plasma.sync.model.units(c)>300u64 {fail Error.BadOrigin}}
+    if origin.message is .Some(msg) {if plasma.sync.model.units(msg)<1u64 || plasma.sync.model.units(msg)>300u64 {fail Error.BadOrigin}}
+    if origin.subthread is .Some(s) {
+        if !valid_target_location(key,s) || !std.text.starts_with(s,"${origin.thread}:") {fail Error.BadOrigin}
+    }
+}
+
+priv fn prepare_origin_claims(scope:plasma.db.sqlite.Scope,from_key:Option<str>,origin:OriginInput,root_id:Option<str>,thread_id:str) needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    validate_origin(from_key,origin.clone(),root_id,thread_id)?
+    let .Some(msg)=origin.message else {fail Error.BadOrigin}
+    let exact=origin.subthread ?? origin.thread
+    let owner=plasma.db.sqlite.sync_external_thread(scope,origin.thread)?
+    if root_id is .None {
+        if owner is .Some(_) {fail Error.AlreadySynced}
+    } else {
+        if owner is .None {fail Error.NotSynced}
+        let o=owner??fail Error.NotSynced
+        if o.board_thread!=thread_id {fail Error.AlreadySynced}
+    }
+    if plasma.db.sqlite.sync_external_message(scope,exact,msg.clone())? is .Some(_) {fail Error.AlreadySynced}
+    if exact!=origin.thread && plasma.db.sqlite.sync_external_message(scope,origin.thread,msg.clone())? is .Some(_) {fail Error.AlreadySynced}
+}
+
+priv fn write_import_post(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ws:str,ctx:plasma.auth.policy.AuthContext,entries:Vec<plasma.db.sqlite.SyncEntryRow>,plan:AuthorPlan,mplans:Vec<AuthorPlan>,input:ImportInput) -> ImportResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    let (channel_id,root_id,reply_to,thread_id,path)=resolve_post_target(scope,p,rid,ws,ctx,input)?
+    if input.client_id is .Some(cid) {
+        if cid=="" || plasma.sync.model.units(cid)>200u64 || std.text.contains(cid,"\x00") {fail Error.InvalidRequest}
+        if plasma.db.sqlite.sync_import(scope,p.actor_id,cid)? is .Some(old) {
+            let same=old.author_actor==plan.actor_id && old.channel_id==channel_id && old.root_id==root_id && old.reply_to_id==reply_to
+            if !same {fail Error.DuplicateId}
+            return ImportResult{message:.Some(old.message_id.clone())}
+        }
+    }
+    if input.source_key is .Some(sk) {
+        let found=false
+        for e in entries {if e.key==sk {found=true;break}}
+        if !found {fail Error.Forbidden}
+    }
+    // A callback write without origin is allowed when its author key is registered.
+    if input.origin is .Some(origin) {prepare_origin_claims(scope,input.from_key,origin,root_id,thread_id)?}
+    validate_own_attachments(scope,p,channel_id,input.attachments)?
+    let text=rewrite_mentions(input.text,plan.principal.clone(),entries.clone())?
+    let mentioned_now=actually_mentioned(input.text.clone(),text.clone(),mplans)?
+    let allow_empty=input.attachments.len()>0u64 || (input.links_present && input.links.len()>0u64)
+    validate_import_text(text,allow_empty)?
+    validate_label_set(input.labels,false)?
+    let links=if input.links_present {normalized_links(scope,p,ctx,ws,channel_id,input.attachments.len(),input.links)?} else {Vec.new<plasma.messages.LinkView>()}
+    let links_json=std.json.encode(links)
+    let origin_view:Option<plasma.messages.OriginView>=if input.origin is .Some(o) {
+        let ochan:Option<str>=if o.channel is .Some(v) {.Some(v.clone())} else {.None}
+        let osub:Option<str>=if o.subthread is .Some(v) {.Some(v.clone())} else {.None}
+        let octx:Option<str>=if o.context is .Some(v) {.Some(v.clone())} else {.None}
+        let omsg=if o.message is .Some(v) {v.clone()} else {""}
+        .Some(plasma.messages.OriginView{channel:ochan,thread:o.thread.clone(),subthread:osub,message:omsg,context:octx})
+    } else {.None}
+    let origin_json:Option<str>=if origin_view is .Some(o) {.Some(std.json.encode(o))} else {.None}
+    let imported_by:Option<str>=if input.origin is .Some(_) {.Some(p.actor_id.clone())} else {.None}
+    let id=plasma.auth.trust.new_token()?
+    let event_id=plasma.auth.trust.new_token()?
+    let .Proceed(planlog)=plasma.events.log.begin_message(scope,.Created,id,.None,plan.actor_id.clone())? else {fail Error.Corrupt}
+    plasma.db.sqlite.insert_message(scope,plasma.db.sqlite.NewMessage {message_id:id.clone(),channel_id:channel_id.clone(),thread_id:thread_id.clone(),root_id:root_id.clone(),reply_to_id:reply_to.clone(),actor_id:plan.actor_id.clone(),credential_id:p.credential_id.clone(),grant_id:.None,on_behalf_of_user_id:.None,text:text.clone()})?
+    plasma.db.sqlite.put_sync_message_meta(scope,id,if input.no_sync {input.no_sync} else {false},origin_json,input.from_key.clone(),imported_by,links_json)?
+    if input.no_sync {plasma.db.sqlite.insert_unsynced(scope,id)?}
+    for aid in input.attachments {
+        if !plasma.db.sqlite.link_attachment(scope,aid,p.actor_id.clone(),id.clone())? {fail Error.InvalidRequest}
+    }
+    for l in input.labels {let _=plasma.db.sqlite.set_label(scope,id.clone(),l.key.clone(),l.value.clone())?}
+    for i in 0u64..mentioned_now.len() {put_external_actor_meta(scope,mentioned_now[i].clone(),false)?}
+    replace_mentions(scope,id.clone(),mentioned_now)?
+    plasma.db.sqlite.put_search(scope,id.clone())?
+    if input.origin is .Some(origin) {
+        let msg=if origin.message is .Some(v) {v.clone()} else {""}
+        let grouped=origin.thread.clone()
+        let exact=if origin.subthread is .Some(v) {v.clone()} else {grouped.clone()}
+        let _=plasma.db.sqlite.claim_sync_external_message(scope,exact.clone(),msg.clone(),id.clone())?
+        if exact!=grouped {let _=plasma.db.sqlite.claim_sync_external_message(scope,grouped.clone(),msg.clone(),id.clone())?}
+        if root_id is .None {
+            let _=plasma.db.sqlite.claim_sync_external_thread(scope,grouped.clone(),thread_id.clone(),p.actor_id.clone())?
+            let now=plasma.db.sqlite.clock_ms(scope)
+            let _=plasma.db.sqlite.insert_sync_target(scope,plasma.db.sqlite.SyncTargetRow{board_thread:thread_id.clone(),target:grouped.clone(),target_kind:"thread",external_thread:.Some(grouped.clone()),owner_principal:p.actor_id.clone(),created_ms:now})?
+        }
+        let _=plasma.db.sqlite.put_sync_copy(scope,plasma.db.sqlite.SyncCopyRow{message_id:id.clone(),target:grouped.clone(),owner_principal:p.actor_id.clone(),external_thread:exact,external_message:msg.clone(),files_state:"unknown",files_json:"[]"},false,.None)?
+    }
+    if input.client_id is .Some(cid) {
+        let cid_owned=cid.clone()
+        plasma.db.sqlite.put_sync_import(scope,p.actor_id.clone(),cid_owned,plasma.db.sqlite.SyncImportRow{message_id:id.clone(),author_actor:plan.actor_id.clone(),channel_id:channel_id,root_id:root_id.clone(),reply_to_id:reply_to.clone()})?
+    }
+    let _=plasma.events.log.finish_message(scope,planlog,true,event_id)?
+    ImportResult{message:.Some(id)}
+}
+
+priv fn locate_import(scope:plasma.db.sqlite.Scope,input:ImportInput) -> Option<str> needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
+    if input.origin.is_some()==input.message.is_some() {fail Error.InvalidRequest}
+    if input.origin is .Some(o) {
+        if plasma.sync.model.units(o.thread)<3u64 || plasma.sync.model.units(o.thread)>300u64 {fail Error.InvalidRequest}
+        if o.message is .Some(m) {
+            if plasma.sync.model.units(m)<1u64 || plasma.sync.model.units(m)>300u64 {fail Error.InvalidRequest}
+            return plasma.db.sqlite.sync_external_message(scope,o.thread,m)?
+        }
+        let owner=plasma.db.sqlite.sync_external_thread(scope,o.thread)?
+        if owner is .Some(row) {
+            if plasma.db.sqlite.sync_thread_root(scope,row.board_thread)? is .Some(root) {return .Some(root.root_id.clone())}
+        }
+        .None
+    } else {
+        let id=input.message??fail Error.InvalidRequest
+        if !valid_message_id(id) {fail Error.InvalidRequest}
+        if plasma.db.sqlite.message(scope,id)? is .Some(_) {.Some(id.clone())} else {.None}
+    }
+}
+
+priv fn sync_of_channel(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ws:str,ctx:plasma.auth.policy.AuthContext,message:plasma.db.sqlite.Message) -> Option<(str,str)> needs {sql.Db} fails {Error,plasma.db.sqlite.Error,sql.Error} {
+    let .Some(ch)=plasma.db.sqlite.channel(scope,message.channel_id)? else {fail Error.Corrupt}
+    if !sync_at(ctx,ws,ch.path.clone()) {return .None}
+    .Some((ch.path.clone(),message.message_id.clone()))
+}
+
+priv fn write_import_change(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,ws:str,ctx:plasma.auth.policy.AuthContext,entries:Vec<plasma.db.sqlite.SyncEntryRow>,plan:AuthorPlan,mplans:Vec<AuthorPlan>,input:ImportInput) -> ImportResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    let found_id=locate_import(scope,input.clone())?
+    let .Some(id)=found_id else {return ImportResult{message:.None}}
+    let .Some(m)=plasma.db.sqlite.message(scope,id.clone())? else {return ImportResult{message:.None}}
+    let synced=sync_of_channel(scope,p,rid,ws,ctx,m.clone())?
+    if synced is .None {return ImportResult{message:.None}}
+    let .Some((path,_))=synced else {return ImportResult{message:.None}}
+    let as_author=input.origin is .None
+    match input.op {
+        "edit"=>{
+            if as_author && m.actor_id!=plan.actor_id {fail Error.Forbidden}
+            if input.revision is .Some(r) && r!=m.revision {fail Error.RevisionConflict}
+            if m.deleted {fail Error.MessageDeleted}
+            if input.source_key is .Some(sk) {require_entry(entries.clone(),sk.clone())?}
+            let text=rewrite_mentions(input.text,plan.principal.clone(),entries.clone())?
+            let mentioned_now=actually_mentioned(input.text.clone(),text.clone(),mplans)?
+            validate_import_text(text,false)?
+            let event_id=plasma.auth.trust.new_token()?
+            let .Proceed(planlog)=plasma.events.log.begin_message(scope,.Updated,id.clone(),.None,plan.actor_id.clone())? else {fail Error.Corrupt}
+            if !plasma.db.sqlite.update_message(scope,id.clone(),m.revision,text)? {fail Error.RevisionConflict}
+            for i in 0u64..mentioned_now.len() {put_external_actor_meta(scope,mentioned_now[i].clone(),false)?}
+            replace_mentions(scope,id.clone(),mentioned_now)?
+            plasma.db.sqlite.put_search(scope,id.clone())?
+            let _=plasma.events.log.finish_message(scope,planlog,true,event_id)?
+            ImportResult{message:.Some(id)}
+        },
+        "delete"=>{
+            if as_author && m.actor_id!=plan.actor_id {fail Error.Forbidden}
+            if input.revision is .Some(r) && r!=m.revision {fail Error.RevisionConflict}
+            if m.deleted {return ImportResult{message:.Some(id)}}
+            let event_id=plasma.auth.trust.new_token()?
+            let .Proceed(planlog)=plasma.events.log.begin_message(scope,.Deleted,id.clone(),.None,plan.actor_id.clone())? else {fail Error.Corrupt}
+            if !plasma.db.sqlite.tombstone_message(scope,id.clone(),m.revision)? {fail Error.RevisionConflict}
+            let _=plasma.events.log.finish_message(scope,planlog,true,event_id)?
+            ImportResult{message:.Some(id)}
+        },
+        "react"=>{
+            if m.deleted {fail Error.MessageDeleted}
+            let raw_emoji=input.emoji??fail Error.InvalidRequest
+            let canonical=try {plasma.interactions.normalize_emoji(raw_emoji)?} catch {_=>fail Error.EmojiInvalid}
+            let event_id=plasma.auth.trust.new_token()?
+            let .Proceed(planlog)=plasma.events.log.begin_message(scope,.ReactionChanged,id.clone(),.None,plan.actor_id.clone())? else {fail Error.Corrupt}
+            let changed=if input.remove {plasma.db.sqlite.remove_reaction(scope,id.clone(),canonical.clone(),plan.actor_id.clone())?} else {plasma.db.sqlite.add_reaction(scope,id.clone(),canonical.clone(),plan.actor_id.clone())?}
+            if changed {
+                if !plasma.db.sqlite.touch_message(scope,id.clone(),m.version)? {fail Error.Corrupt}
+            }
+            let _=plasma.events.log.finish_message(scope,plasma.events.log.about_reaction(planlog,canonical,input.remove),changed,if changed {event_id.clone()} else {""})?
+            ImportResult{message:.Some(id)}
+        },
+        "labels"=>{
+            if m.deleted {fail Error.MessageDeleted}
+            validate_label_set(input.set_labels,true)?
+            if input.unset_labels.len()>64u64 {fail Error.InvalidRequest}
+            let keys:Vec<str>=[]
+            for l in input.set_labels {keys.push(l.key.clone())}
+            for k in input.unset_labels {
+                if !plasma.messages.valid_label_key(k) {fail Error.InvalidRequest}
+                for old in keys {if old==k {fail Error.InvalidRequest}}
+                keys.push(k.clone())
+            }
+            for e in input.expect_labels {if !plasma.messages.valid_label_key(e.key) {fail Error.InvalidRequest}}
+            for k in keys {
+                if (std.text.starts_with(k,"board.author.") && m.actor_id!=plan.actor_id) || (std.text.starts_with(k,"board.") && !std.text.starts_with(k,"board.author.")) {fail Error.Forbidden}
+            }
+            let now_labels=plasma.db.sqlite.labels(scope,id.clone(),500i64)?
+            for e in input.expect_labels {
+                let has:Option<str>=.None
+                for l in now_labels {if l.key==e.key {has=.Some(l.value.clone())}}
+                if has!=e.value {fail Error.LabelConflict}
+            }
+            let event_id=plasma.auth.trust.new_token()?
+            let .Proceed(planlog)=plasma.events.log.begin_message(scope,.LabelChanged,id.clone(),.None,plan.actor_id.clone())? else {fail Error.Corrupt}
+            let changed=false
+            for l in input.set_labels {if plasma.db.sqlite.set_label(scope,id.clone(),l.key.clone(),l.value.clone())? {changed=true}}
+            for k in input.unset_labels {if plasma.db.sqlite.unset_label(scope,id.clone(),k.clone())? {changed=true}}
+            if changed {
+                if plasma.db.sqlite.labels(scope,id.clone(),500i64)?.len()>64u64 {fail Error.InvalidRequest}
+                if !plasma.db.sqlite.touch_message(scope,id.clone(),m.version)? {fail Error.Corrupt}
+            }
+            let _=plasma.events.log.finish_message(scope,planlog,changed,if changed {event_id.clone()} else {""})?
+            ImportResult{message:.Some(id)}
+        },
+        "links"=>{
+            if m.deleted {return ImportResult{message:.Some(id)}}
+            let carried=plasma.db.sqlite.attached_to(scope,id.clone(),11i64)?.len()
+            let links=normalized_links(scope,p,ctx,ws,m.channel_id.clone(),carried,input.links)?
+            plasma.db.sqlite.put_sync_message_links(scope,id.clone(),std.json.encode(links))?
+            ImportResult{message:.Some(id)}
+        },
+        _=>fail Error.InvalidRequest,
+    }
+}
+
+pub fn import_sync(p:plasma.auth.accounts.Principal,rid:str,ws:str,input:ImportInput) -> ImportResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error,plasma.interactions.MentionError} {
+    if input.op!="post" && input.op!="edit" && input.op!="delete" && input.op!="react" && input.op!="labels" && input.op!="links" {fail Error.InvalidRequest}
+    if input.mentioned.len()>50u64 {fail Error.InvalidRequest}
+    for m in input.mentioned {
+        if m.person is .Some(_) {fail Error.BadPerson}
+    }
+    let prep=plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> (AuthorPlan,Vec<AuthorPlan>) {
+        let (ctx,entries)=entries_for(scope,p,rid,ws,true)?
+        let via=principal_handle(scope,p)?
+        let plan=author_plan(scope,p,entries.clone(),input.from_key,input.author.clone(),via.clone())?
+        let all_mentioned:Vec<AuthorPlan>=[]
+        for m in input.mentioned {
+            let adjusted=m.clone();adjusted.person=.None
+            all_mentioned.push(author_plan(scope,p,entries.clone(),input.from_key,adjusted,via.clone())?)
+        }
+        let rewritten=rewrite_mentions(input.text.clone(),plan.principal.clone(),entries.clone())?
+        let actual=actually_mentioned(input.text.clone(),rewritten,all_mentioned)?
+        (plan,actual)
+    })?
+    let (prep_author,prep_mentioned)=prep
+    ensure_external_actor_rows(ws,prep_author,prep_mentioned)?
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> ImportResult {
+        let (ctx,entries)=entries_for(scope,p,rid,ws,true)?
+        let via=principal_handle(scope,p)?
+        let plan=author_plan(scope,p,entries.clone(),input.from_key,input.author.clone(),via.clone())?
+        let mplans:Vec<AuthorPlan>=[]
+        for m in input.mentioned {
+            let adjusted=m.clone();adjusted.person=.None
+            mplans.push(author_plan(scope,p,entries.clone(),input.from_key,adjusted,via.clone())?)
+        }
+        put_external_actor_meta(scope,plan.clone(),true)?
+        if input.op=="post" {
+            write_import_post(scope,p,rid,ws,ctx,entries,plan,mplans,input)?
+        } else {
+            write_import_change(scope,p,rid,ws,ctx,entries,plan,mplans,input)?
+        }
+    })?
+}
+
+priv fn require_entry(entries:Vec<plasma.db.sqlite.SyncEntryRow>,key:str) fails {Error} {
+    let found=false
+    for e in entries {if e.key==key {found=true;break}}
+    if !found {fail Error.Forbidden}
+}
+
+pub fn receipt_sync(p:plasma.auth.accounts.Principal,rid:str,ws:str,input:ReceiptInput) -> ReceiptResult needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    if input.kind!="message" && input.kind!="files" && input.kind!="failed" && input.kind!="thread" {fail Error.InvalidRequest}
+    if !valid_message_id(input.message) {fail Error.InvalidRequest}
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> ReceiptResult {
+        let (ctx,entries)=entries_for(scope,p,rid,ws,true)?
+        let .Some(m)=plasma.db.sqlite.message(scope,input.message.clone())? else {fail Error.MessageNotFound}
+        let .Some(ch)=plasma.db.sqlite.channel(scope,m.channel_id.clone())? else {fail Error.Corrupt}
+        if !sync_at(ctx,ws,ch.path.clone()) {fail Error.Forbidden}
+        let pieces=std.text.split(input.target,":")
+        if pieces.len()<2u64 || plasma.sync.model.units(input.target)<3u64 || plasma.sync.model.units(input.target)>300u64 {fail Error.InvalidRequest}
+        let key=pieces[0u64].clone()
+        if !valid_key_text(key) || !std.text.starts_with(input.target,"${key}:") {fail Error.InvalidRequest}
+        require_entry(entries.clone(),key.clone())?
+        let thread_id=m.thread_id.clone()
+        if input.kind=="thread" {
+            let kind=(input.target_kind.clone()??fail Error.InvalidRequest).clone()
+            if kind!="channel" && kind!="thread" {fail Error.InvalidRequest}
+            let cause=(input.cause.clone()??fail Error.InvalidRequest).clone()
+            if cause!="config" && cause!="request" {fail Error.InvalidRequest}
+            if plasma.db.sqlite.sync_target(scope,thread_id.clone(),input.target.clone())? is .Some(_) {return ReceiptResult{ok:true,attached:.Some(false)}}
+            if kind=="thread" {
+                let owner=plasma.db.sqlite.sync_external_thread(scope,input.target.clone())?
+                if owner is .Some(o) {
+                    if o.board_thread!=thread_id {fail Error.AlreadySynced}
+                } else {
+                    let _=plasma.db.sqlite.claim_sync_external_thread(scope,input.target.clone(),thread_id.clone(),p.actor_id.clone())?
+                }
+            }
+            let now=plasma.db.sqlite.clock_ms(scope)
+            let ext:Option<str>=if kind=="thread" {.Some(input.target.clone())} else {.None}
+            let inserted=plasma.db.sqlite.insert_sync_target(scope,plasma.db.sqlite.SyncTargetRow{board_thread:thread_id,target:input.target.clone(),target_kind:kind,external_thread:ext,owner_principal:p.actor_id.clone(),created_ms:now})?
+            return ReceiptResult{ok:true,attached:.Some(inserted)}
+        }
+        // message/files/failed all require an existing thread target.
+        let target=plasma.db.sqlite.sync_target(scope,thread_id.clone(),input.target.clone())? ?? fail Error.NotTarget
+        if input.kind=="message" {
+            let .Some(ext)=input.external else {fail Error.InvalidRequest}
+            if plasma.sync.model.units(ext.thread)<3u64 || plasma.sync.model.units(ext.thread)>300u64 || ext.message=="" || plasma.sync.model.units(ext.message)>300u64 {fail Error.BadOrigin}
+            if !std.text.starts_with(ext.thread,"${key}:") {fail Error.BadOrigin}
+            let owner=plasma.db.sqlite.sync_external_thread(scope,ext.thread.clone())?
+            if owner is .Some(o) && o.board_thread!=thread_id {fail Error.AlreadySynced}
+            let msg_owner=plasma.db.sqlite.sync_external_message(scope,ext.thread.clone(),ext.message.clone())?
+            if msg_owner is .Some(mid) && mid!=m.message_id {fail Error.AlreadySynced}
+            let root=plasma.db.sqlite.sync_thread_root(scope,thread_id.clone())?
+            if target.target_kind=="channel" && root is .Some(r) && r.root_id==m.message_id {
+                if owner is .None {let _=plasma.db.sqlite.claim_sync_external_thread(scope,ext.thread.clone(),thread_id.clone(),p.actor_id.clone())?}
+                if target.external_thread is .None {plasma.db.sqlite.set_sync_target_external(scope,thread_id.clone(),input.target.clone(),ext.thread.clone())?}
+            } else if target.target_kind=="thread" && owner is .None {
+                let _=plasma.db.sqlite.claim_sync_external_thread(scope,ext.thread.clone(),thread_id.clone(),p.actor_id.clone())?
+            }
+            let _=plasma.db.sqlite.claim_sync_external_message(scope,ext.thread.clone(),ext.message.clone(),m.message_id.clone())?
+            if target.target_kind=="thread" {
+                match target.external_thread {
+                    .Some(grouped)=>{
+                        if grouped!=ext.thread {let _=plasma.db.sqlite.claim_sync_external_message(scope,grouped,ext.message.clone(),m.message_id.clone())?}
+                    },
+                    .None=>{},
+                }
+            }
+            let files_json:Option<str>=if input.files_present {if input.files is .Some(list) {if list.len()>10u64 {fail Error.InvalidRequest};for f in list {if f=="" || plasma.sync.model.units(f)>300u64 {fail Error.InvalidRequest}};.Some(std.json.encode(list))} else {.None}} else {.None}
+            let _=plasma.db.sqlite.put_sync_copy(scope,plasma.db.sqlite.SyncCopyRow{message_id:m.message_id.clone(),target:input.target.clone(),owner_principal:p.actor_id.clone(),external_thread:ext.thread.clone(),external_message:ext.message.clone(),files_state:"unknown",files_json:"[]"},input.files_present,files_json)?
+            plasma.db.sqlite.clear_sync_failure(scope,m.message_id.clone(),input.target.clone())?
+            return ReceiptResult{ok:true,attached:.None}
+        }
+        if input.kind=="files" {
+            let files_json:Option<str>=if input.files is .Some(list) {if list.len()>10u64 {fail Error.InvalidRequest};for f in list {if f=="" || plasma.sync.model.units(f)>300u64 {fail Error.InvalidRequest}};.Some(std.json.encode(list))} else {.None}
+            let _=plasma.db.sqlite.set_sync_copy_files(scope,m.message_id.clone(),input.target.clone(),p.actor_id.clone(),files_json)?
+            return ReceiptResult{ok:true,attached:.None}
+        }
+        // failed
+        let error=input.error??fail Error.InvalidRequest
+        if error=="" || plasma.sync.model.units(error)>500u64 {fail Error.InvalidRequest}
+        plasma.db.sqlite.put_sync_failure(scope,m.message_id.clone(),input.target.clone(),error)?
+        ReceiptResult{ok:true,attached:.None}
+    })?
+}
+
+pub fn sync_thread_view(p:plasma.auth.accounts.Principal,rid:str,ws:str,thread_param:str) -> SyncThreadResult needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if thread_param=="" || thread_param.len>200u64 {fail Error.InvalidRequest}
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> SyncThreadResult {
+        let (ctx,_)=entries_for(scope,p,rid,ws,false)?
+        let thread_id=thread_param.clone()
+        if plasma.db.sqlite.sync_thread_root(scope,thread_id.clone())? is .None {
+            let .Some(m)=plasma.db.sqlite.message(scope,thread_param.clone())? else {fail Error.ThreadNotFound}
+            thread_id=m.thread_id.clone()
+        }
+        let .Some(root)=plasma.db.sqlite.sync_thread_root(scope,thread_id.clone())? else {fail Error.ThreadNotFound}
+        if !sync_at(ctx,ws,root.channel_path.clone()) {fail Error.ThreadNotFound}
+        let targets:Vec<str>=[]
+        let ext_targets:Vec<str>=[]
+        let ext_threads:Vec<str>=[]
+        for row in plasma.db.sqlite.sync_targets_for_thread(scope,thread_id.clone())? {
+            targets.push(row.target.clone())
+            let ext:Option<str>=if row.external_thread is .Some(x) {.Some(x.clone())} else if row.target_kind=="thread" {.Some(row.target.clone())} else {.None}
+            if ext is .Some(x) {ext_targets.push(row.target.clone());ext_threads.push(x)}
+        }
+        SyncThreadResult{thread:thread_id,root:root.root_id.clone(),channel:root.channel_path.clone(),targets:targets,external_targets:ext_targets,external_threads:ext_threads}
+    })?
+}
+
+pub fn sync_find_view(p:plasma.auth.accounts.Principal,rid:str,ws:str,post:Option<str>,thread:Option<str>,message:Option<str>) -> SyncFindResult needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> SyncFindResult {
+        let (ctx,_)=entries_for(scope,p,rid,ws,false)?
+        let found_thread:Option<str>=.None
+        let found_message:Option<str>=.None
+        if post is .Some(cid) {
+            if cid=="" || plasma.sync.model.units(cid)>200u64 {fail Error.InvalidRequest}
+            if plasma.db.sqlite.sync_import(scope,p.actor_id.clone(),cid)? is .Some(row) {
+                if plasma.db.sqlite.message(scope,row.message_id.clone())? is .Some(m) {
+                    let path=channel_path_of(scope,m.channel_id.clone())?
+                    if sync_at(ctx,ws,path) {found_message=.Some(row.message_id.clone())}
+                }
+            }
+        }
+        if thread is .Some(th) {
+            if th=="" || plasma.sync.model.units(th)>300u64 {fail Error.InvalidRequest}
+            if plasma.db.sqlite.sync_external_thread(scope,th.clone())? is .Some(owner) {
+                if plasma.db.sqlite.sync_thread_root(scope,owner.board_thread.clone())? is .Some(root) {
+                    if sync_at(ctx,ws,root.channel_path.clone()) {found_thread=.Some(owner.board_thread.clone())}
+                }
+            }
+            if message is .Some(msg_id) {
+                if msg_id=="" || plasma.sync.model.units(msg_id)>300u64 {fail Error.InvalidRequest}
+                if plasma.db.sqlite.sync_external_message(scope,th.clone(),msg_id.clone())? is .Some(mid) {
+                    if plasma.db.sqlite.message(scope,mid.clone())? is .Some(m) {
+                        let path=channel_path_of(scope,m.channel_id.clone())?
+                        if sync_at(ctx,ws,path) {found_message=.Some(mid.clone())}
+                    }
+                }
+            }
+        }
+        SyncFindResult{thread:found_thread,message:found_message}
+    })?
+}
+
+pub fn sync_copies_view(p:plasma.auth.accounts.Principal,rid:str,ws:str,ids:Vec<str>) -> Vec<SyncCopyResult> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if ids.len()==0u64 || ids.len()>100u64 {fail Error.InvalidRequest}
+    let unique=unique_str(ids)
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<SyncCopyResult> {
+        let (ctx,_)=entries_for(scope,p,rid,ws,false)?
+        let out:Vec<SyncCopyResult>=[]
+        for id in unique {
+            if !valid_message_id(id) {fail Error.InvalidRequest}
+            let .Some(m)=plasma.db.sqlite.message(scope,id.clone())? else {continue}
+            let path=channel_path_of(scope,m.channel_id.clone())?
+            if !sync_at(ctx,ws,path) {continue}
+            let copies:Vec<CopyViewRow>=[]
+            for row in plasma.db.sqlite.sync_copies_for_message(scope,id.clone())? {
+                if row.owner_principal!=p.actor_id {continue}
+                copies.push(CopyViewRow{message_id:row.message_id.clone(),target:row.target.clone(),external_thread:row.external_thread.clone(),external_message:row.external_message.clone(),files_state:row.files_state.clone(),files_json:row.files_json.clone()})
+            }
+            out.push(SyncCopyResult{message_id:id.clone(),visible:true,copies:copies})
+        }
+        out
+    })?
+}
+
+pub fn message_synced_view(p:plasma.auth.accounts.Principal,rid:str,ws:str,id:str) -> Vec<SyncedTargetView> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if !valid_message_id(id) {fail Error.MessageNotFound}
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<SyncedTargetView> {
+        let ctx=plasma.workspaces.browser_context(scope,p,rid)?
+        let .Some(m)=plasma.db.sqlite.message(scope,id.clone())? else {fail Error.MessageNotFound}
+        let path=channel_path_of(scope,m.channel_id.clone())?
+        // A hidden message answers as missing, matching message reads.
+        let _=plasma.workspaces.authorize_channel(scope,p,rid,path.clone(),"channel.read")?
+        let targets=plasma.db.sqlite.sync_targets_for_thread(scope,m.thread_id.clone())?
+        let failures=plasma.db.sqlite.sync_failures_for_message(scope,id.clone())?
+        let out:Vec<SyncedTargetView>=[]
+        for t in targets {
+            let sep=(try std.text.find(t.target,":")).ok()??0u64
+            let bs:[u8]=t.target
+            let key=(try std.text.from_utf8_slice(bs[..sep])).ok()??""
+            let copy=plasma.db.sqlite.sync_copy(scope,id.clone(),t.target.clone())?
+            let ext:Option<str>=if copy is .Some(c) {.Some(c.external_thread.clone())} else if t.external_thread is .Some(x) {.Some(x.clone())} else if t.target_kind=="thread" {.Some(t.target.clone())} else {.None}
+            let msg_id:Option<str>=if copy is .Some(c) {.Some(c.external_message.clone())} else {.None}
+            let failed:Option<str>=.None
+            for f in failures {if f.target==t.target {failed=.Some(f.error.clone())}}
+            out.push(SyncedTargetView{target:t.target.clone(),key:key,thread:ext,message:msg_id,undelivered:failed})
+        }
+        out
+    })?
+}
+
+// Provider URL semantics for stored links (Slack permalinks and GitHub PR/issue
+// comment URLs) without contacting either platform. Only local sync records
+// determine the board thread; unknown URLs answer as absent.
+priv fn strip_query(s:str)->str {
+    let at=(try std.text.find(s,"?")).ok()??return s.clone()
+    let bs:[u8]=s
+    (try std.text.from_utf8_slice(bs[..at])).ok()??s.clone()
+}
+
+pub fn linked_board_message(p:plasma.auth.accounts.Principal,rid:str,ws:str,url:str) -> Option<str> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    if url=="" || url.len>4000u64 {fail Error.InvalidRequest}
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Option<str> {
+        // Only local associations are consulted; no external URL is fetched.
+        let ctx=plasma.workspaces.browser_context(scope,p,rid)?
+        let .Some((platform,ext_thread,ext_message))=locate_url(url) else {return .None}
+        let keys:Vec<str>=[]
+        for e in plasma.db.sqlite.all_sync_entries(scope)? {
+            if e.platform==platform && valid_key_text(e.key) {keys.push(e.key.clone())}
+        }
+        for key in keys {
+            let full_thread="${key}:${ext_thread}"
+            let target_id:Option<str>=if ext_message is .Some(msg) {
+                plasma.db.sqlite.sync_external_message(scope,full_thread.clone(),msg)?
+            } else if plasma.db.sqlite.sync_external_thread(scope,full_thread.clone())? is .Some(owner) {
+                if plasma.db.sqlite.sync_thread_root(scope,owner.board_thread.clone())? is .Some(root) {.Some(root.root_id.clone())} else {.None}
+            } else {.None}
+            if target_id is .Some(mid) {
+                if plasma.db.sqlite.message(scope,mid.clone())? is .Some(m) {
+                    let root_id=m.root_id??m.message_id.clone()
+                    let path=channel_path_of(scope,m.channel_id.clone())?
+                    if !read_at(ctx,ws,path.clone()) {continue}
+                    // channel visibility/membership is rechecked by the caller's thread read.
+                    return .Some(root_id)
+                }
+            }
+        }
+        .None
+    })?
+}
+
+// Documented provider link shapes (Slack permalink, GitHub PR/issue comment).
+priv fn valid_digits(s:str)->bool {
+    if s.len==0u64 {return false}
+    let bs:[u8]=s
+    for b in bs {if b.to_u32()<48u32 || b.to_u32()>57u32 {return false}}
+    true
+}
+priv fn find_sub(s:str,needle:str,from:u64)->Option<u64> {
+    let bs:[u8]=s
+    let nb:[u8]=needle
+    if nb.len==0u64 || from>bs.len || bs.len-from<nb.len {return .None}
+    let last=bs.len-nb.len
+    let i=from
+    while i<=last {
+        let same=true
+        for j in 0u64..nb.len {
+            if bs[i+j]!=nb[j] {same=false;break}
+        }
+        if same {return .Some(i)}
+        i+=1u64
+    }
+    .None
+}
+priv fn slice(s:str,start:u64,end:u64)->str {
+    let bs:[u8]=s
+    if start>end || end>bs.len {return ""}
+    (try std.text.from_utf8_slice(bs[start..end])).ok()??""
+}
+priv fn locate_url(url:str)->Option<(str,str,Option<str>)> {
+    let clean=if (try std.text.find(url,"#")).ok() is .Some(at) {slice(url,0u64,at)} else {url.clone()}
+    let no_query=if (try std.text.find(clean,"?")).ok() is .Some(at) {slice(clean,0u64,at)} else {clean.clone()}
+    // Slack: https://<host>.slack.com/archives/<channel>/p<10 digits><6 digits>
+    let slack=(try std.text.strip_prefix(no_query,"https://")).ok()
+    if slack is .Some(rest) {
+        if (try std.text.strip_suffix(rest,".slack.com/")).ok() is .None {
+            let host_end=(try std.text.find(rest,".slack.com/")).ok()
+            if host_end is .Some(he) {
+                let host=slice(rest,0u64,he)
+                let host_ok=host.len>0u64 && !std.text.contains(host,"/")
+                if host_ok {
+                    let after=slice(rest,he+11u64,rest.len)
+                    if (try std.text.strip_prefix(after,"archives/")).ok() is .Some(arch) {
+                        let sec=(try std.text.find(arch,"/p")).ok()
+                        if sec is .Some(at) {
+                            let channel=slice(arch,0u64,at)
+                            let tail=slice(arch,at+2u64,arch.len)
+                            if channel!="" && tail.len==16u64 && valid_digits(tail) {
+                                let ts="${slice(tail,0u64,10u64)}.${slice(tail,10u64,16u64)}"
+                                let mut_thread=ts.clone()
+                                if (try std.text.find(url,"thread_ts=")).ok() is .Some(q) {
+                                    let from=q+10u64
+                                    let end=find_sub(url,"&",from)??url.len
+                                    let candidate=slice(url,from,end)
+                                    let parts=std.text.split(candidate,".")
+                                    if parts.len()==2u64 && valid_digits(parts[0u64]) && valid_digits(parts[1u64]) {mut_thread=candidate.clone()}
+                                }
+                                return .Some(("slack".clone(),"${channel}:${mut_thread}".clone(),.Some(ts)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // GitHub: https://github.com/<owner>/<repo>/(pull|issues)/<n>[#...]
+    let gh=(try std.text.strip_prefix(clean,"https://github.com/")).ok()
+    if gh is .Some(rest) {
+        let parts=std.text.split(rest,"/")
+        if parts.len()>=4u64 {
+            let owner=parts[0u64];let repo=parts[1u64];let kind=parts[2u64];let num=parts[3u64]
+            if owner!="" && repo!="" && (kind=="pull" || kind=="issues") && valid_digits(num) {
+                let ext_thread=if kind=="issues" {"${owner}/${repo}:issue:${num}"} else {"${owner}/${repo}:${num}"}
+                let mut_msg:Option<str>=.None
+                if (try std.text.find(url,"#issuecomment-")).ok() is .Some(at) {
+                    let id=slice(url,at+14u64,url.len)
+                    if !valid_digits(id) {return .None}
+                    mut_msg=.Some(id)
+                } else if (try std.text.find(url,"#discussion_r")).ok() is .Some(at) {
+                    if kind!="pull" {return .None}
+                    let id=slice(url,at+13u64,url.len)
+                    if !valid_digits(id) {return .None}
+                    mut_msg=.Some(id)
+                }
+                return .Some(("github".clone(),ext_thread,mut_msg))
+            }
+        }
+    }
+    .None
+}

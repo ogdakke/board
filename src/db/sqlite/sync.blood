@@ -1,0 +1,317 @@
+namespace plasma.db.sqlite
+
+// Sync protocol persistence. These functions operate inside a caller-owned
+// workspace transaction (or GlobalScope where noted); they never authorize a
+// caller or read/emit events on their own. All SQL is dialect-neutral through
+// the shared sql.Db adapter so SQLite and PostgreSQL execute the same code.
+
+@derive(sql.Row)
+pub struct SyncEntryRow { pub principal_id:str, pub key:str, pub platform:str }
+
+@derive(sql.Row)
+pub struct SyncRegistrationRow { pub principal_id:str, pub url:Option<str>, pub watch_json:str, pub sync_json:str, pub hash:str }
+
+@derive(sql.Row)
+pub struct SyncMessageMetaRow {
+    pub no_sync:bool,
+    pub origin_json:Option<str>,
+    pub from_key:Option<str>,
+    pub imported_by:Option<str>,
+    pub links_json:str,
+}
+
+@derive(sql.Row)
+pub struct SyncExternalActorRow {
+    pub actor_id:str,
+    pub principal_id:str,
+    pub external_id:str,
+    pub platform:str,
+    pub person:Option<str>,
+    pub handle:str,
+    pub name:str,
+    pub avatar:Option<str>,
+    pub via_name:str,
+    pub is_bot:bool,
+}
+
+@derive(sql.Row)
+pub struct SyncTargetRow {
+    pub board_thread:str,
+    pub target:str,
+    pub target_kind:str,
+    pub external_thread:Option<str>,
+    pub owner_principal:str,
+    pub created_ms:i64,
+}
+
+@derive(sql.Row)
+pub struct SyncCopyRow {
+    pub message_id:str,
+    pub target:str,
+    pub owner_principal:str,
+    pub external_thread:str,
+    pub external_message:str,
+    pub files_state:str,
+    pub files_json:str,
+}
+
+@derive(sql.Row)
+pub struct SyncFailureRow { pub target:str, pub error:str }
+
+@derive(sql.Row)
+pub struct SyncImportRow {
+    pub message_id:str,
+    pub author_actor:str,
+    pub channel_id:str,
+    pub root_id:Option<str>,
+    pub reply_to_id:Option<str>,
+}
+
+@derive(sql.Row)
+pub struct SyncInboxRow {
+    pub owner_principal:str,
+    pub key:str,
+    pub event_id:str,
+    pub channel:str,
+    pub thread:str,
+    pub subthread:Option<str>,
+    pub event_json:str,
+    pub raw_json:str,
+    pub created_ms:i64,
+    pub acked_ms:Option<i64>,
+    pub failed:bool,
+    pub lease_token:Option<str>,
+    pub lease_until_ms:Option<i64>,
+    pub attempt:i64,
+    pub available_ms:i64,
+}
+
+@derive(sql.Row)
+pub struct SyncThreadRootRow { pub root_id:str, pub channel_id:str, pub channel_path:str }
+
+pub fn sync_entries_for(scope:Scope,principal_id:str) -> Vec<SyncEntryRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<SyncEntryRow>(scope,sql"SELECT principal_id,key,platform FROM sync_entries WHERE workspace_id=$ws AND principal_id=$principal_id ORDER BY key")?
+}
+
+pub fn all_sync_entries(scope:Scope) -> Vec<SyncEntryRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<SyncEntryRow>(scope,sql"SELECT principal_id,key,platform FROM sync_entries WHERE workspace_id=$ws ORDER BY principal_id,key")?
+}
+
+pub fn sync_registration(scope:Scope,principal_id:str) -> Option<SyncRegistrationRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncRegistrationRow>(scope,sql"SELECT principal_id,url,watch_json,sync_json,hash FROM sync_registrations WHERE workspace_id=$ws AND principal_id=$principal_id")?
+}
+
+pub fn sync_registrations(scope:Scope) -> Vec<SyncRegistrationRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<SyncRegistrationRow>(scope,sql"SELECT principal_id,url,watch_json,sync_json,hash FROM sync_registrations WHERE workspace_id=$ws ORDER BY principal_id")?
+}
+
+pub fn save_sync_registration(scope:Scope,principal_id:str,url:Option<str>,watch_json:str,sync_json:str,hash:str,entries:Vec<SyncEntryRow>) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let _=execute(scope,sql"DELETE FROM sync_entries WHERE workspace_id=$ws AND principal_id=$principal_id")?
+    let _=execute(scope,sql"DELETE FROM sync_registrations WHERE workspace_id=$ws AND principal_id=$principal_id")?
+    require_one(execute(scope,sql"INSERT INTO sync_registrations(workspace_id,principal_id,url,watch_json,sync_json,hash) VALUES($ws,$principal_id,$url,$watch_json,$sync_json,$hash)")?)?
+    for e in entries {
+        require_one(execute(scope,sql"INSERT INTO sync_entries(workspace_id,principal_id,key,platform) VALUES($ws,$principal_id,${e.key},${e.platform})")?)?
+    }
+}
+
+pub fn sync_message_meta(scope:Scope,message_id:str) -> Option<SyncMessageMetaRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncMessageMetaRow>(scope,sql"SELECT no_sync,origin_json,from_key,imported_by,links_json FROM sync_message_meta WHERE workspace_id=$ws AND message_id=$message_id")?
+}
+
+pub fn put_sync_message_meta(scope:Scope,message_id:str,no_sync:bool,origin_json:Option<str>,from_key:Option<str>,imported_by:Option<str>,links_json:str) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO sync_message_meta(workspace_id,message_id,no_sync,origin_json,from_key,imported_by,links_json) VALUES($ws,$message_id,${db_bool(no_sync)},$origin_json,$from_key,$imported_by,$links_json) ON CONFLICT(workspace_id,message_id) DO UPDATE SET no_sync=excluded.no_sync,origin_json=excluded.origin_json,from_key=excluded.from_key,imported_by=excluded.imported_by,links_json=excluded.links_json")?)?
+}
+
+pub fn put_sync_message_meta_default(scope:Scope,message_id:str,no_sync:bool) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let _=execute(scope,sql"INSERT INTO sync_message_meta(workspace_id,message_id,no_sync,origin_json,from_key,imported_by,links_json) VALUES($ws,$message_id,${db_bool(no_sync)},NULL,NULL,NULL,'[]') ON CONFLICT(workspace_id,message_id) DO UPDATE SET no_sync=excluded.no_sync")?
+}
+
+pub fn put_sync_message_links(scope:Scope,message_id:str,links_json:str) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    let _=execute(scope,sql"INSERT INTO sync_message_meta(workspace_id,message_id,no_sync,origin_json,from_key,imported_by,links_json) VALUES($ws,$message_id,${db_bool(false)},NULL,NULL,NULL,$links_json) ON CONFLICT(workspace_id,message_id) DO UPDATE SET links_json=excluded.links_json")?
+}
+
+pub fn sync_external_actor_row(scope:Scope,actor_id:str) -> Option<SyncExternalActorRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncExternalActorRow>(scope,sql"SELECT actor_id,principal_id,external_id,platform,person,handle,name,avatar,via_name,is_bot FROM sync_external_actors WHERE workspace_id=$ws AND actor_id=$actor_id")?
+}
+
+pub fn put_sync_external_actor(scope:Scope,row:SyncExternalActorRow) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO sync_external_actors(workspace_id,actor_id,principal_id,external_id,platform,person,handle,name,avatar,via_name,is_bot) VALUES($ws,${row.actor_id},${row.principal_id},${row.external_id},${row.platform},${row.person},${row.handle},${row.name},${row.avatar},${row.via_name},${db_bool(row.is_bot)}) ON CONFLICT(workspace_id,actor_id) DO UPDATE SET principal_id=excluded.principal_id,external_id=excluded.external_id,platform=excluded.platform,person=excluded.person,handle=excluded.handle,name=excluded.name,avatar=excluded.avatar,via_name=excluded.via_name,is_bot=excluded.is_bot")?)?
+}
+
+pub fn set_sync_external_actor_person(scope:Scope,actor_id:str,person:Option<str>) needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let _=execute(scope,sql"UPDATE sync_external_actors SET person=$person WHERE workspace_id=$ws AND actor_id=$actor_id")?
+}
+
+pub fn sync_target(scope:Scope,board_thread:str,target:str) -> Option<SyncTargetRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncTargetRow>(scope,sql"SELECT board_thread,target,target_kind,external_thread,owner_principal,created_ms FROM sync_targets WHERE workspace_id=$ws AND board_thread=$board_thread AND target=$target")?
+}
+
+pub fn sync_targets_for_thread(scope:Scope,board_thread:str) -> Vec<SyncTargetRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<SyncTargetRow>(scope,sql"SELECT board_thread,target,target_kind,external_thread,owner_principal,created_ms FROM sync_targets WHERE workspace_id=$ws AND board_thread=$board_thread ORDER BY created_ms,target")?
+}
+
+pub fn insert_sync_target(scope:Scope,row:SyncTargetRow) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO sync_targets(workspace_id,board_thread,target,target_kind,external_thread,owner_principal,created_ms) VALUES($ws,${row.board_thread},${row.target},${row.target_kind},${row.external_thread},${row.owner_principal},${row.created_ms}) ON CONFLICT(workspace_id,board_thread,target) DO NOTHING")?==1
+}
+
+pub fn set_sync_target_external(scope:Scope,board_thread:str,target:str,external_thread:str) needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let _=execute(scope,sql"UPDATE sync_targets SET external_thread=$external_thread WHERE workspace_id=$ws AND board_thread=$board_thread AND target=$target AND external_thread IS NULL")?
+}
+
+@derive(sql.Row)
+pub struct SyncExternalThreadRow { pub external_thread:str, pub board_thread:str, pub owner_principal:str }
+
+pub fn sync_external_thread(scope:Scope,external_thread:str) -> Option<SyncExternalThreadRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncExternalThreadRow>(scope,sql"SELECT external_thread,board_thread,owner_principal FROM sync_external_threads WHERE workspace_id=$ws AND external_thread=$external_thread")?
+}
+
+pub fn claim_sync_external_thread(scope:Scope,external_thread:str,board_thread:str,owner_principal:str) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO sync_external_threads(workspace_id,external_thread,board_thread,owner_principal) VALUES($ws,$external_thread,$board_thread,$owner_principal) ON CONFLICT(workspace_id,external_thread) DO NOTHING")?==1
+}
+
+pub fn sync_external_message(scope:Scope,external_thread:str,external_message:str) -> Option<str> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let row=one<SyncExternalMessageRow>(scope,sql"SELECT message_id FROM sync_external_messages WHERE workspace_id=$ws AND external_thread=$external_thread AND external_message=$external_message")?
+    if row is .Some(r) {.Some(r.message_id.clone())} else {.None}
+}
+
+@derive(sql.Row)
+pub struct SyncExternalMessageRow { pub message_id:str }
+
+pub fn claim_sync_external_message(scope:Scope,external_thread:str,external_message:str,message_id:str) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO sync_external_messages(workspace_id,external_thread,external_message,message_id) VALUES($ws,$external_thread,$external_message,$message_id) ON CONFLICT(workspace_id,external_thread,external_message) DO NOTHING")?==1
+}
+
+pub fn put_sync_copy(scope:Scope,row:SyncCopyRow,files_present:bool,files_json:Option<str>) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let state=if files_present && files_json is .Some(_) {"stored"} else if files_present {"refused"} else {"unknown"}
+    let json=files_json??"[]"
+    execute(scope,sql"INSERT INTO sync_copies(workspace_id,message_id,target,owner_principal,external_thread,external_message,files_state,files_json) VALUES($ws,${row.message_id},${row.target},${row.owner_principal},${row.external_thread},${row.external_message},$state,$json) ON CONFLICT(workspace_id,message_id,target) DO UPDATE SET owner_principal=excluded.owner_principal,external_thread=excluded.external_thread,external_message=excluded.external_message,files_state=excluded.files_state,files_json=excluded.files_json")?==1
+}
+
+pub fn set_sync_copy_files(scope:Scope,message_id:str,target:str,owner_principal:str,files:Option<str>) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let state=if files is .Some(_) {"stored"} else {"refused"}
+    let json=files??"[]"
+    execute(scope,sql"UPDATE sync_copies SET files_state=$state,files_json=$json WHERE workspace_id=$ws AND message_id=$message_id AND target=$target AND owner_principal=$owner_principal")?==1
+}
+
+pub fn sync_copy(scope:Scope,message_id:str,target:str) -> Option<SyncCopyRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncCopyRow>(scope,sql"SELECT message_id,target,owner_principal,external_thread,external_message,files_state,files_json FROM sync_copies WHERE workspace_id=$ws AND message_id=$message_id AND target=$target")?
+}
+
+pub fn sync_copies_for_message(scope:Scope,message_id:str) -> Vec<SyncCopyRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<SyncCopyRow>(scope,sql"SELECT message_id,target,owner_principal,external_thread,external_message,files_state,files_json FROM sync_copies WHERE workspace_id=$ws AND message_id=$message_id ORDER BY target")?
+}
+
+pub fn put_sync_failure(scope:Scope,message_id:str,target:str,error:str) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO sync_failures(workspace_id,message_id,target,error) VALUES($ws,$message_id,$target,$error) ON CONFLICT(workspace_id,message_id,target) DO UPDATE SET error=excluded.error")?)?
+}
+
+pub fn clear_sync_failure(scope:Scope,message_id:str,target:str) needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let _=execute(scope,sql"DELETE FROM sync_failures WHERE workspace_id=$ws AND message_id=$message_id AND target=$target")?
+}
+
+pub fn sync_failures_for_message(scope:Scope,message_id:str) -> Vec<SyncFailureRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    select<SyncFailureRow>(scope,sql"SELECT target,error FROM sync_failures WHERE workspace_id=$ws AND message_id=$message_id ORDER BY target")?
+}
+
+pub fn sync_import(scope:Scope,principal_id:str,client_id:str) -> Option<SyncImportRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncImportRow>(scope,sql"SELECT message_id,author_actor,channel_id,root_id,reply_to_id FROM sync_imports WHERE workspace_id=$ws AND principal_id=$principal_id AND client_id=$client_id")?
+}
+
+pub fn put_sync_import(scope:Scope,principal_id:str,client_id:str,row:SyncImportRow) needs {sql.Db} fails {sql.Error,Error} {
+    let ws=scope.workspace_id
+    require_one(execute(scope,sql"INSERT INTO sync_imports(workspace_id,principal_id,client_id,message_id,author_actor,channel_id,root_id,reply_to_id) VALUES($ws,$principal_id,$client_id,${row.message_id},${row.author_actor},${row.channel_id},${row.root_id},${row.reply_to_id})")?)?
+}
+
+pub fn delete_sync_import(scope:Scope,message_id:str) needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let _=execute(scope,sql"DELETE FROM sync_imports WHERE workspace_id=$ws AND message_id=$message_id")?
+}
+
+pub fn sync_thread_root(scope:Scope,board_thread:str) -> Option<SyncThreadRootRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncThreadRootRow>(scope,sql"SELECT m.message_id AS root_id,m.channel_id AS channel_id,c.path AS channel_path FROM messages m JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE m.workspace_id=$ws AND m.thread_id=$board_thread AND m.root_id IS NULL")?
+}
+
+pub fn channel_thread_for_root(scope:Scope,root_id:str) -> Option<SyncThreadRootRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncThreadRootRow>(scope,sql"SELECT m.message_id AS root_id,m.channel_id AS channel_id,c.path AS channel_path FROM messages m JOIN channels c ON c.workspace_id=m.workspace_id AND c.channel_id=m.channel_id WHERE m.workspace_id=$ws AND m.message_id=$root_id AND m.root_id IS NULL")?
+}
+
+// Raw external inbox: append is idempotent per (owner,key,event id).
+pub fn insert_sync_inbox(scope:Scope,owner:str,key:str,event_id:str,channel:str,thread:str,subthread:Option<str>,event_json:str,raw_json:str,created_ms:i64) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"INSERT INTO sync_inbox_events(workspace_id,owner_principal,key,event_id,channel,thread,subthread,event_json,raw_json,created_ms,available_ms) VALUES($ws,$owner,$key,$event_id,$channel,$thread,$subthread,$event_json,$raw_json,$created_ms,$created_ms) ON CONFLICT(workspace_id,owner_principal,key,event_id) DO NOTHING")?==1
+}
+
+fn inbox_select() -> str {
+    "SELECT owner_principal,key,event_id,channel,thread,subthread,event_json,raw_json,created_ms,acked_ms,failed,lease_token,lease_until_ms,attempt,available_ms FROM sync_inbox_events"
+}
+
+pub fn sync_inbox_events(scope:Scope,owner:Option<str>,key:str,channel:Option<str>,limit:i64) -> Vec<SyncInboxRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    let q=sql"SELECT owner_principal,key,event_id,channel,thread,subthread,event_json,raw_json,created_ms,acked_ms,failed,lease_token,lease_until_ms,attempt,available_ms FROM sync_inbox_events WHERE workspace_id=$ws AND key=$key"
+    if owner is .Some(o) {q=sql"$q AND owner_principal=$o"}
+    if channel is .Some(ch) {q=sql"$q AND channel=$ch"}
+    q=sql"$q ORDER BY created_ms DESC,event_id DESC LIMIT $limit"
+    select<SyncInboxRow>(scope,q)?
+}
+
+pub fn sync_inbox_event(scope:Scope,owner:str,key:str,event_id:str) -> Option<SyncInboxRow> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    one<SyncInboxRow>(scope,sql"SELECT owner_principal,key,event_id,channel,thread,subthread,event_json,raw_json,created_ms,acked_ms,failed,lease_token,lease_until_ms,attempt,available_ms FROM sync_inbox_events WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND event_id=$event_id")?
+}
+
+pub fn sync_inbox_lane_head(scope:Scope,owner:str,key:str,thread:str) -> Option<str> needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    let row=one<SyncInboxRow>(scope,sql"SELECT owner_principal,key,event_id,channel,thread,subthread,event_json,raw_json,created_ms,acked_ms,failed,lease_token,lease_until_ms,attempt,available_ms FROM sync_inbox_events WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND thread=$thread AND acked_ms IS NULL AND failed=${db_bool(false)} ORDER BY created_ms,event_id LIMIT 1")?
+    if row is .Some(r) {.Some(r.event_id.clone())} else {.None}
+}
+
+pub fn sync_inbox_candidates(scope:Scope,owner:str,key:str,now:i64,limit:i64) -> Vec<SyncInboxRow> needs {sql.Db} fails {sql.Error,Error} {
+    check_limit(limit)?
+    let ws=scope.workspace_id
+    select<SyncInboxRow>(scope,sql"SELECT owner_principal,key,event_id,channel,thread,subthread,event_json,raw_json,created_ms,acked_ms,failed,lease_token,lease_until_ms,attempt,available_ms FROM sync_inbox_events WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND acked_ms IS NULL AND failed=${db_bool(false)} AND available_ms<=$now AND (lease_until_ms IS NULL OR lease_until_ms<=$now) ORDER BY created_ms,event_id LIMIT $limit")?
+}
+
+pub fn lease_sync_inbox(scope:Scope,owner:str,key:str,event_id:str,lease_token:str,until_ms:i64,now:i64) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    execute(scope,sql"UPDATE sync_inbox_events SET lease_token=$lease_token,lease_until_ms=$until_ms,attempt=attempt+1 WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND event_id=$event_id AND acked_ms IS NULL AND failed=${db_bool(false)} AND available_ms<=$now AND (lease_until_ms IS NULL OR lease_until_ms<=$now)")?==1
+}
+
+pub fn ack_sync_inbox(scope:Scope,owner:str,key:str,event_id:str,lease_token:str,now:i64,failed_attempt:bool,retry_at_ms:i64) -> bool needs {sql.Db} fails {sql.Error} {
+    let ws=scope.workspace_id
+    if failed_attempt {
+        execute(scope,sql"UPDATE sync_inbox_events SET lease_token=NULL,lease_until_ms=NULL,available_ms=$retry_at_ms,failed=CASE WHEN attempt>=5 THEN ${db_bool(true)} ELSE ${db_bool(false)} END WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND event_id=$event_id AND lease_token=$lease_token AND lease_until_ms>$now AND acked_ms IS NULL")?==1
+    } else {
+        execute(scope,sql"UPDATE sync_inbox_events SET acked_ms=$now,lease_token=NULL,lease_until_ms=NULL WHERE workspace_id=$ws AND owner_principal=$owner AND key=$key AND event_id=$event_id AND lease_token=$lease_token AND lease_until_ms>$now AND acked_ms IS NULL")?==1
+    }
+}

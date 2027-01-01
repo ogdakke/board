@@ -47,9 +47,8 @@ priv fn origin(c:Config,req:http.Request) fails {Error} {
         .Invalid=>fail Error.WrongOrigin,
         _=>(),
     }
-    // Authorization with a cookie is deliberately not interchangeable with
-    // an agent bearer token. No mixed credential ambiguity.
-    if !(header(req,"authorization") is .Missing) {fail Error.WrongOrigin}
+    // A bearer token (personal access token) may call without browser
+    // cookies/Origin; signed_in refuses a mixed cookie+bearer credential.
 }
 priv fn reply(status:u16,body:str) -> http.Response {
     http.Response{status,content_type:"application/json",headers:"Cache-Control: private, no-store\r\nVary: Origin, Cookie\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n",body:http.Body.Text(body.clone())}
@@ -333,7 +332,7 @@ priv fn message(mut w:std.json.Writer,m:plasma.messages.MessageView) fails {Erro
     w.field("re",m.root_id)
     w.field("replyTo",m.reply_to_id)
     w.field_str("thread",m.thread_id)
-    w.key("by");w.begin_object();w.field_str("actor",m.author.actor);w.field("principal",m.author.principal);w.field_null("profile");w.end_object()
+    w.key("by");w.begin_object();w.field_str("actor",m.author.actor);w.field("principal",m.author.principal);w.field("profile",m.author.profile_key);w.end_object()
     w.field("author",m.author.profile)
     w.field_str("createdAt",timestamp(m.created_ms)?)
     w.key("editedAt")
@@ -361,15 +360,16 @@ priv fn message(mut w:std.json.Writer,m:plasma.messages.MessageView) fails {Erro
     for l in m.labels {w.field_str(l.key,l.value)}
     if m.task is .Some(t) {w.field_str("board.task",t.state)}
     w.end_object()
-    // Remaining optional projections are empty because no write is advertised.
-    w.key("undelivered");w.begin_object();w.end_object()
+    w.key("undelivered");w.begin_object()
+    for u in m.undelivered {w.field_str(u.target,u.error)}
+    w.end_object()
     if m.task is .Some(t) {w.key("task");task_fields(mut w,t)?}
     w.field("attachments",m.attachments)
-    w.key("links");w.begin_array();w.end_array()
+    w.field("links",m.links)
     w.field("blocks",m.blocks)
-    w.field_bool("noSync",true)
-    w.field_null("origin")
-    w.field_null("from")
+    w.field_bool("noSync",m.no_sync)
+    w.field("origin",m.origin)
+    w.field("from",m.from_key)
     w.end_object()
 }
 priv fn single_message(m:plasma.messages.MessageView) -> http.Response fails {Error} {
@@ -383,14 +383,16 @@ priv fn single_channel(ch:plasma.db.sqlite.Channel) -> http.Response fails {Erro
     reply(200u16,w.finish())
 }
 priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.schemas.Error,plasma.tasks.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.auth.agents.Error,plasma.interactions.Error,plasma.interactions.ActorError,plasma.interactions.MentionError,plasma.db.sqlite.Error,plasma.events.log.Error,plasma.auth.trust.Error,sql.Error} {
+    if req.route_id==WEBHOOK {return err(404u16,"not_synced_here")}
     origin(c,req)?
     let unsafe_verb=req.method()==http.Method.Post
-    let p=plasma.api.admin.authenticate(c.admin,req,unsafe_verb)?
     let ws=path_arg(req,0u64,128u64)?
+    let p=principal(c,req,ws,unsafe_verb)?
     let rid=plasma.auth.trust.new_token()?
     let w=std.json.Writer.new()
     if unsafe_verb || req.route_id==GET_POST {let _=query(req,[],[])?}
     if !unsafe_verb && req.body_bytes().len()>0u64 {fail Error.InvalidRequest}
+    if owns_sync(req.route_id) {return handle_sync(c,req,p,ws,rid)?}
     match req.route_id {
         LIST_SCHEMAS|GET_SCHEMA|CREATE_SCHEMA=>schema_response(p,ws,rid,req)?,
         LIST_BOARD_GRANTS|CREATE_BOARD_GRANT|UPDATE_BOARD_GRANT|REVOKE_BOARD_GRANT|BATCH_BOARD_GRANTS=>board_grants_response(p,ws,rid,req)?,
@@ -430,13 +432,13 @@ priv fn handle_inner(c:Config,req:http.Request) -> http.Response needs {std.sys.
             reply(200u16,w.finish())
         },
         CREATE_MESSAGE=>{
-            let v=body(req,["channel","text","re","after","id","attachments","labels"],["noSync","blocks","schema"],131072u64)?
+            let v=body(req,["channel","text","re","after","id","attachments","labels","noSync"],["blocks","schema"],131072u64)?
             let target:plasma.messages.PostTarget=match (optional(v,"channel")?,optional(v,"re")?,optional(v,"after")?) {
                 (.Some(path),.None,.None)=>.Channel(path.clone()),
                 (.None,.Some(id),after)=>.Reply{parent_id:id.clone(),after},
                 _=>fail Error.InvalidRequest,
             }
-            let r=plasma.messages.create_with(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,plasma.messages.Extras{attachments:attachment_ids(v)?,labels:label_map(v,"labels")?})?
+            let r=plasma.messages.create_with(p,rid,ws,target,optional(v,"text")? ?? "",idem(req,v)?,extras(v)?)?
             single_message(plasma.messages.read_message(p,rid,ws,r.result_ref)?)?
         },
         GET_MESSAGE=>{
@@ -632,7 +634,7 @@ priv fn missing(req:http.Request) -> http.Response {
             let v=(try std.json.decode_value_bytes(req.body_bytes(),8u64)).ok() ?? return err(404u16,"not_found")
             if v.get_view("channel") is .Some(_) {err(404u16,"channel_not_found")} else {err(404u16,"message_not_found")}
         },
-        GET_MESSAGE | EDIT_MESSAGE | DELETE_MESSAGE | REACT | LIST_INBOX | ADD_INBOX_ITEM | REMOVE_INBOX_ITEM | MARK_INBOX_ITEM | SNOOZE_INBOX_ITEM | WRITE_LABELS=>err(404u16,"message_not_found"),
+        GET_MESSAGE | EDIT_MESSAGE | DELETE_MESSAGE | REACT | LIST_INBOX | ADD_INBOX_ITEM | REMOVE_INBOX_ITEM | MARK_INBOX_ITEM | SNOOZE_INBOX_ITEM | WRITE_LABELS | SYNC_MESSAGE | SYNC_LINKED=>err(404u16,"message_not_found"),
         GET_POST=>err(404u16,"post_not_found"),
         _=>err(404u16,"not_found"),
     }

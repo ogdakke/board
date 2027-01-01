@@ -1,0 +1,122 @@
+namespace plasma.sync
+
+// Raw external inbox, separate from the per-reader follow inbox. Events are
+// isolated by workspace, owner principal, key and platform event ID, and are
+// leased one per platform thread in FIFO order.
+
+pub struct InboxPushEvent {
+    pub id:str,
+    pub channel:str,
+    pub thread:str,
+    pub subthread:Option<str>,
+    pub event_json:str,
+    pub raw_json:str,
+}
+
+pub struct InboxPushInput {
+    pub key:str,
+    pub events:Vec<InboxPushEvent>,
+}
+
+pub struct InboxLeaseView {
+    pub id:str,
+    pub key:str,
+    pub thread:str,
+    pub lease:str,
+    pub attempt:i64,
+    pub event_json:str,
+    pub raw_json:str,
+}
+
+pub struct InboxEventView {
+    pub id:str,
+    pub channel:str,
+    pub created_ms:i64,
+    pub key:str,
+    pub event_json:str,
+    pub raw_json:str,
+}
+
+priv fn inbox_owner_key(key:str) fails {Error} {
+    if !valid_key_text(key) {fail Error.InvalidRequest}
+}
+
+pub fn inbox_push(p:plasma.auth.accounts.Principal,rid:str,ws:str,input:InboxPushInput) -> bool needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    inbox_owner_key(input.key.clone())?
+    if input.events.len()==0u64 || input.events.len()>50u64 {fail Error.InvalidRequest}
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> bool {
+        let (ctx,_)=entries_for(scope,p,rid,ws,true)?
+        let now=plasma.db.sqlite.clock_ms(scope)
+        for e in input.events {
+            if plasma.sync.model.units(e.id)<1u64 || plasma.sync.model.units(e.id)>300u64 {fail Error.InvalidRequest}
+            if !valid_target_location(input.key.clone(),e.channel.clone()) || !valid_target_location(input.key.clone(),e.thread.clone()) {fail Error.InvalidRequest}
+            if e.subthread is .Some(s) {if !valid_target_location(input.key.clone(),s) {fail Error.InvalidRequest}}
+            let _=plasma.db.sqlite.insert_sync_inbox(scope,p.actor_id.clone(),input.key.clone(),e.id.clone(),e.channel.clone(),e.thread.clone(),e.subthread.clone(),e.event_json.clone(),e.raw_json.clone(),now)?
+        }
+        true
+    })?
+}
+
+pub fn inbox_next(p:plasma.auth.accounts.Principal,rid:str,ws:str,key:str,limit:i64) -> Vec<InboxLeaseView> needs {sql.Db,plasma.auth.trust.Native} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
+    inbox_owner_key(key.clone())?
+    if limit<1i64 || limit>50i64 {fail Error.InvalidRequest}
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> Vec<InboxLeaseView> {
+        let (ctx,_)=entries_for(scope,p,rid,ws,true)?
+        let owner=p.actor_id.clone()
+        let now=plasma.db.sqlite.clock_ms(scope)
+        let candidates=plasma.db.sqlite.sync_inbox_candidates(scope,owner.clone(),key.clone(),now,100i64)?
+        let out:Vec<InboxLeaseView>=[]
+        for row in candidates {
+            if out.len()>=limit.to_u64() {break}
+            let head=plasma.db.sqlite.sync_inbox_lane_head(scope,owner.clone(),key.clone(),row.thread.clone())?
+            if head!=.Some(row.event_id.clone()) {continue}
+            let lease=plasma.auth.trust.new_token()?
+            let until=now+300000i64
+            if plasma.db.sqlite.lease_sync_inbox(scope,owner.clone(),key.clone(),row.event_id.clone(),lease.clone(),until,now)? {
+                out.push(InboxLeaseView{id:row.event_id.clone(),key:key.clone(),thread:row.thread.clone(),lease:lease,attempt:row.attempt,event_json:row.event_json.clone(),raw_json:row.raw_json.clone()})
+            }
+        }
+        out
+    })?
+}
+
+pub fn inbox_ack(p:plasma.auth.accounts.Principal,rid:str,ws:str,key:str,id:str,lease:str,error:Option<str>) -> bool needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    inbox_owner_key(key.clone())?
+    if id=="" || id.len>300u64 || lease=="" || lease.len>64u64 {fail Error.InvalidRequest}
+    if error is .Some(e) {if e=="" || plasma.sync.model.units(e)>500u64 {fail Error.InvalidRequest}}
+    plasma.db.sqlite.write_authorized(ws,plasma.auth.accounts.auth_locks(p),|scope:plasma.db.sqlite.Scope| -> bool {
+        let (ctx,_)=entries_for(scope,p,rid,ws,true)?
+        let owner=p.actor_id.clone()
+        let now=plasma.db.sqlite.clock_ms(scope)
+        let .Some(row)=plasma.db.sqlite.sync_inbox_event(scope,owner.clone(),key.clone(),id.clone())? else {fail Error.NoItem}
+        if row.acked_ms is .Some(_) || row.failed {fail Error.NoItem}
+        if row.lease_token!=.Some(lease.clone()) || row.lease_until_ms is .None {fail Error.StaleLease}
+        let lease_until=row.lease_until_ms??0i64
+        if lease_until<=now {fail Error.StaleLease}
+        let failed_attempt=error is .Some(_)
+        let delay=if row.attempt<=1i64 {1000i64} else if row.attempt==2i64 {2000i64} else if row.attempt==3i64 {4000i64} else if row.attempt==4i64 {8000i64} else {16000i64}
+        let retry_at=if failed_attempt {now+delay} else {now}
+        if !plasma.db.sqlite.ack_sync_inbox(scope,owner,key,id,lease,now,failed_attempt,retry_at)? {fail Error.StaleLease}
+        true
+    })?
+}
+
+pub fn inbox_list(p:plasma.auth.accounts.Principal,rid:str,ws:str,key:str,channel:Option<str>,limit:i64) -> Vec<InboxEventView> needs {sql.Db} fails {Error,plasma.workspaces.Error,plasma.auth.accounts.Error,plasma.auth.policy.AuthError,plasma.db.sqlite.Error,sql.Error} {
+    inbox_owner_key(key.clone())?
+    if limit<1i64 || limit>500i64 {fail Error.InvalidRequest}
+    if channel is .Some(ch) {if !valid_target_location(key.clone(),ch) {fail Error.InvalidRequest}}
+    plasma.db.sqlite.read(ws,|scope:plasma.db.sqlite.Scope| -> Vec<InboxEventView> {
+        let (ctx,_)=entries_for(scope,p,rid,ws,true)?
+        let star_sync=false
+        for r in ctx.board_access.lines {
+            if r.pattern=="*" && (r.permissions & plasma.auth.policy.CAN_SYNC)!=0i64 {star_sync=true}
+        }
+        let owner_filter:Option<str>=if star_sync {.None} else {.Some(p.actor_id.clone())}
+        let rows=plasma.db.sqlite.sync_inbox_events(scope,owner_filter,key.clone(),channel.clone(),limit)?
+        let out:Vec<InboxEventView>=[]
+        for row in rows {
+            out.push(InboxEventView{id:row.event_id.clone(),channel:row.channel.clone(),created_ms:row.created_ms,key:row.key.clone(),event_json:row.event_json.clone(),raw_json:row.raw_json.clone()})
+        }
+        out
+    })?
+}

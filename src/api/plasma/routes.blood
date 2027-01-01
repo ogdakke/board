@@ -53,8 +53,28 @@ priv const LIST_SCHEMAS: u32 = 22117u32
 priv const GET_SCHEMA: u32 = 22118u32
 priv const CREATE_SCHEMA: u32 = 22119u32
 
+priv const SYNC_IMPORT: u32 = 22201u32
+priv const SYNC_RECEIPT: u32 = 22202u32
+priv const SYNC_THREAD: u32 = 22203u32
+priv const SYNC_FIND: u32 = 22204u32
+priv const SYNC_COPIES: u32 = 22205u32
+priv const SYNC_MESSAGE: u32 = 22206u32
+priv const SYNC_LINKED: u32 = 22207u32
+priv const INBOX_LIST: u32 = 22208u32
+priv const INBOX_PUSH: u32 = 22209u32
+priv const INBOX_NEXT: u32 = 22210u32
+priv const INBOX_ACK: u32 = 22211u32
+priv const SOURCE_READ: u32 = 22212u32
+priv const SOURCE_JOIN: u32 = 22213u32
+priv const WEBHOOK: u32 = 22214u32
+priv const SYNC_CREATE: u32 = 22215u32
+priv const SYNC_LIST: u32 = 22216u32
+priv const SYNC_REMOVE: u32 = 22217u32
+priv const WATCHERS_LIST: u32 = 22218u32
+priv const WATCHERS_REGISTER: u32 = 22219u32
+
 pub fn owns(route_id: u32) -> bool {
-    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||route_id==EVENTS_ROUTE||route_id==INBOX_EVENTS_ROUTE||(route_id>=LIST_BOARD_GRANTS&&route_id<=EXPLAIN_BOARD_GRANT)||(route_id>=LIST_SCHEMAS&&route_id<=CREATE_SCHEMA)
+    (route_id>=LIST_CHANNELS&&route_id<=TYPING_LIST)||route_id==EVENTS_ROUTE||route_id==INBOX_EVENTS_ROUTE||(route_id>=LIST_BOARD_GRANTS&&route_id<=EXPLAIN_BOARD_GRANT)||(route_id>=LIST_SCHEMAS&&route_id<=CREATE_SCHEMA)||(route_id>=SYNC_IMPORT&&route_id<=WATCHERS_REGISTER)
 }
 
 pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
@@ -107,6 +127,25 @@ pub fn routes(mut b: http.RouterBuilder) fails {http.RouteConflict} {
     add_route(mut b,.Get,"/workspaces/{workspace}/typing",TYPING_LIST,0u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/events",EVENTS_ROUTE,0u64)?
     add_route(mut b,.Get,"/workspaces/{workspace}/me/inbox/events",INBOX_EVENTS_ROUTE,0u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/sync/imports",SYNC_IMPORT,262144u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/sync/receipts",SYNC_RECEIPT,131072u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/sync/threads/{thread}",SYNC_THREAD,0u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/sync/find",SYNC_FIND,0u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/sync/copies",SYNC_COPIES,0u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/messages/{id}/sync",SYNC_MESSAGE,0u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/links",SYNC_LINKED,0u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/inbox/{key}",INBOX_LIST,0u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/inbox/{key}",INBOX_PUSH,262144u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/inbox/{key}/next",INBOX_NEXT,0u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/inbox/{key}/{id}/ack",INBOX_ACK,8192u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/sources/{key}/read",SOURCE_READ,0u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/sources/{key}/join",SOURCE_JOIN,16384u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/webhooks/{key}",WEBHOOK,1048576u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/syncs",SYNC_CREATE,131072u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/syncs",SYNC_LIST,0u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/syncs/{id}/remove",SYNC_REMOVE,8192u64)?
+    add_route(mut b,.Get,"/workspaces/{workspace}/watchers",WATCHERS_LIST,0u64)?
+    add_route(mut b,.Post,"/workspaces/{workspace}/watchers",WATCHERS_REGISTER,131072u64)?
 }
 
 priv fn add_route(mut b: http.RouterBuilder, method: http.Method, path: str, route_id: u32, max_bytes: u64) fails {http.RouteConflict} {

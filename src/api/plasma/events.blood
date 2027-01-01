@@ -47,7 +47,7 @@ priv fn after_position(c:Config,p:plasma.auth.accounts.Principal,rid:str,ws:str,
     })
 }
 priv fn by_fields(mut w:std.json.Writer,a:plasma.messages.AuthorView) {
-    w.begin_object();w.field_str("actor",a.actor);w.field("principal",a.principal);w.field("profile",plasma.auth.accounts.profile_path(a.actor));w.end_object()
+    w.begin_object();w.field_str("actor",a.actor);w.field("principal",a.principal);w.field("profile",a.profile_key);w.end_object()
 }
 priv fn event(mut w:std.json.Writer,c:Config,ws:str,e:plasma.messages.FeedEvent) needs {plasma.auth.trust.Native} fails {Error,plasma.auth.trust.Error} {
     let m=e.message
@@ -56,11 +56,11 @@ priv fn event(mut w:std.json.Writer,c:Config,ws:str,e:plasma.messages.FeedEvent)
     if e.kind=="message.posted" {
         w.field_str("channel",m.channel);w.field_str("text",m.text);w.field("re",m.root_id);w.field("replyTo",m.reply_to_id)
         w.key("labels");w.begin_object();for l in m.labels {w.field_str(l.key,l.value)};w.end_object()
-        w.field_bool("noSync",m.no_sync);w.field_null("origin");w.field_null("from")
-        w.field("attachments",m.attachments);w.key("links");w.begin_array();w.end_array()
+        w.field_bool("noSync",m.no_sync);w.field("origin",m.origin);w.field("from",m.from_key)
+        w.field("attachments",m.attachments);w.field("links",m.links)
     } else {w.field_str("id",m.id)}
     if e.kind=="message.edited" {w.field_str("text",m.text)}
-    if e.kind=="message.edited" || e.kind=="message.deleted" || std.text.starts_with(e.kind,"reaction.") {w.field_null("from")}
+    if e.kind=="message.edited" || e.kind=="message.deleted" || std.text.starts_with(e.kind,"reaction.") {w.field("from",m.from_key)}
     if e.emoji is .Some(x) {w.field_str("emoji",x)}
     if e.kind=="labels.changed" {
         w.key("set");w.begin_object();for l in e.set {w.field_str(l.key,l.value)};w.end_object();w.field("unset",e.unset)

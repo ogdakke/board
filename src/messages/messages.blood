@@ -11,6 +11,12 @@ pub enum PostTarget {
 }
 
 @derive(std.Json)
+pub struct ViaView {
+    pub name:str,
+    @std.Json(omit_empty) pub environment:Option<str>=.None,
+}
+
+@derive(std.Json)
 pub struct ActorView {
     pub id:str,
     pub kind:str,
@@ -18,6 +24,9 @@ pub struct ActorView {
     pub name:str,
     pub avatar:Option<str>,
     pub verified:bool,
+    @std.Json(omit_empty) pub platform:Option<str>=.None,
+    @std.Json(omit_empty) pub person:Option<str>=.None,
+    @std.Json(omit_empty) pub via:Option<ViaView>=.None,
 }
 
 @derive(std.Json)
@@ -25,7 +34,43 @@ pub struct AuthorView {
     pub actor:str,
     pub principal:Option<str>,
     pub profile:ActorView,
+    @std.Json(omit_empty) pub profile_key:Option<str>=.None,
 }
+
+@derive(std.Json)
+pub struct OriginView {
+    pub channel:Option<str>=.None,
+    pub thread:str,
+    pub subthread:Option<str>=.None,
+    pub message:str,
+    pub context:Option<str>=.None,
+}
+
+@derive(std.Json)
+pub struct LinkFileView {
+    pub name:str,
+    pub url:Option<str>,
+    @std.Json(omit_empty) pub attachment:Option<AttachmentView>=.None,
+}
+
+@derive(std.Json)
+pub struct LinkSnapshotView {
+    pub author:str,
+    pub text:str,
+    @std.Json(rename:"createdAt") pub created_at:Option<str>,
+    pub files:Vec<LinkFileView>,
+}
+
+@derive(std.Json)
+pub struct LinkView {
+    pub url:str,
+    pub message:Option<str>,
+    pub snapshot:Option<LinkSnapshotView>,
+    pub unavailable:Option<str>,
+}
+
+@derive(std.Json)
+pub struct UndeliveredView { pub target:str, pub error:str }
 
 @derive(std.Json)
 pub struct ReactionView {pub emoji:str,pub actor_id:str}
@@ -53,6 +98,10 @@ pub struct MessageView {
     pub edited_ms:Option<i64>,
     pub deleted:bool,
     pub no_sync:bool,
+    pub origin:Option<OriginView>,
+    pub from_key:Option<str>,
+    pub links:Vec<LinkView>,
+    pub undelivered:Vec<UndeliveredView>,
     pub revision:i64,
     pub version:i64,
 }
@@ -408,8 +457,28 @@ priv fn actor_view(a:plasma.db.sqlite.Actor) -> ActorView {
 priv fn view(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,m:plasma.db.sqlite.Message,budget:u64) -> MessageView needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
     let .Some(ch)=plasma.db.sqlite.channel(scope,m.channel_id)? else {fail Error.Corrupt}
     let .Some(actor)=plasma.db.sqlite.auth_actor(scope,m.actor_id)? else {fail Error.Corrupt}
-    let author=AuthorView {actor:m.actor_id.clone(),principal:if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()},profile:ActorView{id:actor.actor_id.clone(),kind:if actor.kind=="human" {"person"} else {actor.kind.clone()},handle:actor.handle.clone(),name:actor.display_name.clone(),avatar:actor.avatar.clone(),verified:true}}
-    MessageView{id:m.message_id.clone(),no_sync:plasma.db.sqlite.unsynced(scope,m.message_id)?,channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {plasma.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:if m.deleted {[]} else {project_structured(scope,m.text)?},text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,revision:m.revision,version:m.version}
+    let meta=plasma.db.sqlite.sync_message_meta(scope,m.message_id)?
+    let ext=plasma.db.sqlite.sync_external_actor_row(scope,m.actor_id)?
+    let no_sync=if meta is .Some(row) {row.no_sync || plasma.db.sqlite.unsynced(scope,m.message_id)?} else {plasma.db.sqlite.unsynced(scope,m.message_id)?}
+    let origin:Option<OriginView>=if meta is .Some(row) && row.origin_json is .Some(raw) {
+        .Some(try {std.json.decode<OriginView>(raw)?} catch {_=>fail Error.Corrupt})
+    } else {.None}
+    let from_key:Option<str>=if meta is .Some(row) {row.from_key.clone()} else {.None}
+    let links:Vec<LinkView>=if m.deleted {[]} else if meta is .Some(row) {
+        try {std.json.decode<Vec<LinkView>>(row.links_json)?} catch {_=>fail Error.Corrupt}
+    } else {[]}
+    let failures:Vec<UndeliveredView>=[]
+    for f in plasma.db.sqlite.sync_failures_for_message(scope,m.message_id)? {failures.push(UndeliveredView{target:f.target.clone(),error:f.error.clone()})}
+    let shown=if ext is .Some(e) {
+        ActorView{id:actor.actor_id.clone(),kind:"external",handle:e.handle.clone(),name:e.name.clone(),avatar:e.avatar.clone(),verified:true,platform:.Some(e.platform.clone()),person:e.person.clone(),via:.Some(ViaView{name:e.via_name.clone()})}
+    } else {
+        actor_view(actor.clone())
+    }
+    let principal:Option<str>=if ext is .Some(e) {.Some(e.principal_id.clone())} else if actor.kind=="human" {actor.user_id.clone()} else {m.on_behalf_of_user_id.clone()}
+    let profile_key:Option<str>=if ext is .Some(e) {.Some(e.external_id.clone())} else {plasma.auth.accounts.profile_path(m.actor_id.clone())}
+    let author=AuthorView {actor:m.actor_id.clone(),principal,profile:shown,profile_key:profile_key}
+    let blocks=if m.deleted || from_key.is_some() {[]} else {project_structured(scope,m.text)?}
+    MessageView{id:m.message_id.clone(),channel:ch.path.clone(),channel_id:ch.channel_id.clone(),thread_id:m.thread_id.clone(),root_id:m.root_id.clone(),reply_to_id:m.reply_to_id.clone(),actor_id:m.actor_id.clone(),author:author,reactions:reaction_views(scope,m,budget)?,task:try {plasma.tasks.project(scope,p,rid,m)?} catch {_=>fail Error.Corrupt},attachments:attachment_views(scope,m)?,labels:label_views(scope,m)?,blocks:blocks,text:if m.deleted {""} else {m.text.clone()},created_ms:m.created_ms,edited_ms:m.edited_ms,deleted:m.deleted,no_sync:no_sync,origin:origin,from_key:from_key,links:links,undelivered:failures,revision:m.revision,version:m.version}
 }
 
 priv fn page(scope:plasma.db.sqlite.Scope,p:plasma.auth.accounts.Principal,rid:str,rows:Vec<plasma.db.sqlite.Message>,budget:u64) -> Page needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {
