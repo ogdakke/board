@@ -68,8 +68,9 @@ class Intake(unittest.TestCase):
                 db.execute(statement, params)
     def add_app_profile(self,principal,name="Watcher"):
         path=name.lower();actor=principal+"+"+path
+        root_handle=self.sql("SELECT handle FROM actors WHERE actor_id=?",(principal,))[0][0]
         self.bulk_execute([
-            ("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",(actor,"agent",None,"pf_"+actor[-12:],name,None,True)),
+            ("INSERT INTO actors(actor_id,kind,user_id,handle,display_name,avatar,active) VALUES(?,?,?,?,?,?,?)",(actor,"agent",None,root_handle+"/"+path,name,None,True)),
             ("INSERT INTO workspace_profiles(workspace_id,actor_id,principal_id) VALUES(?,?,?)",(self.ws,actor,principal)),
         ])
         return actor
@@ -1261,8 +1262,9 @@ class Intake(unittest.TestCase):
         self.channel("inactive")
         owner_uid=self.sql("SELECT user_id FROM users LIMIT 1")[0][0]
         human_owner=self.sql("SELECT actor_id FROM actors WHERE user_id=? AND kind='human'",(owner_uid,))[0][0]
-        for cond in ("actor","client","owner"):
-            reader=self.make_reader("agent",owner_user=owner_uid);prof=self.add_app_profile(reader["actor"])
+        for cond in ("actor","client","owner","service"):
+            reader=self.make_reader("service") if cond=="service" else self.make_reader("agent",owner_user=owner_uid)
+            prof=self.add_app_profile(reader["actor"])
             self.switch(owner)
             root_a=self.req(posts,{"channel":"inactive","text":f"{cond} app root"})["message"]["id"]
             root_p=self.req(posts,{"channel":"inactive","text":f"{cond} profile root"})["message"]["id"]
@@ -1272,9 +1274,11 @@ class Intake(unittest.TestCase):
                 self.sql("UPDATE actors SET active=? WHERE actor_id=?",(False,reader["actor"]))
             elif cond=="client":
                 self.bulk_execute([("INSERT INTO mcp_oauth_clients(client_id,actor_id,display_name,redirect_uris_json,scopes_json,active) VALUES(?,?,?,?,?,?)",("client_"+secrets.token_hex(8),reader["actor"],"Disabled","[]","[]",False))])
-            else:
+            elif cond=="owner":
                 poster=self.member()
                 self.sql("UPDATE actors SET active=? WHERE actor_id=?",(False,human_owner))
+            else:
+                self.sql("UPDATE service_identities SET active=? WHERE workspace_id=? AND actor_id=?",(False,self.ws,reader["actor"]))
             self.switch(poster)
             self.req(posts,{"re":root_a,"text":f"hidden {cond} app reply"})
             self.req(posts,{"channel":"inactive","text":f"@[{reader['actor']}] hidden {cond} app mention"})
@@ -1284,7 +1288,8 @@ class Intake(unittest.TestCase):
             self.assertEqual(self.pending_count(prof),0,(cond,"profile",self.pending_count(prof)))
             if cond=="actor": self.sql("UPDATE actors SET active=? WHERE actor_id=?",(True,reader["actor"]))
             elif cond=="client": self.sql("DELETE FROM mcp_oauth_clients WHERE actor_id=?",(reader["actor"],))
-            else: self.sql("UPDATE actors SET active=? WHERE actor_id=?",(True,human_owner))
+            elif cond=="owner": self.sql("UPDATE actors SET active=? WHERE actor_id=?",(True,human_owner))
+            else: self.sql("UPDATE service_identities SET active=? WHERE workspace_id=? AND actor_id=?",(True,self.ws,reader["actor"]))
 
     def test_intake2b_hidden_visibility_rechecked_on_read(self):
         # While a restricted channel is unreadable, hidden arrivals are not
@@ -1296,8 +1301,12 @@ class Intake(unittest.TestCase):
         ch=self.sql("SELECT channel_id FROM channels WHERE workspace_id=? AND path=?",(self.ws,"secret"))[0][0]
         self.sql("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND channel_id=?",(self.ws,ch))
         self.sql("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,ch,owner[2]))
-        reader=self.make_reader("agent")
+        member=self.member();mid=member[2]
+        member_uid=self.sql("SELECT user_id FROM actors WHERE actor_id=? AND kind='human'",(mid,))[0][0]
         self.switch(owner)
+        reader=self.make_reader("agent",owner_user=member_uid)
+        # Agent-owned-by-member: the member has no ACL on the restricted channel,
+        # so the agent is hidden even though the workspace owner can post.
         root=self.req(posts,{"channel":"secret","text":"restricted root"})["message"]["id"]
         self.follow_thread(reader["actor"],root)
         hidden_reply=self.req(posts,{"re":root,"text":"restricted hidden reply"})
@@ -1310,9 +1319,8 @@ class Intake(unittest.TestCase):
         self.assertEqual(body["items"],[]);self.assertEqual(body["unread"],0)
         self.assertEqual(self.pending_count(reader["actor"]),0)
         self.assertEqual(self.sql("SELECT count(*) FROM events WHERE kind='inbox.item' AND subject_id=?",(hidden_mention,))[0][0],0)
-        # Add the ACL; old hidden arrivals remain passed over.
-        human=self.sql("SELECT actor_id FROM actors WHERE user_id=(SELECT user_id FROM users LIMIT 1) AND kind='human'")[0][0]
-        self.sql("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,ch,human))
+        # Add the ACL for the agent's owner human; old hidden arrivals remain passed over.
+        self.sql("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)",(self.ws,ch,mid))
         raw2=self.call("inbox_page",workspace=self.ws,token=reader["token"],audience=reader["audience"],limit=50,prepare=True)
         self.assertEqual(raw2["status"],200,raw2)
         body2=json.loads(raw2["body"])

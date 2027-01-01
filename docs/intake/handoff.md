@@ -220,11 +220,11 @@ main `1461e05` normally before the local preflight and push):
 # Intake candidate 2b — parked hidden delivery
 
 Branch `swarm/candidate-intake-2b` is stacked on `swarm/candidate-intake-2a`
-(including its review fixes, including reuse of `inbox_rows_filtered` and the
-bulk root-label page query). It adds only parked hidden delivery and the
-review fixes; the page window and snooze limit stay in 2a. The branch merges
-main `eb1074a`, `852bce7` and `1461e05` normally before final local preflight
-and push.
+and now also contains intake-3's shared inbox page/CLI/MCP alignment. It
+merges main and the final batch-2 commits normally, including
+`4f2337eb60c762fbf161fac0217bae2158e07dc4` and the batch-2 Atlas fixture
+typing fix `308918b2694074f592b76d7fd15a4f538b64ffbc`, plus intake-3
+`11eed1a97a943849e2b052f59b4ca26f951f102a`; no force push.
 
 Design (no schema migration):
 
@@ -247,37 +247,93 @@ Design (no schema migration):
 - Browser/MCP inbox, follow, add and events routes call `inbox_prepare`.
 - Comment/code agreement: parked rows are version `1`, not `0`.
 
+Pending-recipient review fixes:
+
+- `pending_recipient` resolves a profile once through its persisted
+  `workspace_profiles` principal/path pair and then applies the same
+  `pending_principal_rule` to direct actors and profile principals alike.
+  Active human principals require an active user and active membership;
+  the prior `315f27c` path rejected human principals and left human-owned
+  profiles unparked. Active app/service principals use `pending_app_bound`.
+- `pending_app_bound` now makes two non-correlated join checks (bsqlite
+  rejects the nested correlated owner lookups): a service delegation bound
+  by an active `service_identities` row, and an owner delegation bound by an
+  active membership, active user and active human owner actor. If OAuth
+  client rows exist for the actor, at least one client must be active.
+  Inactive actors/users/memberships/owner humans/service identities and
+  disabled clients are excluded.
+- Revoked or expired delegations still count as the workspace binding of an
+  active app when its actor, owner/membership/user and (if any) OAuth client
+  are active. Hidden arrivals therefore park while **all** delegations are
+  revoked or expired and promote when a live grant returns. The follower
+  candidate set now includes all workspace delegation rows (not only
+  `revoked_ms IS NULL`), so a revoked/expired app actor's followed-thread
+  replies also park; current readability still controls delivery and
+  pending eligibility still controls parking.
+- Board justification/citation (pinned `packages/board` commit
+  `4909290067f3c647939959e795be4f6fce93d401`):
+  `packages/board/test/inbox.test.ts:204-225` keeps a followed thread's
+  hidden reply and mention while its reader is out and finds both after
+  access is restored; `packages/board/test/inbox.test.ts:265-291` revokes
+  the reader's only grant while hidden arrivals are written, shows they are
+  passed over only if the reader looks while denied, and otherwise are
+  found again when a later grant lets them in. The adapted 2B tests below
+  cover the parking/restore half without a held long-poll wait.
+- Visibility is rechecked on read: `test_intake2b_hidden_visibility_rechecked_on_read`
+  hides an agent owned by an ungranted member on a restricted channel,
+  verifies hidden reply+mention shadows exist, then reads while denied and
+  confirms no items/unread/events and shadows are gone; after adding the
+  owner's channel ACL, old arrivals stay passed over and only a new reply
+  arrives.
+
 Added probes/evidence:
 
 - `tests/intake/test_native.py` adds parked-restore post, task-news, manual
   add, and lost-arrival-on-existing-item tests (both DBs), alongside the
   Board inbox parity cases and ledger `docs/intake/board-inbox-ledger.md`.
+  New 2B review tests cover:
+  `test_intake2b_human_profile_parked_and_not_inactive` (human profile
+  parks; inactive user/membership/human actor do not),
+  `test_intake2b_app_actor_and_profile_parked_on_revoked_or_expired_delegation`
+  (app actor and app profile park followed replies and mentions with all
+  delegations revoked or expired; both restore after the grant is live),
+  `test_intake2b_app_actor_and_profile_not_parked_when_inactive` (inactive
+  actor, disabled OAuth client, inactive owner human actor and inactive
+  service identity do not park the actor or its profile), and
+  `test_intake2b_hidden_visibility_rechecked_on_read` (denied read passes
+  shadows over with no event leak; restored ACL delivers only new posts).
 - `tests/intake/rollback_probe.py` drives a main `92712d8` fixture on the
   same SQLite/PostgreSQL database after the new binary writes parked rows,
   proving the old binary posts, lists and marks without decode failure.
 - `tests/intake/prepare_cost.py` measures inbox throughput with concurrent
-  posting and request latency against a held write lock; results are recorded
-  below.
+  posting and request latency against a held write lock; results are
+  recorded below.
 
-Verification evidence for candidate 2b (intake artifact built on merged
-`eb1074a` before the later main merges; final branch merges main `1461e05`
-before the final local preflight and push):
+Verification evidence for candidate 2b on the current review-fix commit
+(fixture rebuilt from the merged branch with `tests/intake/run.sh`):
 
-- Locked build/check/lint passed (`1` tracked unfinished integration port, no
-  other warnings/errors); artifact
-  `/home/dw/plasma-build/out/intake-cand2b/intake`, sha256
-  `8e5c42b4200f390743615e199f7062248ab2526010fff2f9c9448e4163b33302`.
-- SQLite Intake 18/18 (58.8s), SQLite H1 7/7 (17.8s), PostgreSQL 18.7 Intake
-  18/18 (107.8s), including the new parked-restore post/task-news/manual-add
-  and lost-arrival tests plus all Board inbox parity cases.
-- Rollback probe (`tests/intake/rollback_probe.py`): new binary `8e5c42...`
-  wrote parked shadow rows; main `92712d8` fixture (sha256
+- Fixture artifact sha256
+  `812983dec2b827dbfa08f290c7feea6bee9ff4784a30c55f7ff7c86c63bc4930`;
+  `blood --frozen check --all-errors` passed during the fixture build.
+- SQLite `tests/intake/test_native.py`: **26/26 passed** (101.6s), including
+  all four new 2B review tests above plus the batch-vs-single restricted ACL,
+  inactive/missing human, narrowed caller and 500-limit/1000-distinct-ID
+  parity tests.
+- PostgreSQL 18.7 TLS/SCRAM `tests/intake/pg_native.py`: **26/26 passed**
+  (201.4s), the same full suite on the disposable native PostgreSQL cluster.
+- Prior rollback probe (pending shadow-row schema/encoding is unchanged by
+  these review fixes; run on the earlier `eb1074a` artifact sha
+  `8e5c42b4200f390743615e199f7062248ab2526010fff2f9c9448e4163b33302`):
+  the new binary wrote parked shadow rows; main `92712d8` fixture (sha256
   `06b3e4543d02cb21dc193cdece7c06df66c38916b4137c157e598bbcd00037ad`)
   then posted, listed and marked on the same database, and the new binary
   read again: SQLite OK (2.8s) and PostgreSQL 18.7 OK (4.9s).
 - PostgreSQL workspace-lock probe (same `stream_heads FOR UPDATE` held till
   request completion): old eager prepare waited 3596.9ms and hit 503 lock
   timeout; read-first prepare returned 101.4ms with 200.
+- Final priority-5 local preflight and lint gate run on the final committed
+  branch before push; no hosted dispatch is made by Intake.
+
 
 Cost evidence (artifact built on merged `eb1074a`; before is the eager-write
 candidate-2 artifact at `2468fd3`):
@@ -302,6 +358,5 @@ candidate-2 artifact at `2468fd3`):
 - `tests/intake/prepare_cost.py` now holds only `stream_heads` for its
   PostgreSQL lock probe; holding `auth_clock` was removed because browser
   authentication takes that global lock before every cookie request in both
-  binaries. The final branch merges main `1461e05` (SSE) normally; local
-  preflight on the final commit is required before the one hosted dispatch.
-
+  binaries. Local final preflight on the final commit is required before the
+  one hosted dispatch.
