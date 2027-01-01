@@ -83,7 +83,9 @@ def main():
         r = run("missing-board", ["whoami", "--json"], expect=2)
         doc = json.loads(r.stderr.strip())
         assert doc["reason"] == "missing_scope" and doc["status"] == "action_required", doc
-        assert doc["next"][0]["argv"] == ["plasma", "whoami", "--help"], doc
+        assert doc["message"] == "No board to use. Nothing sets one, and this directory isn't in a Vercel project.", doc
+        assert doc["next"][0]["argv"] == ["plasma", "whoami", "--json", "--scope", "<TEAM>"], doc
+        assert doc["next"][1]["argv"] == ["plasma", "whoami", "--json", "--url", "<URL>"], doc
     check("board/profile validation before any network", profile_validation)
 
     def bare_mentions_warning():

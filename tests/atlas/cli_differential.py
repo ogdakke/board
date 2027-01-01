@@ -323,6 +323,12 @@ def main():
     ap.add_argument("--node", default="node")
     ap.add_argument("--scratch", type=pathlib.Path)
     ap.add_argument("--report", type=pathlib.Path)
+    ap.add_argument(
+        "--classification",
+        type=pathlib.Path,
+        default=REPO / "tests/atlas/cli_differential_classification.json",
+        help="JSON list of mismatch case ids classified as expected/owned elsewhere",
+    )
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--filter", default="")
     a = ap.parse_args()
@@ -388,6 +394,12 @@ def main():
             "matched": sum(r["same"] for r in subset),
             "different": sum(not r["same"] for r in subset),
         }
+    classification_path = a.classification.resolve()
+    classification = json.loads(classification_path.read_text())
+    classified = classification["cases"]
+    diff_ids = {row["id"] for row in diffs}
+    unclassified = [row for row in diffs if row["id"] not in classified]
+    stale = sorted(case for case in classified if case not in diff_ids)
     report = {
         "reference": str(reference),
         "binary": str(binary),
@@ -395,13 +407,19 @@ def main():
         "total": len(rows),
         "matched": len(matches),
         "different": len(diffs),
+        "classified": len(diffs) - len(unclassified),
+        "unclassified": len(unclassified),
         "byKind": by_kind,
+        "classificationFile": str(classification_path),
+        "unclassifiedCases": [row["id"] for row in unclassified],
+        "staleClassifications": stale,
         "differences": diffs,
     }
     if a.report:
         a.report.parent.mkdir(parents=True, exist_ok=True)
         a.report.write_text(json.dumps(report, indent=2) + "\n")
     print(f"serverless differential: {len(matches)}/{len(rows)} probes match after CLI prefix normalization")
+    print(f"differences: {len(diffs)} ({len(diffs)-len(unclassified)} classified, {len(unclassified)} unclassified)")
     print("by kind: " + json.dumps(by_kind, sort_keys=True))
     for row in diffs:
         def brief(side):
@@ -414,6 +432,12 @@ def main():
         print(f"DIFF {row['id']} argv={row['argv']}")
         print(f"  ref:  {brief(row['reference'])}")
         print(f"  plas: {brief(row['plasma'])}")
+    for row in unclassified:
+        print(f"UNCLASSIFIED DIFF {row['id']} argv={row['argv']}")
+    if stale:
+        print("stale classifications (no current mismatch): " + ", ".join(stale))
+    if unclassified:
+        raise SystemExit(f"{len(unclassified)} unclassified mismatch(es); classify or fix them before accepting the differential")
 
 
 if __name__ == "__main__":

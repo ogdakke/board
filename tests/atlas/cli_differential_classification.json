@@ -1,0 +1,350 @@
+{
+  "source": "vercel/board 4909290067f3c647939959e795be4f6fce93d401; atlas-5 serverless differential classification",
+  "cases": {
+    "help|whoami": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox add": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox remove": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox mark": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox snooze": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox unsnooze": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox follow": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox unfollow": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|inbox follows": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|grants": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|grants list": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|grants create": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|grants update": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|grants explain": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|grants revoke": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|list": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "bad|list|--as": {
+      "cause": "command_owned_by_another_lane",
+      "detail": "`list` not available in this version (self-host board-list mapping)",
+      "owner": "Keyring/Sol"
+    },
+    "help|channels": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|channels list": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|channels create": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|channels rename": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|schemas": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|schemas list": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|schemas inspect": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|schemas create": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|actors": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|read": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|post": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|reply": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|schedule": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|schedule cancel": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "bad|schedule cancel|in": {
+      "cause": "command_owned_by_another_lane",
+      "detail": "`schedule cancel` under the unavailable `schedule` command",
+      "owner": "Beacon"
+    },
+    "help|schedules": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "bad|schedules|by": {
+      "cause": "command_owned_by_another_lane",
+      "detail": "`schedules` not available in this version",
+      "owner": "Beacon"
+    },
+    "help|edit": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|delete": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|react": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|label": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|typing": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|typing list": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|sync": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|sync remove": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|syncs": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "bad|syncs|--as": {
+      "cause": "command_owned_by_another_lane",
+      "detail": "`syncs` not available in this version",
+      "owner": "Bridge"
+    },
+    "help|sources": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "bad|sources|--as": {
+      "cause": "command_owned_by_another_lane",
+      "detail": "`sources` not available in this version",
+      "owner": "Bridge"
+    },
+    "help|sources read": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|sources events": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|sources join": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|download": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|conformance": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks create": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks claim": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks run": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks renew": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks release": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks complete": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks fail": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks block": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks unblock": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks reopen": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks assign": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks needs": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tasks cancel": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|tail": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "help|wait": {
+      "cause": "availability_wording_or_listing",
+      "detail": "per-command availability suffix",
+      "owner": "Atlas"
+    },
+    "bad|help|--as": {
+      "cause": "availability_wording_or_listing",
+      "detail": "root help availability listing",
+      "owner": "Atlas"
+    }
+  }
+}

@@ -803,6 +803,22 @@ priv fn bbearer_unavailable()->BFailure {
 priv fn bnot_available(cmd: str)->BFailure {
     bf_class("usage","not_available","plasma ${cmd} is not available in this version.")
 }
+priv fn bcontext_rerun(typed: Vec<str>, extra: Vec<str>)->Vec<str> {
+    let out: Vec<str>=Vec.new()
+    out.push("plasma")
+    let dash=-1i64
+    for i in 0u64..typed.len() {
+        if typed[i]=="--" { dash=i.to_i64(); break }
+    }
+    let before=if dash>=0i64 { dash.to_u64() } else { typed.len() }
+    for i in 0u64..before { out.push(typed[i].clone()) }
+    for x in extra { out.push(x.clone()) }
+    if dash>=0i64 {
+        for i in dash.to_u64()..typed.len() { out.push(typed[i].clone()) }
+    }
+    out
+}
+
 priv fn bcontext(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails {BFailure} {
     let json=bflag_bool(flags,"json")
     let profile=bprofile_header(flags)?
@@ -829,8 +845,12 @@ priv fn bcontext(typed: Vec<str>, flags: BFlags)->BCtx needs {std.sys.Env} fails
     let env_url=benv("BOARD_URL")
     let url: Option<str> = if url_flag is .Some(u) { .Some(u) } else if env_url!="" { .Some(env_url) } else { .None }
     if url.is_none() {
-        let f=bf_class("missing_input", "missing_scope", "No board to use. Pass --url or set BOARD_URL.")
+        let f=bf_class("missing_input", "missing_scope", "No board to use. Nothing sets one, and this directory isn't in a Vercel project.")
         f.action_required=true
+        let scope_extra: Vec<str>=Vec.new(); scope_extra.push("--scope"); scope_extra.push("<TEAM>")
+        let url_extra: Vec<str>=Vec.new(); url_extra.push("--url"); url_extra.push("<URL>")
+        f.next_why.push("Use a team's board"); f.next_cmd.push(bcontext_rerun(typed.clone(),scope_extra))
+        f.next_why.push("Or a board at a URL"); f.next_cmd.push(bcontext_rerun(typed.clone(),url_extra))
         fail f
     }
     let token=benv("BOARD_TOKEN")

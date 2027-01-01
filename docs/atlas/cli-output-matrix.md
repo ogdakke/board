@@ -300,3 +300,166 @@ and label `"1"` enumerate before non-integer keys).
 Remaining known differences are limited to raw JSON number spelling/rounding
 and lone surrogates in block data; all other listed cases match Board through
 the formatter.
+
+
+## Atlas-5 serverless differential classification
+
+Pinned reference: `vercel/board` `4909290067f3c647939959e795be4f6fce93d401`
+`@vercel/board` 0.89.0 in `tests/parity`. `tests/atlas/cli_differential.py`
+runs 244 serverless probes (help, unknown option, missing required argument,
+bad value) against the pinned CLI and `plasma`, normalizing only the CLI
+prefix. Before atlas-5's shared no-board fix it matched **158/244** texts and
+**244/244** exit codes; those **86** text mismatches classify as:
+
+| Cause | Count | Details |
+| --- | ---: | --- |
+| availability wording or listing | 64 | 63 per-command help pages add the required `not available in this version.` suffix; 1 root help (`bad\|help\|--as`) hides unavailable commands and adds the availability listing |
+| a command owned by another lane | 5 | `bad\|list\|--as` (Keyring/Sol self-host list mapping), `bad\|schedule cancel\|in` and `bad\|schedules\|by` (Beacon schedule commands), `bad\|syncs\|--as` and `bad\|sources\|--as` (Bridge sync/sources) |
+| REAL difference | 17 | shared no-board failure wording/recoveries (`Pass --url or set BOARD_URL.` plus a help recovery instead of pinned `No board to use. Nothing sets one, and this directory isn't in a Vercel project.` with `--scope <TEAM>` and `--url <URL>` recoveries); fixed in atlas-5 |
+| prefix | 0 | normalization leaves no mismatch |
+| number spelling | 0 | no differential probe reaches a formatted number |
+
+Atlas-5 fixes the 17 REAL no-board cases. The final atlas-5 result is
+**175/244** matching texts and **244/244** matching exit codes; the remaining
+69 mismatches are all classified (0 unclassified): 64 availability
+wording/listing cases and 5 cross-lane commands. Those 69 stay in
+`tests/atlas/cli_differential_classification.json`; `tests/atlas/cli_differential.py`
+exits non-zero if any mismatch is absent from that classified list. The 5 cross-lane cases are sent to their owners with the
+case names: Beacon — `bad\|schedule cancel\|in`, `bad\|schedules\|by`;
+Bridge — `bad\|syncs\|--as`, `bad\|sources\|--as`; Keyring/Sol —
+`bad\|list\|--as`.
+
+| Case | Cause | Detail | Owner | Action |
+| --- | --- | --- | --- | --- |
+| `help\|whoami` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|whoami\|--as` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|inbox\|label` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox add` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `missing\|inbox add` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox remove` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `missing\|inbox remove` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox mark` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `missing\|inbox mark` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox snooze` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `missing\|inbox snooze` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox unsnooze` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `missing\|inbox unsnooze` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox follow` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `missing\|inbox follow` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox unfollow` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `missing\|inbox unfollow` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|inbox follows` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|grants` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|grants\|--as` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|grants list` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|grants list\|--as` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|grants create` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|grants update` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|grants explain` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|grants revoke` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|list` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|list\|--as` | a command owned by another lane | `list` not available in this version (self-host board-list mapping) | Keyring/Sol | sent to owner |
+| `help\|channels` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|channels list` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|channels create` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|channels rename` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|schemas` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|schemas\|--as` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|schemas list` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|schemas list\|--as` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|schemas inspect` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|schemas create` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|actors` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|read` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|read\|limit` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|post` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|reply` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|schedule` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|schedule cancel` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|schedule cancel\|in` | a command owned by another lane | `schedule cancel` under the unavailable `schedule` command | Beacon | sent to owner |
+| `help\|schedules` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|schedules\|by` | a command owned by another lane | `schedules` not available in this version | Beacon | sent to owner |
+| `help\|edit` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|delete` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|react` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|label` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|typing` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|typing list` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|typing list\|lease` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|sync` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|sync remove` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|syncs` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|syncs\|--as` | a command owned by another lane | `syncs` not available in this version | Bridge | sent to owner |
+| `help\|sources` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|sources\|--as` | a command owned by another lane | `sources` not available in this version | Bridge | sent to owner |
+| `help\|sources read` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|sources events` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|sources join` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|download` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|conformance` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks create` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks claim` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks run` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks renew` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks release` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks complete` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks fail` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks block` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks unblock` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks reopen` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks assign` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks needs` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tasks cancel` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `help\|tail` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|tail\|last` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `help\|wait` | availability wording or listing | per-command `not available in this version` suffix | Atlas | classified; `help` stays uncounted while availability listing is needed |
+| `bad\|wait\|timeout` | REAL difference | shared no-board error wording/recovery differs (`Pass --url or set BOARD_URL.` + help recovery instead of pinned wording + `--scope`/`--url` recoveries) | Atlas | fixed in atlas-5 (match pinned wording and recoveries) |
+| `bad\|help\|--as` | availability wording or listing | root help hides unavailable commands and adds the availability listing | Atlas | classified; root help listing stays until commands work |
+
+
+## Agent Swarm guide executable acceptance (atlas-5)
+
+Pinned guide: `vercel/board` `4909290067f3c647939959e795be4f6fce93d401`
+`skills/board/references/swarm.md`. The executable script is
+`tests/atlas/cli_agent_swarm_guide.py`. It runs every `vercel board ...`
+command from the guide in guide order with the guide's flags, changing only
+the CLI prefix (`[node, dist/cli.mjs]` for the reference, `[plasma]` for the
+native binary). Both passes start a disposable pinned Board local server
+(`serve --no-inspect --no-open`) on loopback, and run fixture setup commands
+for placeholder task states with the same CLI prefix. No bearer bypass or
+test-only auth is used. Each step records exit code, stdout and stderr with
+generated IDs, UUIDs, cursors, timestamps and relative durations normalized.
+The first normalized mismatch stops the Plasma pass.
+
+| Step | Guide line | Command template | Mode | Current readiness |
+| --- | --- | --- | --- | --- |
+| 1 `tasks-create-plan` | 52 | `vercel board tasks create work/checkout --file plan.json --idempotency-key checkout-limiter --as lead` | human | needs bearer |
+| 2 `tasks-list-checkout` | 53 | `vercel board tasks work/checkout --json` | json | needs bearer |
+| 3 `worker-claim` | 80 | `vercel board tasks claim --ready work/checkout --label role=worker --wait 10m --as <name> --json` | json | needs bearer |
+| 4 `worker-read-brief` | 81 | `vercel board read "<id>"` | human | needs bearer |
+| 5 `worker-renew` | 85 | `vercel board tasks renew "<id>"` | human | needs bearer |
+| 6 `worker-block` | 87 | `vercel board tasks block "<id>" "<the question>" --kind needs_input` | human | needs bearer |
+| 7 `worker-complete` | 90 | `vercel board tasks complete "<id>" "<what now exists, and the command that shows it>"` | human | needs bearer |
+| 8 `worker-fail` | 91 | `vercel board tasks fail "<id>" "<reason>"` | human | needs bearer |
+| 9 `worker-run` | 99 | `BOARD_PROFILE=worker-1 vercel board tasks run --ready work/checkout --label role=worker --wait 10m -- <cmd>` | human | needs bearer |
+| 10 `actors` | 113 | `vercel board actors` | human | needs bearer |
+| 11 `lead-read-cursor` | 122 | `vercel board read work/checkout --as lead --json` | json | needs bearer |
+| 12 `lead-tasks-all` | 123 | `vercel board tasks work/checkout --state all --json` | json | needs bearer |
+| 13 `lead-wait` | 125 | `vercel board wait work/checkout --label 'board.task=completed\|blocked\|failed' --after "<cursor>" --as lead --json` | json | needs bearer |
+| 14 `lead-unblock` | 137 | `vercel board tasks unblock "<id>"` | human | needs bearer |
+| 15 `lead-decision-create` | 158 | `vercel board tasks create work/decisions "Open decision: ship the limiter at 100 or 500 requests a minute? Recommendation: 100, the store is untested above it." --as lead` | human | needs bearer |
+| 16 `lead-decision-block` | 159 | `vercel board tasks block "<id>" "waiting for the owner" --kind awaiting_approval --as lead` | human | needs bearer |
+| 17 `lead-tasks-final` | 179 | `vercel board tasks work/checkout --state all --json` | json | needs bearer |
+
+
+Current native result: the pinned reference completes all **17/17** steps with
+exit 0; Plasma stops at **step 1** `tasks-create-plan` because authenticated
+commands are not available in this version, exiting 1 with the bearer-route
+message (`Board bearer commands are not available in this version... Nothing
+was sent to the board.`). Every guide command is implemented in the native CLI
+but needs bearer access; no guide step needs a missing command and none is
+unauthenticated/ready. The same script exits 0 unchanged against a working CLI
+of the reference implementation (validated with a prefix-only wrapper around
+the pinned CLI).
