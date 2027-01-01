@@ -14,7 +14,14 @@ pub struct Limits {
     pub max_header_bytes: u64 = 32_768u64,
     pub request_ms: u64 = 30_000u64,
     pub stream_idle_ms: u64 = 60_000u64,
+    // Ordinary browser-usable connection pool. The aggregate decoded request
+    // body budget is reserved per request in Control.try_reserve_body, not per
+    // connection. Browser event streams have their own bounded allowance, plus
+    // a small headroom so overload is answered by the application (429/503 +
+    // Retry-After) instead of an accept-cap reset.
     pub max_connections: u64 = 16u64,
+    pub max_stream_connections: u64 = 0u64,
+    pub connection_headroom: u64 = 0u64,
     pub max_operations: u64 = 8u64,
     pub readiness_max_age_ms: u64 = 20_000u64,
 }
@@ -30,6 +37,9 @@ pub fn Limits.valid(l: Limits) -> bool {
     l.request_ms >= 1_000u64 && l.request_ms <= 300_000u64 &&
     l.stream_idle_ms >= 5_000u64 && l.stream_idle_ms <= 3_600_000u64 &&
     l.max_connections > 0u64 && l.max_connections <= 256u64 &&
+    l.max_stream_connections <= 128u64 &&
+    l.connection_headroom <= 32u64 &&
+    l.max_connections + l.max_stream_connections + l.connection_headroom <= 256u64 &&
     l.max_operations > 0u64 && l.max_operations <= l.max_connections &&
     l.readiness_max_age_ms > 0u64 && l.readiness_max_age_ms <= 20_000u64
 }
@@ -38,7 +48,7 @@ pub fn Limits.native(l: Limits) -> http.ServerConfig fails { LimitError } {
     if !l.valid() { fail LimitError.Invalid }
     http.ServerConfig {
         addr: l.bind, port: l.port, reuseport: false,
-        max_conns: l.max_connections,
+        max_conns: l.max_connections + l.max_stream_connections + l.connection_headroom,
         tick_ms: .Some(100u64),
         drain_ms: l.shutdown_ms,
         config: http.Config {
@@ -434,7 +444,10 @@ pub layer Gate(control: Control, handle: http.ServerHandle, request_timeout_ns: 
 
     fn pull(meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
         // Producer receives the close callback even when this gate aborts.
-        if !handle.is_ready() || !control.ready() { return .Abort }
+        // Dependency readiness is not checked here: an active stream must get
+        // its documented closed frame (for example unavailable) from its own
+        // producer before ending, never an abrupt connection reset/EOF.
+        if !handle.is_ready() { return .Abort }
         let before = out.len()
         let step = http.Exchange.pull(meta, flight, mut out)
         if out.len() > before + 65_536u64 { return .Abort }
@@ -501,4 +514,18 @@ pub fn supervise(c: Control, h: http.ServerHandle, watcher: std.sys.SignalWatche
             },
         }
     }
+}
+
+test "native server write timeout preserves configured stream idle" {
+    assert try {
+        let s = Limits.native(Limits { stream_idle_ms: 60_000u64 })?
+        s.config.write_ms == 60_000u64
+    } catch { LimitError.Invalid => false }
+}
+
+test "native server connection cap includes separate stream allowance and headroom" {
+    assert try {
+        let s = Limits.native(Limits { max_connections: 16u64, max_stream_connections: 16u64, connection_headroom: 8u64 })?
+        s.max_conns == 40u64
+    } catch { LimitError.Invalid => false }
 }
