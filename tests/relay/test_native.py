@@ -6,7 +6,7 @@ fixture only. No production writes or credentials. Covers channels, message
 writes/idempotency, tombstones, reactions, labels, pagination, typing and wire
 projection gaps found against vercel/board 4909290067f3c647939959e795be4f6fce93d401.
 """
-import argparse, hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, hashlib, json, os, secrets, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -950,7 +950,7 @@ def suite(owner, base, port, connection, pg):
     # A non-member and a removed member get the same 404 channel_not_found on
     # channel pages and labeled threads; workspace.read is consumed outside the
     # channel refusal catch, matching the old binary on both databases.
-    nonmember, nonmember_id = enroll("intruder", "intruder@example.invalid", "member")
+    nonmember, nonmember_id = enroll("link", "new@example.invalid", "member")
     with connection() as (db, mark):
         member_user = db.execute(f"SELECT user_id FROM actors WHERE actor_id={mark}", (member_id,)).fetchone()[0]
         nonmember_user = db.execute(f"SELECT user_id FROM actors WHERE actor_id={mark}", (nonmember_id,)).fetchone()[0]
