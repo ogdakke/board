@@ -506,6 +506,7 @@
         "^src/contracts/runtime/",
         "^src/runtime/config\\.blood$",
         "^tests/coordinator/migrate_cli\\.py$",
+        "^tests/relay/test_sqlite_safety\\.py$",
         "^tests/d[0-9]/",
         "^src/runtime/config/",
         "^src/runtime/pg_config\\.blood$"
@@ -538,6 +539,11 @@
         [
           "{python}",
           "tests/coordinator/migrate_cli.py",
+          "{binary}"
+        ],
+        [
+          "{python}",
+          "tests/relay/test_sqlite_safety.py",
           "{binary}"
         ]
       ],
@@ -720,6 +726,7 @@
         "^src/[^/]+\\.blood$",
         "^tests/queue/",
         "^tests/intake/",
+        "^tests/relay/test_sqlite_safety\\.py$",
         "^src/runtime/",
         "^src/api/",
         "^tests/m4/"
@@ -748,6 +755,11 @@
           "{scratch}",
           "--only",
           "sqlite-local"
+        ],
+        [
+          "{python}",
+          "tests/relay/test_sqlite_safety.py",
+          "{binary}"
         ],
         {
           "argv": [
