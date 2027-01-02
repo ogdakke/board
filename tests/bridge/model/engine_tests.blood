@@ -1,0 +1,114 @@
+namespace plasma.sync
+
+// Pure engine queue/retry/failure/crash decisions. Board citations:
+// engine.ts intake/applyIncoming/delivery, registered.ts retryDelay/lease/ack,
+// attempts.ts afterRetry, watch-run.ts, server/a2.ts inboxPush/inboxAck.
+
+priv fn et_claim_id(st:EngineState,key:str,now:i64,tok:str)->(EngineState,str,str) {
+    let (s2,handed)=engine_inbox_claim(st,key,now,tok)
+    if handed.len()==0u64 {return (s2,"","".clone())}
+    let first=handed.get(0u64)??("".clone(),"".clone())
+    (s2,first.0,first.1)
+}
+priv fn et_item(st:EngineState,id:str)->EInbox {
+    for it in st.inbox {if it.id==id {return it.clone()}}
+    EInbox{id:"",dedupe:"",key:"",lane:"",attempts:0u64,lease_token:.None,lease_until:0i64,retry_at:0i64,status:"",error:.None}
+}
+
+test "engine derived id matches Board derivedId for inbound delivery" {
+    assert engine_derived_id("board-inbound","d1","0")=="c52b8c0a-918b-8faf-96fe-e77673f11961"
+}
+
+test "engine intake rejects foreign locations, ignores unrouted, dedups delivery id" {
+    let st=engine_empty()
+    let (st1,dec1)=engine_intake(st.clone(),"slack","d1","slack:C1","slack:C1:100",.None,true,false)
+    match dec1 {
+        .Accepted(id)=>assert id=="slack\u{1f}d1",
+        _=>assert false,
+    }
+    let (st2,dec2)=engine_intake(st1.clone(),"slack","d1","slack:C1","slack:C1:100",.None,true,false)
+    match dec2 {.Duplicate=>{}, _=>assert false}
+    assert st2.inbox.len()==1u64
+    let (_,dec3)=engine_intake(st2.clone(),"slack","d2","slack:C1","slack:C1:200",.None,false,false)
+    match dec3 {.Ignore=>{}, _=>assert false}
+    let (_,dec4)=engine_intake(st2.clone(),"slack","d3","git:C1","git:C1:1",.None,true,false)
+    match dec4 {
+        .Refuse(r)=>assert r=="provider locations must belong to sync entry",
+        _=>assert false,
+    }
+    assert st2.inbox.len()==1u64
+}
+
+test "engine inbox leases per lane, retries with capped backoff, and fails at 5" {
+    let st=engine_empty()
+    let (st,_)=engine_intake(st,"slack","d1","slack:C1","slack:C1:100",.None,true,false)
+    let (st,_)=engine_intake(st,"slack","d2","slack:C1","slack:C1:200",.None,true,false)
+    let (st,handed)=engine_inbox_claim(st.clone(),"slack",1000i64,"tok")
+    assert handed.len()==2u64
+    let (st,blocked)=engine_inbox_claim(st.clone(),"slack",1001i64,"tok2")
+    assert blocked.len()==0u64
+    // Single-lane failure progression: attempts 1..5 with 1s,2s,4s,8s waits then failed.
+    let one=engine_empty()
+    let (one,_)=engine_intake(one,"slack","d1","slack:C1","slack:C1:100",.None,true,false)
+    let (one,id,lease1)=et_claim_id(one.clone(),"slack",1000i64,"t1")
+    let (one,ack1)=engine_inbox_ack(one.clone(),id.clone(),lease1,.Some("e1".clone()),1000i64)
+    assert ack1=="acked" && et_item(one.clone(),id.clone()).retry_at==2000i64
+    assert et_item(one.clone(),id.clone()).attempts==1u64
+    let (one,hands)=engine_inbox_claim(one.clone(),"slack",1999i64,"t2")
+    assert hands.len()==0u64
+    let (one,id2,lease2)=et_claim_id(one.clone(),"slack",2000i64,"t2")
+    assert id2==id.clone()
+    let (one,ack2)=engine_inbox_ack(one.clone(),id.clone(),lease2,.Some("e2".clone()),2000i64)
+    assert ack2=="acked" && et_item(one.clone(),id.clone()).retry_at==4000i64
+    let (one,_,lease3)=et_claim_id(one.clone(),"slack",4000i64,"t3")
+    let (one,ack3)=engine_inbox_ack(one.clone(),id.clone(),lease3,.Some("e3".clone()),4000i64)
+    assert ack3=="acked" && et_item(one.clone(),id.clone()).retry_at==8000i64
+    let (one,_,lease4)=et_claim_id(one.clone(),"slack",8000i64,"t4")
+    let (one,ack4)=engine_inbox_ack(one.clone(),id.clone(),lease4,.Some("e4".clone()),8000i64)
+    assert ack4=="acked" && et_item(one.clone(),id.clone()).retry_at==16000i64
+    let (one,_,lease5)=et_claim_id(one.clone(),"slack",16000i64,"t5")
+    let (one,ack5)=engine_inbox_ack(one.clone(),id.clone(),lease5,.Some("e5".clone()),16000i64)
+    assert ack5=="acked" && et_item(one.clone(),id.clone()).status=="failed"
+    let (one,hands_after)=engine_inbox_claim(one.clone(),"slack",100000i64,"t6")
+    assert hands_after.len()==0u64
+    assert engine_retry_delay_ms(1u64)==1000i64
+    assert engine_retry_delay_ms(2u64)==2000i64
+    assert engine_retry_delay_ms(5u64)==16000i64
+    assert engine_retry_delay_ms(6u64)==30000i64
+}
+
+test "engine inbox lease expiry counts as attempt and stale ack changes nothing" {
+    let st=engine_empty()
+    let (st,_)=engine_intake(st,"slack","d1","slack:C1","slack:C1:100",.None,true,false)
+    let (st,first)=engine_inbox_claim(st.clone(),"slack",1000i64,"tok")
+    assert first.len()==1u64
+    let item=st.inbox.get(0u64)??EInbox{id:"",dedupe:"",key:"",lane:"",attempts:0u64,lease_token:.None,lease_until:0i64,retry_at:0i64,status:"",error:.None}
+    let oldlease=item.lease_token??"".clone()
+    let (st,second)=engine_inbox_claim(st.clone(),"slack",1000i64+INBOX_LEASE_MS+1i64,"tok2")
+    assert second.len()==1u64
+    assert st.inbox.get(0u64)?.attempts==1u64
+    let (st,stale)=engine_inbox_ack(st.clone(),item.id.clone(),oldlease,.None,1000i64+INBOX_LEASE_MS+2i64)
+    assert stale=="stale"
+    let newlease=st.inbox.get(0u64)?.lease_token??"".clone()
+    let (st,ack)=engine_inbox_ack(st.clone(),item.id,newlease,.None,1000i64+INBOX_LEASE_MS+3i64)
+    assert ack=="acked" && st.inbox.len()==0u64
+}
+
+test "engine delivery settlement, file policy, error class and crash window" {
+    for a in [1u64,4u64] {assert engine_delivery_settle(a,true,true)=="retry"}
+    for a in [5u64,6u64,10u64] {assert engine_delivery_settle(a,true,true)=="gave_up_failed_receipt"}
+    assert engine_delivery_settle(11u64,true,true)=="retry"
+    assert engine_delivery_settle(5u64,true,false)=="gave_up_no_receipt"
+    assert engine_delivery_settle(1u64,false,true)=="none"
+    assert engine_file_policy(1u64,true,false)=="fallback_note"
+    assert engine_file_policy(1u64,false,true)=="fallback_note"
+    assert engine_file_policy(2u64,false,false)=="retry"
+    assert engine_file_policy(3u64,false,false)=="note"
+    assert engine_delivery_error_class("ratelimited",500i64)=="rate_limited"
+    assert engine_delivery_error_class("",429i64)=="rate_limited"
+    assert engine_delivery_error_class("bad",404i64)=="permanent"
+    assert engine_delivery_error_class("boom",503i64)=="temporary"
+    assert engine_crash_recovery(false,false)=="retry_no_side_effect"
+    assert engine_crash_recovery(true,false)=="retry_at_least_once"
+    assert engine_crash_recovery(true,true)=="complete_no_repeat"
+}

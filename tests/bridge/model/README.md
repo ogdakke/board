@@ -97,7 +97,31 @@ are also classified by `slack_drop_reason` (`malformed:ts`, `malformed:channel`,
 `malformed:challenge`, `invalid-json`). `slack_events_tests.blood` adds 5
 focused own tests: shared record/challenge, explicit reaction lookup/fallback,
 bot self-echo messages/edits/reactions/deletes, strict malformed drops, and
-block/table/markdown regression. Model suite: 278 tests.
+block/table/markdown regression.
+
+Pure engine decisions are in `src/sync/engine.blood` over explicit
+`EngineState`/`EMessage`/`EInbox`/outbox values, with no database, queue, network,
+credential or route wiring. `tests/bridge/engine/upstream-engine-oracle.mjs`
+imports Board 4909290067f3c647939959e795be4f6fce93d401's real
+`packages/board/src/sync/engine.ts` (source bytes checked against git) with a
+fake provider and synthetic in-memory backend; `engine_oracle_cases.blood` is
+its generated expectation file and matches all 8 scenarios exactly: inbound
+root/reply/duplicate delivery/edit/delete/reaction sequence, reply `noSync`
+override, `singleReaction` replacement, outbound thread backfill order with
+`noSync` skip, existing copies plus self-echo skip, reply `message.posted`,
+edit/react/delete change deliveries, and retry settlement at attempts 1, 4, 5
+and 11. `engine_tests.blood` adds 5 own tests for intake source/dedupe, per-lane
+inbox lease/ack/backoff/cap from `server/registered.ts`, lease expiry, delivery
+settlement/file policy/rate-limit classification/crash between provider success
+and commit receipt. Board treats all generic delivery throws as retryable until
+`DELIVERY_ATTEMPTS=5` (fresh tries after A2 `afterRetry` >10); only file
+`refusesFiles`/`keepsNoFiles` fall back permanently, and edits/deletes/reactions
+are best-effort. `engine_delivery_error_class` records an advisory
+rate-limit/permanent/temporary class without changing the Board retry cap; no
+A2 store/queue implementation was run in the oracle (queue rules are pinned to
+`registered.ts`/`attempts.ts`/`watch-run.ts` and own tests).
+
+Model suite: 291 tests.
 
 Both oracle scripts use synthetic payloads only; no provider, credential, route,
 database, event or restart code runs. `decisions.blood` covers the local pure

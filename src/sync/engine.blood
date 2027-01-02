@@ -1,0 +1,599 @@
+namespace plasma.sync
+
+// Pure port of Board sync engine decisions (pinned Board 490929006
+// packages/board/src/sync/engine.ts, chat-provider.ts, provider.ts,
+// server/registered.ts, server/attempts.ts, server/watch-run.ts and
+// server/a2.ts sync queues). State is an explicit value; no database, network,
+// provider call, credential, route or clock is touched.
+
+pub const INBOX_LEASE_MS:i64=300000i64
+pub const MATCH_TRIES:u64=5u64
+pub const DELIVERY_ATTEMPTS:u64=5u64
+pub const A2_TRIES:u64=10u64
+pub const FILE_ATTEMPTS:u64=3u64
+pub const RETRY_CAP_MS:i64=30000i64
+pub const OUTBOX_LEASE_MS:i64=300000i64
+
+pub struct EMessage {
+    pub id:str,
+    pub channel:str,
+    pub thread:str,
+    pub re:Option<str>,
+    pub text:str,
+    pub no_sync:bool,
+    pub deleted:bool,
+    pub from:Option<str>,
+    pub origin_channel:Option<str>,
+    pub origin_thread:Option<str>,
+    pub origin_message:Option<str>,
+    pub labels:Vec<(str,str)>,
+    pub reactions:Vec<(str,str)>,
+}
+pub struct ExtMsgLink {pub key:str,pub thread:str,pub message:str,pub board:str}
+pub struct ExtThreadLink {pub key:str,pub ext_thread:str,pub board_root:str,pub channel:str}
+pub struct ETarget {pub board_root:str,pub target:str,pub external_thread:Option<str>}
+pub struct ECopy {pub message:str,pub target:str,pub thread:str,pub external_message:str,pub files:Option<Vec<str>>}
+pub struct EReceipt {pub kind:str,pub message:str,pub target:str,pub thread:Option<str>,pub external_message:Option<str>,pub files:Option<Vec<str>>,pub error:Option<str>}
+pub struct EImport {pub id:str,pub key:str,pub board:Option<str>}
+pub struct EInbox {
+    pub id:str,
+    pub dedupe:str,
+    pub key:str,
+    pub lane:str,
+    pub attempts:u64,
+    pub lease_token:Option<str>,
+    pub lease_until:i64,
+    pub retry_at:i64,
+    pub status:str,
+    pub error:Option<str>,
+}
+pub struct EOutbox {
+    pub id:str,
+    pub dedupe_key:str,
+    pub target:str,
+    pub message:Option<str>,
+    pub action:str,
+    pub lane:str,
+    pub attempts:u64,
+    pub available_ms:i64,
+    pub lease_token:Option<str>,
+    pub lease_until:i64,
+    pub status:str,
+    pub error_class:Option<str>,
+    pub ambiguous:bool,
+}
+pub struct EngineState {
+    pub messages:Vec<EMessage>,
+    pub external_messages:Vec<ExtMsgLink>,
+    pub threads:Vec<ExtThreadLink>,
+    pub targets:Vec<ETarget>,
+    pub copies:Vec<ECopy>,
+    pub receipts:Vec<EReceipt>,
+    pub imports:Vec<EImport>,
+    pub inbox:Vec<EInbox>,
+    pub outbox:Vec<EOutbox>,
+}
+
+pub fn engine_empty()->EngineState {
+    EngineState{messages:[],external_messages:[],threads:[],targets:[],copies:[],receipts:[],imports:[],inbox:[],outbox:[]}
+}
+
+// Board client/ids.ts derivedId: UUIDv8 from SHA-256 of JSON.stringify(parts).
+pub fn engine_derived_id(part0:str,part1:str,part2:str)->str {
+    let raw="[\"${part0}\",\"${part1}\",\"${part2}\"]"
+    let bs:[u8]=raw
+    let dig=std.crypto.sha256(bs)
+    let bytes:[u8]=[dig[0u64],dig[1u64],dig[2u64],dig[3u64],dig[4u64],dig[5u64],dig[6u64],dig[7u64],dig[8u64],dig[9u64],dig[10u64],dig[11u64],dig[12u64],dig[13u64],dig[14u64],dig[15u64]]
+    let b=std.bytes.Bytes.with_capacity(16u64)
+    for i in 0u64..16u64 {b.push_byte(bytes[i])}
+    b.set(6u64,(bytes[6u64]&15u8)|0x80u8)
+    b.set(8u64,(bytes[8u64]&63u8)|0x80u8)
+    let hex=std.enc.hex_str(b.view_of())
+    "${utf8_slice(hex,0u64,8u64)}-${utf8_slice(hex,8u64,12u64)}-${utf8_slice(hex,12u64,16u64)}-${utf8_slice(hex,16u64,20u64)}-${utf8_slice(hex,20u64,32u64)}"
+}
+
+// server/registered.ts:19 and server/attempts.ts.
+pub fn engine_retry_delay_ms(attempts:u64)->i64 {
+    let n=if attempts<1u64 {1u64} else {attempts}
+    let shift=if n-1u64>10u64 {10u64} else {n-1u64}
+    let wait=1000i64*(1i64<<shift.to_i64())
+    if wait>RETRY_CAP_MS {RETRY_CAP_MS} else {wait}
+}
+pub fn engine_after_retry(attempt:u64)->bool {attempt>A2_TRIES}
+
+pub fn engine_keyed_id(key:str,platform:str,id:str)->str {
+    if std.text.starts_with(id.clone(),"${key}:") {return id.clone()}
+    if std.text.starts_with(id.clone(),"${platform}:") {return "${key}:${utf8_slice(id,platform.len+1u64,id.len)}"}
+    "${key}:${id}"
+}
+
+priv fn eg_find_message_idx(state:EngineState,id:str)->Option<u64> {
+    for i in 0u64..state.messages.len() {
+        let m=state.messages.get(i)??EMessage{id:"",channel:"",thread:"",re:.None,text:"",no_sync:false,deleted:false,from:.None,origin_channel:.None,origin_thread:.None,origin_message:.None,labels:[],reactions:[]}
+        if m.id==id {return .Some(i)}
+    }
+    .None
+}
+priv fn eg_find_ext_message(state:EngineState,thread:str,message:str)->Option<str> {
+    for l in state.external_messages {
+        if l.thread==thread && l.message==message {return .Some(l.board.clone())}
+    }
+    .None
+}
+priv fn eg_find_thread(state:EngineState,ext_thread:str)->Option<ExtThreadLink> {
+    for t in state.threads {if t.ext_thread==ext_thread {return .Some(t.clone())}}
+    .None
+}
+priv fn eg_message(state:EngineState,id:str)->Option<EMessage> {
+    match eg_find_message_idx(state,id) {.Some(i)=>.Some(state.messages.get(i)??EMessage{id:"",channel:"",thread:"",re:.None,text:"",no_sync:false,deleted:false,from:.None,origin_channel:.None,origin_thread:.None,origin_message:.None,labels:[],reactions:[]}),.None=>.None}
+}
+priv fn eg_set_message(mut state:EngineState,msg:EMessage) {
+    match eg_find_message_idx(state.clone(),msg.id.clone()) {
+        .Some(i)=>{state.messages.set(i,msg.clone())??()},
+        .None=>state.messages.push(msg.clone()),
+    }
+}
+priv fn eg_add_ext_message(mut state:EngineState,key:str,thread:str,message:str,board:str) {
+    if eg_find_ext_message(state.clone(),thread.clone(),message.clone()).is_none() {
+        state.external_messages.push(ExtMsgLink{key:key.clone(),thread:thread.clone(),message:message.clone(),board:board.clone()})
+    }
+}
+priv fn eg_set_thread(mut state:EngineState,link:ExtThreadLink) {
+    for i in 0u64..state.threads.len() {
+        let t=state.threads.get(i)??ExtThreadLink{key:"",ext_thread:"",board_root:"",channel:""}
+        if t.ext_thread==link.ext_thread {state.threads.set(i,link.clone())??();return}
+    }
+    state.threads.push(link.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Intake and inbox queue (engine.ts intake/pull/inboxNext/inboxAck;
+// registered.ts queueReducer/lease/ack).
+
+pub enum IntakeDecision {Refuse(str),Ignore,Duplicate,Accepted(str)}
+
+pub fn engine_intake(state:EngineState,key:str,dedupe:str,channel:str,thread:str,subthread:Option<str>,route_kept:bool,thread_synced:bool)->(EngineState,IntakeDecision) {
+    let out=state.clone()
+    let locs:Vec<Option<str>>=[.Some(channel.clone()),.Some(thread.clone()),subthread.clone()]
+    for loc in locs {
+        match loc {
+            .Some(l)=>if l.len>0u64 && !std.text.starts_with(l.clone(),"${key}:") {return (state.clone(),IntakeDecision.Refuse("provider locations must belong to sync entry"))},
+            .None=>{},
+        }
+    }
+    if !route_kept && !thread_synced {return (state.clone(),IntakeDecision.Ignore)}
+    for item in out.inbox.clone() {
+        if item.key==key && item.dedupe==dedupe {return (state.clone(),IntakeDecision.Duplicate)}
+    }
+    let lane=thread.clone()
+    let id="${key}\u{1f}${dedupe}"
+    out.inbox.push(EInbox{id:id.clone(),dedupe:dedupe.clone(),key:key.clone(),lane:lane,attempts:0u64,lease_token:.None,lease_until:0i64,retry_at:0i64,status:"pending",error:.None})
+    (out,IntakeDecision.Accepted(id))
+}
+
+pub fn engine_inbox_ack(state:EngineState,id:str,lease:str,error:Option<str>,now:i64)->(EngineState,str) {
+    let out=state.clone()
+    for i in 0u64..out.inbox.len() {
+        let item=out.inbox.get(i)??EInbox{id:"",dedupe:"",key:"",lane:"",attempts:0u64,lease_token:.None,lease_until:0i64,retry_at:0i64,status:"pending",error:.None}
+        if item.id==id {
+            match item.lease_token.clone() {
+                .Some(token)=>if token!=lease {return (state.clone(),"stale")},
+                .None=>return (state.clone(),"stale"),
+            }
+            match error.clone() {
+                .Some(err)=>{
+                    let attempts=item.attempts+1u64
+                    let msg=if attempts>=MATCH_TRIES {"failed"} else {"pending"}
+                    let next=EInbox{id:item.id.clone(),dedupe:item.dedupe.clone(),key:item.key.clone(),lane:item.lane.clone(),attempts:attempts,lease_token:.None,lease_until:0i64,retry_at:if attempts>=MATCH_TRIES {0i64} else {now+engine_retry_delay_ms(attempts)},status:msg,error:.Some(err.clone())}
+                    out.inbox.set(i,next)??()
+                    return (out,"acked")
+                },
+                .None=>{
+                    let _=(out.inbox.remove(i))??EInbox{id:"",dedupe:"",key:"",lane:"",attempts:0u64,lease_token:.None,lease_until:0i64,retry_at:0i64,status:"",error:.None}
+                    return (out,"acked")
+                },
+            }
+        }
+    }
+    (out,"gone")
+}
+
+pub fn engine_inbox_claim(state:EngineState,key:str,now:i64,lease_token:str)->(EngineState,Vec<(str,str)>) {
+    let out=state.clone()
+    let handed:Vec<(str,str)>=[]
+    let lanes:Vec<str>=[]
+    for item in out.inbox.clone() {
+        if item.key==key && item.status=="pending" {
+            let known=false
+            for l in lanes.clone() {if l==item.lane {known=true;break}}
+            if !known {lanes.push(item.lane.clone())}
+        }
+    }
+    for lane in lanes {
+        let mut_idx:Option<u64>=.None
+        for i in 0u64..out.inbox.len() {
+            let it=out.inbox.get(i)??EInbox{id:"",dedupe:"",key:"",lane:"",attempts:0u64,lease_token:.None,lease_until:0i64,retry_at:0i64,status:"pending",error:.None}
+            if it.key==key && it.lane==lane && it.status=="pending" {mut_idx=.Some(i);break}
+        }
+        let .Some(idx)=mut_idx else {continue}
+        let it=out.inbox.get(idx)??EInbox{id:"",dedupe:"",key:"",lane:"",attempts:0u64,lease_token:.None,lease_until:0i64,retry_at:0i64,status:"pending",error:.None}
+        if it.retry_at>now {continue}
+        let mut_attempts=it.attempts
+        if it.lease_token is .Some(_) && it.lease_until<=now {
+            mut_attempts+=1u64
+            if mut_attempts>=MATCH_TRIES {
+                out.inbox.set(idx,EInbox{id:it.id.clone(),dedupe:it.dedupe.clone(),key:it.key.clone(),lane:it.lane.clone(),attempts:mut_attempts,lease_token:.None,lease_until:0i64,retry_at:0i64,status:"failed",error:.Some("its lease ran out 5 times")})??()
+                continue
+            }
+        } else if it.lease_token is .Some(_) {
+            continue
+        }
+        let lease="${lease_token}:${it.id}"
+        out.inbox.set(idx,EInbox{id:it.id.clone(),dedupe:it.dedupe.clone(),key:it.key.clone(),lane:it.lane.clone(),attempts:mut_attempts,lease_token:.Some(lease.clone()),lease_until:now+INBOX_LEASE_MS,retry_at:it.retry_at,status:"pending",error:it.error.clone()})??()
+        handed.push((it.id.clone(),lease))
+    }
+    (out,handed)
+}
+
+// ---------------------------------------------------------------------------
+// Inbound import decisions (engine.ts inbound/applyIncoming).
+
+priv fn eg_field(v:std.json.Value,k:str)->Option<std.json.Value> {
+    if v.is_object() {cfield(v,k)} else {.None}
+}
+priv fn eg_str(v:std.json.Value,k:str)->Option<str> {
+    match eg_field(v,k) {.Some(.Str{value:s})=>.Some(s.clone()),_=>.None}
+}
+priv fn eg_bool(v:std.json.Value,k:str)->bool {
+    match eg_field(v,k) {.Some(.Bool{value:b})=>b,_=>false}
+}
+priv fn eg_obj_map(v:std.json.Value,key:str,value:std.json.Value)->std.json.Value {
+    let fields:Vec<(str,std.json.Value)>=[]
+    match v {
+        .Object{keys,values}=>{
+            for i in 0u64..keys.len() {
+                let k=keys.get(i).clone()
+                if k==key {fields.push((k,value.clone()))} else {fields.push((k,values.get(i).clone()))}
+            }
+        },
+        _=>{},
+    }
+    jobj(fields)
+}
+priv fn eg_author(raw:Option<std.json.Value>,key:str,platform:str)->std.json.Value {
+    let .Some(author)=raw else {
+        return jobj([("avatar",jnull()),("handle",jstr(platform)),("id",jstr("${key}:system")),("isBot",jbool(true)),("name",jstr(platform))])
+    }
+    let .Some(id)=eg_str(author.clone(),"id") else {return author.clone()}
+    let keyed=engine_keyed_id(key,platform,id)
+    if keyed==id {return author.clone()}
+    eg_obj_map(author,"id",jstr(keyed))
+}
+priv fn eg_origin(event:std.json.Value,for_edit:bool)->std.json.Value {
+    let thread=eg_str(event.clone(),"thread")??""
+    let channel=eg_str(event.clone(),"channel")??""
+    if for_edit {
+        let subthread=eg_str(event.clone(),"subthread")
+        let t=match subthread {.Some(s)=>s,.None=>thread.clone()}
+        return jobj([("thread",jstr(t)),("message",jstr(eg_str(event.clone(),"message")??""))])
+    }
+    let subthread=match eg_field(event.clone(),"subthread") {.Some(.Str{value:s})=>jstr(s),_=>jnull()}
+    let context=match eg_field(event.clone(),"context") {.Some(.Str{value:s})=>jstr(s),_=>jnull()}
+    jobj([
+        ("channel",jstr(channel)),
+        ("thread",jstr(thread)),
+        ("subthread",subthread),
+        ("message",jstr(eg_str(event,"message")??"")),
+        ("context",context),
+    ])
+}
+priv fn eg_source(key:str,event:std.json.Value)->std.json.Value {
+    let subthread=eg_str(event.clone(),"subthread")
+    let t=match subthread {.Some(s)=>s,.None=>eg_str(event.clone(),"thread")??""}
+    jobj([("key",jstr(key)),("channel",jstr(eg_str(event,"channel")??"")),("thread",jstr(t))])
+}
+priv fn eg_ext_thread(event:std.json.Value)->str {
+    match eg_str(event.clone(),"subthread") {.Some(s)=>s,.None=>eg_str(event,"thread")??""}
+}
+priv fn eg_find_reply_root(state:EngineState,event:std.json.Value)->Option<str> {
+    let grouped=eg_str(event,"thread")??""
+    match eg_find_thread(state,grouped) {.Some(t)=>.Some(t.board_root),.None=>.None}
+}
+
+priv fn eg_react_op(author:std.json.Value,key:str,origin:std.json.Value,emoji:str,remove:bool)->std.json.Value {
+    jobj([("op",jstr("react")),("author",author.clone()),("from",jstr(key)),("origin",origin.clone()),("emoji",jstr(emoji)),("remove",jbool(remove))])
+}
+pub fn engine_receive(state:EngineState,key:str,platform:str,delivery_id:str,event:std.json.Value,import_channel:Option<str>,no_sync_override:bool,single_reaction:bool)->(EngineState,Vec<std.json.Value>) {
+    let out=state.clone()
+    let ops:Vec<std.json.Value>=[]
+    let kind=eg_str(event.clone(),"kind")??""
+    if kind=="message" {
+        let ext_thread=eg_ext_thread(event.clone())
+        let msg_id=eg_str(event.clone(),"message")??""
+        if eg_find_ext_message(out.clone(),ext_thread.clone(),msg_id.clone()).is_some() {return (out,ops)}
+        let channel=eg_str(event.clone(),"channel")??""
+        let thread=eg_str(event.clone(),"thread")??""
+        let subthread=match eg_field(event.clone(),"subthread") {.Some(.Str{value:s})=>jstr(s),_=>jnull()}
+        let context=match eg_field(event.clone(),"context") {.Some(.Str{value:s})=>jstr(s),_=>jnull()}
+        let author=eg_author(eg_field(event.clone(),"author"),key,platform)
+        let source=jobj([("key",jstr(key)),("channel",jstr(channel.clone())),("thread",jstr(match eg_str(event.clone(),"subthread") {.Some(s)=>s,.None=>thread.clone()}))])
+        let origin=jobj([("channel",jstr(channel.clone())),("thread",jstr(thread.clone())),("subthread",subthread.clone()),("message",jstr(msg_id.clone())),("context",context)])
+        let text=eg_str(event.clone(),"text")??""
+        let root=eg_find_reply_root(out.clone(),event.clone())
+        let id0=engine_derived_id("board-inbound",delivery_id,"0")
+        match root {
+            .Some(root_id)=>{
+                let fields:Vec<(str,std.json.Value)>=[
+                    ("op",jstr("post")),("from",jstr(key)),("source",source.clone()),
+                    ("author",author),("text",jstr(text.clone())),("origin",origin),
+                    ("id",jstr(id0.clone())),("re",jstr(root_id.clone())),
+                ]
+                let op=fields
+                if no_sync_override {op.push(("noSync",jbool(true)))}
+                ops.push(jobj(op))
+                let rootchan=match eg_message(out.clone(),root_id.clone()) {.Some(r)=>r.channel.clone(),.None=>match import_channel.clone() {.Some(c)=>c,.None=>channel.clone()}}
+                eg_set_message(mut out,EMessage{id:id0.clone(),channel:rootchan,thread:root_id.clone(),re:.Some(root_id.clone()),text:text.clone(),no_sync:no_sync_override,deleted:false,from:.Some(key.clone()),origin_channel:.Some(channel.clone()),origin_thread:.Some(thread.clone()),origin_message:.Some(msg_id.clone()),labels:[],reactions:[]})
+                out.imports.push(EImport{id:delivery_id.clone(),key:key.clone(),board:.Some(id0.clone())})
+                eg_add_ext_message(mut out,key.clone(),ext_thread,msg_id,id0)
+            },
+            .None=>{
+                let ch=match import_channel.clone() {.Some(c)=>c,.None=>"firehose"}
+                let op=jobj([
+                    ("op",jstr("post")),("from",jstr(key)),("source",source),
+                    ("author",author),("text",jstr(text.clone())),("origin",origin),
+                    ("id",jstr(id0.clone())),("channel",jstr(ch.clone())),("labels",jobj([])),
+                ])
+                ops.push(op)
+                eg_set_message(mut out,EMessage{id:id0.clone(),channel:ch.clone(),thread:id0.clone(),re:.None,text:text.clone(),no_sync:false,deleted:false,from:.Some(key.clone()),origin_channel:.Some(channel.clone()),origin_thread:.Some(thread.clone()),origin_message:.Some(msg_id.clone()),labels:[],reactions:[]})
+                out.imports.push(EImport{id:delivery_id.clone(),key:key.clone(),board:.Some(id0.clone())})
+                eg_add_ext_message(mut out,key.clone(),ext_thread,msg_id,id0.clone())
+                eg_set_thread(mut out,ExtThreadLink{key:key.clone(),ext_thread:thread.clone(),board_root:id0.clone(),channel:ch.clone()})
+                match eg_str(event,"subthread") {
+                    .Some(st)=>if st!=thread {eg_set_thread(mut out,ExtThreadLink{key:key.clone(),ext_thread:st.clone(),board_root:id0.clone(),channel:ch})},
+                    .None=>{},
+                }
+            },
+        }
+        return (out,ops)
+    }
+    if kind=="edited" || kind=="deleted" || kind=="reaction" {
+        let ext_thread=eg_ext_thread(event.clone())
+        let msg_id=eg_str(event.clone(),"message")??""
+        let .Some(board_id)=eg_find_ext_message(out.clone(),ext_thread,msg_id.clone()) else {return (out,ops)}
+        let .Some(stored)=eg_message(out.clone(),board_id) else {return (out,ops)}
+        let author=eg_author(eg_field(event.clone(),"author"),key,platform)
+        let author_id=eg_str(author.clone(),"id")??""
+        let origin=eg_origin(event.clone(),true)
+        if kind=="deleted" {
+            let op=jobj([("op",jstr("delete")),("author",author),("from",jstr(key)),("origin",origin)])
+            ops.push(op)
+            let mut_deleted=stored.clone()
+            mut_deleted.deleted=true
+            eg_set_message(mut out,mut_deleted)
+            return (out,ops)
+        }
+        if kind=="edited" {
+            let text=eg_str(event.clone(),"text")??""
+            let links_only=eg_bool(event.clone(),"linksOnly")
+            if !links_only && stored.text!=text {
+                let source=eg_source(key.clone(),event.clone())
+                let op=jobj([("op",jstr("edit")),("author",author),("from",jstr(key)),("origin",origin),("text",jstr(text.clone())),("source",source)])
+                ops.push(op)
+                let mut_text=stored.clone()
+                mut_text.text=text
+                eg_set_message(mut out,mut_text)
+            }
+            return (out,ops)
+        }
+        // reaction
+        let emoji=eg_str(event.clone(),"emoji")??""
+        let added=eg_bool(event.clone(),"added")
+        let canonical=js_lower(emoji.clone())
+        if single_reaction {
+            for entry in stored.reactions.clone() {
+                if entry.1==author_id && !(added && entry.0==canonical) {
+                    let op=eg_react_op(author,key,origin,entry.0,true)
+                    ops.push(op)
+                    let mut_rem=eg_message(out.clone(),board_id)??stored
+                    let kept:Vec<(str,str)>=[]
+                    for j in 0u64..mut_rem.reactions.len() {
+                        let e=mut_rem.reactions.get(j)??("", "")
+                        if !(e.0==entry.0 && e.1==author_id) {kept.push(e)}
+                    }
+                    mut_rem.reactions=kept
+                    eg_set_message(mut out,mut_rem)
+                }
+            }
+        }
+        if !single_reaction || added {
+            let op=eg_react_op(author,key,origin,emoji,!added)
+            ops.push(op)
+            let mut_msg=eg_message(out.clone(),board_id)??stored
+            if added {
+                let mut_seen=false
+                for j in 0u64..mut_msg.reactions.len() {
+                    let e=mut_msg.reactions.get(j)??("", "")
+                    if e.0==emoji && e.1==author_id {mut_seen=true;break}
+                }
+                if !mut_seen {mut_msg.reactions.push((emoji,author_id))}
+            } else {
+                let kept:Vec<(str,str)>=[]
+                for j in 0u64..mut_msg.reactions.len() {
+                    let e=mut_msg.reactions.get(j)??("", "")
+                    if !(e.0==emoji && e.1==author_id) {kept.push(e)}
+                }
+                mut_msg.reactions=kept
+            }
+            eg_set_message(mut out,mut_msg)
+        }
+        return (out,ops)
+    }
+    (out,ops)
+}
+
+// ---------------------------------------------------------------------------
+// Outbound delivery decisions (engine.ts delivery sections; provider failure
+// policy). Plans are pure action lists; callers perform provider calls and
+// feed results back into receipts/state.
+
+pub fn engine_attach_target(state:EngineState,board_root:str,target:str,external_thread:Option<str>)->EngineState {
+    let out=state.clone()
+    for i in 0u64..out.targets.len() {
+        let t=out.targets.get(i)??ETarget{board_root:"",target:"",external_thread:.None}
+        if t.board_root==board_root && t.target==target {
+            let ext:Option<str>=match t.external_thread {.Some(x)=>.Some(x.clone()),.None=>external_thread.clone()}
+            let next=ETarget{board_root:t.board_root.clone(),target:t.target.clone(),external_thread:ext}
+            out.targets.set(i,next)??()
+            return out
+        }
+    }
+    out.targets.push(ETarget{board_root:board_root.clone(),target:target.clone(),external_thread:external_thread.clone()})
+    out
+}
+pub fn engine_record_copy(state:EngineState,message:str,target:str,thread:str,external_message:str,files:Option<Vec<str>>)->EngineState {
+    let out=state.clone()
+    for i in 0u64..out.copies.len() {
+        let c=out.copies.get(i)??ECopy{message:"",target:"",thread:"",external_message:"",files:.None}
+        if c.message==message && c.target==target {
+            out.copies.set(i,ECopy{message:message.clone(),target:target.clone(),thread:thread.clone(),external_message:external_message.clone(),files:files.clone()})??()
+            return out
+        }
+    }
+    out.copies.push(ECopy{message:message.clone(),target:target.clone(),thread:thread.clone(),external_message:external_message.clone(),files:files.clone()})
+    out
+}
+pub fn engine_record_failed(state:EngineState,message:str,target:str,error:str)->EngineState {
+    let out=state.clone()
+    out.receipts.push(EReceipt{kind:"failed",message:message.clone(),target:target.clone(),thread:.None,external_message:.None,files:.None,error:.Some(error.clone())})
+    out
+}
+priv fn eg_find_target(state:EngineState,root_id:str,target:str)->Option<ETarget> {
+    for t in state.targets {if t.board_root==root_id && t.target==target {return .Some(t.clone())}}
+    .None
+}
+priv fn eg_find_copy(state:EngineState,message_id:str,target:str)->Option<ECopy> {
+    for c in state.copies {if c.message==message_id && c.target==target {return .Some(c.clone())}}
+    .None
+}
+priv fn eg_target_key(target:str)->str {utf8_slice(target,0u64,(try std.text.find(target.clone(),":")).ok()??target.len)}
+pub fn engine_came_from(msg:EMessage,target:str)->bool {
+    if msg.origin_thread is .Some(src) {
+        match msg.origin_thread {.Some(s)=>if s==target {return true},.None=>{}}
+    }
+    match msg.from {
+        .Some(from)=>eg_target_key(target.clone())==from,
+        .None=>false,
+    }
+}
+priv fn eg_reply_to(msg:EMessage,root_id:str)->bool {m_re(msg)==root_id}
+priv fn m_re(msg:EMessage)->str {match msg.re {.Some(r)=>r.clone(),.None=>""}}
+priv fn eg_is_thread_message(msg:EMessage,root_id:str)->bool {
+    msg.id==root_id || msg.thread==root_id || m_re(msg)==root_id
+}
+priv fn eg_action_post(message:str,target:str,thread:str,text:str)->std.json.Value {
+    jobj([("action",jstr("post")),("message",jstr(message)),("target",jstr(target)),("thread",jstr(thread)),("text",jstr(text))])
+}
+
+pub fn engine_backfill_plan(state:EngineState,root_id:str,target:str)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    let .Some(binding)=eg_find_target(state.clone(),root_id,target) else {return out}
+    let .Some(root)=eg_message(state.clone(),root_id) else {return out}
+    if root.deleted || root.no_sync {return out}
+    let external_thread=binding.external_thread
+    if external_thread is .None {
+        let .None=eg_find_copy(state.clone(),root.id,target) else {return out}
+        out.push(eg_action_post(root.id,target,target,root.text))
+        let thread_ref="${eg_target_key(target)}:p:${root.id}"
+        for i in 0u64..state.messages.len() {
+            let m=state.messages.get(i)??EMessage{id:"",channel:"",thread:"",re:.None,text:"",no_sync:false,deleted:false,from:.None,origin_channel:.None,origin_thread:.None,origin_message:.None,labels:[],reactions:[]}
+            if m.id==root.id || m.deleted || m.no_sync {continue}
+            if !eg_is_thread_message(m.clone(),root_id) {continue}
+            if engine_came_from(m.clone(),target) {continue}
+            if eg_find_copy(state,m.id,target).is_some() {continue}
+            out.push(eg_action_post(m.id,target,thread_ref,m.text))
+        }
+    } else {
+        let ext=match external_thread {.Some(x)=>x,.None=>""}
+        for i in 0u64..state.messages.len() {
+            let m=state.messages.get(i)??EMessage{id:"",channel:"",thread:"",re:.None,text:"",no_sync:false,deleted:false,from:.None,origin_channel:.None,origin_thread:.None,origin_message:.None,labels:[],reactions:[]}
+            if m.id==root.id || m.deleted || m.no_sync {continue}
+            if !eg_is_thread_message(m.clone(),root_id) {continue}
+            if engine_came_from(m.clone(),target) {continue}
+            if eg_find_copy(state,m.id,target).is_some() {continue}
+            out.push(eg_action_post(m.id,target,ext,m.text))
+        }
+    }
+    out
+}
+
+pub fn engine_deliver_message_plan(state:EngineState,message_id:str,target:str)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    let .Some(message)=eg_message(state.clone(),message_id) else {return out}
+    if message.re is .None {return out} // root offered via deliverRoot, not a target reply
+    if message.no_sync {return out}
+    let root_id=message.thread.clone()
+    let .Some(root)=eg_message(state.clone(),root_id.clone()) else {return out}
+    if root.deleted || root.no_sync {return out}
+    let .Some(binding)=eg_find_target(state.clone(),root_id.clone(),target.clone()) else {return out}
+    let .Some(ext)=binding.external_thread else {return out}
+    if engine_came_from(message.clone(),target.clone()) {return out}
+    if eg_find_copy(state.clone(),message.id.clone(),target.clone()).is_some() {return out}
+    out.push(eg_action_post(message.id,target,ext,message.text))
+    out
+}
+
+pub fn engine_deliver_change_plan(state:EngineState,event_type:str,message_id:str,emoji:str,added:bool,emoji_canonical:str)->Vec<std.json.Value> {
+    let out:Vec<std.json.Value>=[]
+    let .Some(message)=eg_message(state.clone(),message_id) else {return out}
+    if event_type=="message.edited" && message.deleted {return out}
+    let canon=if emoji_canonical.len>0u64 {emoji_canonical.clone()} else {js_lower(emoji.clone())}
+    for i in 0u64..state.copies.len() {
+        let copy=state.copies.get(i)??ECopy{message:"",target:"",thread:"",external_message:"",files:.None}
+        if copy.message!=message_id {continue}
+        if event_type=="message.edited" {
+            out.push(jobj([("action",jstr("edit")),("target",jstr(copy.target)),("thread",jstr(copy.thread)),("message",jstr(copy.external_message)),("text",jstr(message.text))]))
+        } else if event_type=="message.deleted" {
+            out.push(jobj([("action",jstr("delete")),("target",jstr(copy.target)),("thread",jstr(copy.thread)),("message",jstr(copy.external_message))]))
+            match copy.files {
+                .Some(files)=>if files.len()>0u64 {
+                    let farr:Vec<std.json.Value>=[]
+                    for f in files {farr.push(jstr(f))}
+                    out.push(jobj([("action",jstr("delete_files")),("target",jstr(copy.target)),("files",jarr(farr))]))
+                },
+                .None=>{},
+            }
+        } else if event_type=="reaction.added" || event_type=="reaction.removed" {
+            out.push(jobj([("action",jstr("react")),("target",jstr(copy.target)),("thread",jstr(copy.thread)),("message",jstr(copy.external_message)),("emoji",jstr(canon)),("added",jbool(added))]))
+        }
+    }
+    out
+}
+
+// Settlement: retries while under DELIVERY_ATTEMPTS, or on a fresh retry after
+// A2's dead-letter count (>10). Otherwise final failure is recorded once.
+pub fn engine_delivery_settle(attempt:u64,has_failure:bool,target_present:bool)->str {
+    if !has_failure {return "none"}
+    if attempt<DELIVERY_ATTEMPTS || engine_after_retry(attempt) {return "retry"}
+    if target_present {"gave_up_failed_receipt"} else {"gave_up_no_receipt"}
+}
+
+// Inbound/outbound file policy: permanent refusal falls back to text/notes;
+// temporary fetch errors retry FILE_ATTEMPTS times then become notes.
+pub fn engine_file_policy(attempt:u64,refuses_files:bool,keeps_no_files:bool)->str {
+    if refuses_files || keeps_no_files {return "fallback_note"}
+    if attempt<FILE_ATTEMPTS {return "retry"}
+    "note"
+}
+pub fn engine_delivery_error_class(code:str,status:i64)->str {
+    if code=="ratelimited" || status==429 {return "rate_limited"}
+    if status>=400 && status<500 && status!=408 && status!=429 {return "permanent"}
+    "temporary"
+}
+
+// A provider success that could not be recorded leaves no copy; a retry calls
+// the provider again (duplicate beats loss, Board engine.ts:1087-1092). If the
+// receipt committed, a retry finds the copy and does not call again.
+pub fn engine_crash_recovery(provider_succeeded:bool,receipt_committed:bool)->str {
+    if !provider_succeeded {return "retry_no_side_effect"}
+    if receipt_committed {"complete_no_repeat"} else {"retry_at_least_once"}
+}
