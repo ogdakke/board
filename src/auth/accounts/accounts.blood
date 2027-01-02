@@ -384,6 +384,44 @@ pub fn authenticate_unsafe(installation:plasma.auth.google.Installation,config:p
     })?
 }
 
+// Cheap idle-stream revalidation: one autocommit row checks the browser
+// session, actor, user and active workspace membership without opening a
+// writer transaction or advancing the session idle clock. Near the idle
+// margin the caller still performs a full `authenticate_browser` refresh so an
+// open stream keeps its session alive exactly as before.
+pub struct StreamCheck {
+    pub last_seq:i64,
+    pub retention_floor:i64,
+    pub workspace_epoch:i64,
+    pub global_epoch:i64,
+    pub refresh:bool,
+}
+
+pub fn recheck_stream(installation:plasma.auth.google.Installation,config:plasma.auth.google.Config,handle:str,ws:str,actor_id:str,user_id:str) -> StreamCheck needs {sql.Db,plasma.auth.trust.Native} fails {Error,sql.Error} {
+    if handle.len==0u64 { fail Error.AuthRequired }
+    let h=digest(installation,config,handle)?
+    let audience=session_audience(config)
+    let .Some(row)=plasma.db.sqlite.stream_session(ws,h)? else { fail Error.InvalidCredential }
+    if row.kind!="browser-session" || row.audience!=audience || row.token_workspace_id is .Some(_) || row.grant_id is .Some(_) || row.scopes_json!=browser_scopes { fail Error.InvalidCredential }
+    if row.revoked_ms is .Some(_) { fail Error.RevokedCredential }
+    let .Some(idle)=row.idle_until_ms else { fail Error.InvalidCredential }
+    let now=if row.last_wall_ms>row.db_now_ms {row.last_wall_ms} else {row.db_now_ms}
+    if row.expires_ms<=now || idle<=now { fail Error.ExpiredCredential }
+    let .Some(actor_kind)=row.actor_kind else { fail Error.InvalidCredential }
+    let .Some(actor_active)=row.actor_active else { fail Error.InvalidCredential }
+    if actor_kind!="human" || !actor_active { fail Error.RevokedCredential }
+    let .Some(uid)=row.actor_user_id else { fail Error.InvalidCredential }
+    let .Some(user_active)=row.user_active else { fail Error.InvalidCredential }
+    if !user_active { fail Error.RevokedCredential }
+    if row.actor_id!=actor_id || uid!=user_id { fail Error.InvalidCredential }
+    let .Some(member_id)=row.member_id else { fail Error.RevokedCredential }
+    if member_id=="" { fail Error.RevokedCredential }
+    let .Some(member_active)=row.member_active else { fail Error.RevokedCredential }
+    if !member_active { fail Error.RevokedCredential }
+    let refresh=idle-now<=reauth_ms
+    StreamCheck{last_seq:row.last_seq,retention_floor:row.retention_floor,workspace_epoch:row.workspace_epoch,global_epoch:row.global_epoch,refresh}
+}
+
 // Principal retains a private digest solely to check current authoritative
 // session/actor/user in the caller's workspace transaction. Not an HTTP payload.
 pub fn revalidate_workspace(scope:plasma.db.sqlite.Scope, principal:Principal) -> Principal needs {sql.Db} fails {Error,sql.Error,plasma.db.sqlite.Error} {

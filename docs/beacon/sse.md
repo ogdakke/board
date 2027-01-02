@@ -81,11 +81,21 @@ the browser UI's live stream.
   `Outcome.Pull`), so the status wire header is not Board's
   `connection: keep-alive`; all other status headers match.
 - Each later page revalidates the browser session, claims and profile before
-  emitting; an idle stream rechecks every 500 ms (`RECHECK_NS`, half the live
-  stream's 1 s `CHECK_NS`) with a 100 ms pump nap and 250 ms tick. Revocation
-  or expiry closes an idle stream within about one second; a held read that
-  wakes rechecks before its page. Denied channels still advance the cursor
-  without exposing events.
+  emitting. While idle, the 500 ms recheck (`RECHECK_NS`, half the live
+  stream's 1 s `CHECK_NS`) is one autocommit SQL probe (`stream_session`) that
+  checks the browser session, actor, user, active membership, event head,
+  retention floor and workspace/global authorization epochs without opening a
+  writer transaction, extending the session clock or scanning a page. A page
+  is read only when the head or floor moved, an authorization epoch changed, a
+  wait expired, an inbox snooze became due (one extra autocommit probe for
+  inbox streams), or the session is within five minutes of its idle margin;
+  that last case performs the full browser revalidation to extend idle expiry
+  as before. Revocation, expiry or removed membership closes an idle stream
+  within about one second; a held read that wakes rechecks before its page.
+  Denied channels still advance the cursor without exposing events, and a
+  channel made private or narrowed `x-board-can` clips on the moved read
+  within the same bound. The pump naps 100 ms, schedules an idle recheck 500 ms
+  after the last probe, and uses the 250 ms tick after a delivered page.
 - Separate pool: 8 streams total, 4 per principal (signed-in user), so these
   routes cannot starve `/events/stream`. Within the native connection budget
   (16 ordinary + 16 `/events/stream` + 8 new SSE + 8 headroom = 48), the
@@ -97,9 +107,26 @@ the browser UI's live stream.
   prepared). Board's CLI/SDK send bearer tokens and therefore cannot use these
   routes yet; these routes are **not client-level parity** until Keyring bearer
   approval and server bearer support land.
+- Idle cost measured with 8 `/events` streams (4 owner + 4 member) at the
+  current head and no writes, 10 s window after 1 s warm-up. Queries are SQL
+  statements counted by a `sql.QueryBudget` measurement build (excluding
+  `BEGIN`/`COMMIT`); CPU is official-binary process CPU over four 10 s trials
+  (mean, range). Before is `020502e08b6f45905da23f5748c8871a30b06a62`
+  (`1e9b57bd…`), after is this branch (`1b812d07…`):
+
+  | Backend | SQL statements/s before -> after | CPU ms / 10 s before -> after |
+  | --- | --- | --- |
+  | SQLite | 470.8 -> 15.2 (58.8 -> 1.9 per stream/s) | 647.5 (610–730) -> 292.5 (230–360) |
+  | PostgreSQL | 460.8 -> 13.6 (57.6 -> 1.7 per stream/s) | 837.5 (660–940) -> 650.0 (610–700) |
+
+  The remaining idle work is the 500 ms single-row probe (plus one inbox due
+  probe for inbox streams), with no page scan or writer transaction. The
+  pinned Board client retry/receive test remains green.
 - Tests: `tests/beacon/test_events_sse_native.py` (SQLite/PostgreSQL: headers,
   frames, filters, `last`, resume, malformed header/query, hidden channel,
-  revoke/narrow during held read, pool fill with live `/events/stream` and
+  revoke/narrow during held read, idle membership removal, channel made
+  private, narrowed `x-board-can`, burst across head moves, inbox snooze expiry
+  wake, idle session refresh, pool fill with live `/events/stream` and
   ordinary request, real pinned Board client 503 retry/receive,
   deadline/client-close/write-error slot release), `test_events_sse_ping_native.py`
   (`: connected` flushes before the first event; `: ping` around 15 s),

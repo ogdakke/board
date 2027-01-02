@@ -403,6 +403,41 @@ pub fn browser_session(scope:GlobalScope,id:str) -> Option<BrowserSession> needs
     global_one<BrowserSession>(scope,sql"SELECT credential_id,idle_until_ms,last_seen_ms,issued_ms,csrf_digest FROM browser_sessions WHERE credential_id=$id")?
 }
 
+// One autocommit row for the idle SSE pump: session, actor, user, workspace
+// membership and event/authorization state without a transaction or clock
+// update. The caller validates every field exactly as `validate` does.
+@derive(sql.Row)
+pub struct StreamSession {
+    pub credential_id:str,
+    pub actor_id:str,
+    pub kind:str,
+    pub audience:str,
+    pub scopes_json:str,
+    pub expires_ms:i64,
+    pub revoked_ms:Option<i64>,
+    pub token_workspace_id:Option<str>,
+    pub grant_id:Option<str>,
+    pub idle_until_ms:Option<i64>,
+    pub actor_kind:Option<str>,
+    pub actor_active:Option<bool>,
+    pub actor_user_id:Option<str>,
+    pub user_active:Option<bool>,
+    pub member_id:Option<str>,
+    pub member_active:Option<bool>,
+    pub last_seq:i64,
+    pub retention_floor:i64,
+    pub workspace_epoch:i64,
+    pub global_epoch:i64,
+    pub last_wall_ms:i64,
+    pub db_now_ms:i64,
+}
+
+pub fn stream_session(ws:str,digest:str) -> Option<StreamSession> needs { sql.Db } fails { sql.Error } {
+    let clock=if repository_dialect()?==.Postgres {"floor(extract(epoch from clock_timestamp())*1000)::BIGINT"} else {"CAST(unixepoch('subsec')*1000 AS INTEGER)"}
+    let q=sql"SELECT c.credential_id AS credential_id,c.actor_id AS actor_id,c.kind AS kind,c.audience AS audience,c.scopes_json AS scopes_json,c.expires_ms AS expires_ms,c.revoked_ms AS revoked_ms,c.workspace_id AS token_workspace_id,c.grant_id AS grant_id,s.idle_until_ms AS idle_until_ms,a.kind AS actor_kind,a.active AS actor_active,a.user_id AS actor_user_id,u.active AS user_active,m.membership_id AS member_id,m.active AS member_active,h.last_seq AS last_seq,h.retention_floor AS retention_floor,h.auth_epoch AS workspace_epoch,g.auth_epoch AS global_epoch,g.last_wall_ms AS last_wall_ms,${sql.frag(clock)} AS db_now_ms FROM credentials c LEFT JOIN browser_sessions s ON s.credential_id=c.credential_id LEFT JOIN actors a ON a.actor_id=c.actor_id LEFT JOIN users u ON u.user_id=a.user_id LEFT JOIN memberships m ON m.workspace_id=$ws AND m.user_id=a.user_id JOIN stream_heads h ON h.workspace_id=$ws JOIN auth_clock g ON g.singleton=1 WHERE c.digest_or_issuer_ref=$digest"
+    auto_one<StreamSession>(q)?
+}
+
 pub fn refresh_browser_session(scope:GlobalScope,id:str,expected_idle:i64,next_idle:i64) -> bool needs { sql.Db } fails { sql.Error,Error } {
     let now=scope.now_ms
     if next_idle<=now { fail Error.InvalidInput }

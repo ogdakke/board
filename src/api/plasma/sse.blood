@@ -70,6 +70,8 @@ priv struct Stream {
     next_ns:u64,
     last_recheck_ns:u64,
     last_write_ns:u64,
+    workspace_epoch:i64,
+    global_epoch:i64,
     pending:str,
     ended:bool,
 }
@@ -89,10 +91,11 @@ pub fn sse_closing(r:SseRegistry) -> bool {
 }
 
 pub struct SseJob {
-    key:u64,actor_id:str,token:str,ws:str,is_inbox:bool,
+    key:u64,actor_id:str,user_id:str,token:str,ws:str,is_inbox:bool,
     filter:plasma.messages.FeedFilter,claims:Claims,
     scan_pos:plasma.messages.InboxPosition,after_pos:plasma.messages.InboxPosition,
     scan_cursor:str,deadline_ns:u64,wait_until_ns:u64,last_recheck_ns:u64,
+    workspace_epoch:i64,global_epoch:i64,
 }
 pub struct SseDrain {pub found:bool,pub text:str,pub done:bool}
 
@@ -202,7 +205,7 @@ priv fn frames_text(page:SsePage,kind:str,after:Option<plasma.messages.InboxPosi
     out
 }
 
-pub fn sse_register(r:SseRegistry,key:u64,who:plasma.auth.accounts.Principal,claims:Claims,ws:str,is_inbox:bool,filter:plasma.messages.FeedFilter,scan_pos:plasma.messages.InboxPosition,scan_cursor:str,pending:str,token:str,now:u64,deadline_ns:u64) -> bool {
+pub fn sse_register(r:SseRegistry,key:u64,who:plasma.auth.accounts.Principal,claims:Claims,ws:str,is_inbox:bool,filter:plasma.messages.FeedFilter,scan_pos:plasma.messages.InboxPosition,scan_cursor:str,pending:str,token:str,now:u64,deadline_ns:u64,workspace_epoch:i64,global_epoch:i64) -> bool {
     std.sync.Shared.with_mutex(r.inner,|mut s:State|->bool {
         let live=0u64
         let mine=0u64
@@ -221,8 +224,8 @@ pub fn sse_register(r:SseRegistry,key:u64,who:plasma.auth.accounts.Principal,cla
             key:key,actor_id:who.actor_id.clone(),user_id:who.user_id.clone(),token:token.clone(),
             ws:ws.clone(),is_inbox:is_inbox,filter:filter.clone(),claims:claims.clone(),
             scan_pos:scan_pos.clone(),after_pos:scan_pos.clone(),scan_cursor:scan_cursor.clone(),
-            deadline_ns:deadline_ns,wait_until_ns:wait_until,next_ns:now+SSE_TICK_NS,last_recheck_ns:now,last_write_ns:now,
-            pending:pending.clone(),ended:false,
+            deadline_ns:deadline_ns,wait_until_ns:wait_until,next_ns:now+SSE_RECHECK_NS,last_recheck_ns:now,last_write_ns:now,
+            workspace_epoch:workspace_epoch,global_epoch:global_epoch,pending:pending.clone(),ended:false,
         })
         true
     })
@@ -234,7 +237,7 @@ pub fn sse_close(r:SseRegistry) {
         let next:Vec<Stream>=Vec.new()
         for st in move std.mem.take(mut s.streams) {
             if st.ended {next.push(st)} else {
-                let step=Step{text:st.pending.clone(),scan_pos:st.scan_pos.clone(),after_pos:st.after_pos.clone(),scan_cursor:st.scan_cursor.clone(),wait_until_ns:st.wait_until_ns,next_ns:st.next_ns,last_recheck_ns:st.last_recheck_ns,ended:true}
+                let step=Step{text:st.pending.clone(),scan_pos:st.scan_pos.clone(),after_pos:st.after_pos.clone(),scan_cursor:st.scan_cursor.clone(),wait_until_ns:st.wait_until_ns,next_ns:st.next_ns,last_recheck_ns:st.last_recheck_ns,workspace_epoch:st.workspace_epoch,global_epoch:st.global_epoch,ended:true}
                 next.push(settle(st,step))
             }
         }
@@ -286,7 +289,8 @@ priv fn drain_one(move st:Stream,now:u64) -> (Stream,SseDrain) {
         ws:st.ws.clone(),is_inbox:st.is_inbox,filter:st.filter.clone(),claims:st.claims.clone(),
         scan_pos:st.scan_pos.clone(),after_pos:st.after_pos.clone(),scan_cursor:st.scan_cursor.clone(),
         deadline_ns:st.deadline_ns,wait_until_ns:st.wait_until_ns,next_ns:st.next_ns,
-        last_recheck_ns:st.last_recheck_ns,last_write_ns:last,pending:"",ended:ended,
+        last_recheck_ns:st.last_recheck_ns,last_write_ns:last,
+        workspace_epoch:st.workspace_epoch,global_epoch:st.global_epoch,pending:"",ended:ended,
     }
     (kept,SseDrain{found:true,text:text,done:done})
 }
@@ -297,10 +301,11 @@ pub fn sse_due(r:SseRegistry,now:u64) -> Vec<SseJob> {
         for st in s.streams {
             if !st.ended && st.pending.len==0u64 && st.next_ns<=now && now<st.deadline_ns {
                 out.push(SseJob{
-                    key:st.key,actor_id:st.actor_id.clone(),token:st.token.clone(),ws:st.ws.clone(),
+                    key:st.key,actor_id:st.actor_id.clone(),user_id:st.user_id.clone(),token:st.token.clone(),ws:st.ws.clone(),
                     is_inbox:st.is_inbox,filter:st.filter.clone(),claims:st.claims.clone(),
                     scan_pos:st.scan_pos.clone(),after_pos:st.after_pos.clone(),scan_cursor:st.scan_cursor.clone(),
                     deadline_ns:st.deadline_ns,wait_until_ns:st.wait_until_ns,last_recheck_ns:st.last_recheck_ns,
+                    workspace_epoch:st.workspace_epoch,global_epoch:st.global_epoch,
                 })
             }
         }
@@ -316,6 +321,8 @@ priv struct Step {
     wait_until_ns:u64,
     next_ns:u64,
     last_recheck_ns:u64,
+    workspace_epoch:i64,
+    global_epoch:i64,
     ended:bool,
 }
 
@@ -340,6 +347,7 @@ priv fn settle(move st:Stream,move step:Step) -> Stream {
         scan_pos:step.scan_pos,after_pos:step.after_pos,scan_cursor:step.scan_cursor,
         deadline_ns:st.deadline_ns,wait_until_ns:step.wait_until_ns,next_ns:step.next_ns,
         last_recheck_ns:step.last_recheck_ns,last_write_ns:st.last_write_ns,
+        workspace_epoch:step.workspace_epoch,global_epoch:step.global_epoch,
         pending:step.text,ended:step.ended,
     }
 }
@@ -351,14 +359,22 @@ priv fn wait_until(now:u64,deadline:u64) -> u64 {
 }
 
 priv fn check_stream(c:Config,job:SseJob,now:u64) -> Step needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} fails {Error,plasma.auth.accounts.Error,plasma.auth.agents.Error,plasma.auth.policy.AuthError,plasma.workspaces.Error,plasma.messages.Error,plasma.db.sqlite.Error,plasma.auth.trust.Error,sql.Error} {
-    let recheck=now>=job.last_recheck_ns+SSE_RECHECK_NS
+    let probe=plasma.auth.accounts.recheck_stream(c.admin.installation,c.admin.google,job.token.clone(),job.ws.clone(),job.actor_id.clone(),job.user_id.clone())?
+    let moved=probe.last_seq>job.scan_pos.seq || probe.retention_floor>job.scan_pos.seq
+    let epochs=probe.workspace_epoch!=job.workspace_epoch || probe.global_epoch!=job.global_epoch
     let wait_expired=now>=job.wait_until_ns
-    let moved=plasma.messages.moved(job.ws.clone(),job.scan_pos.seq)?
-    if !(moved || recheck || wait_expired) {
-        return Step{text:"",scan_pos:job.scan_pos.clone(),after_pos:job.after_pos.clone(),scan_cursor:job.scan_cursor.clone(),wait_until_ns:job.wait_until_ns,next_ns:now+SSE_TICK_NS,last_recheck_ns:job.last_recheck_ns,ended:false}
+    let due=job.is_inbox && plasma.db.sqlite.inbox_due(job.ws.clone(),job.actor_id.clone(),job.scan_pos.ms)?>0i64
+    let idle=!(moved || epochs || wait_expired || due)
+    if idle && !probe.refresh {
+        return Step{text:"",scan_pos:job.scan_pos.clone(),after_pos:job.after_pos.clone(),scan_cursor:job.scan_cursor.clone(),wait_until_ns:job.wait_until_ns,next_ns:now+SSE_RECHECK_NS,last_recheck_ns:now,workspace_epoch:job.workspace_epoch,global_epoch:job.global_epoch,ended:false}
     }
     let base=plasma.api.admin.revalidate(c.admin.clone(),job.token.clone())?
-    if base.actor_id!=job.actor_id {fail Error.Internal}
+    if base.actor_id!=job.actor_id || base.user_id!=job.user_id {fail Error.Internal}
+    if idle {
+        // Only the brute session refresh is due; no page is read for an idle
+        // stream whose event head and authorization epochs are unchanged.
+        return Step{text:"",scan_pos:job.scan_pos.clone(),after_pos:job.after_pos.clone(),scan_cursor:job.scan_cursor.clone(),wait_until_ns:job.wait_until_ns,next_ns:now+SSE_RECHECK_NS,last_recheck_ns:now,workspace_epoch:job.workspace_epoch,global_epoch:job.global_epoch,ended:false}
+    }
     let p=apply_claims(job.ws.clone(),base,job.claims.clone())?
     let rid=plasma.auth.trust.new_token()?
     let plan=Plan{is_inbox:job.is_inbox,ws:job.ws.clone(),filter:job.filter.clone()}
@@ -371,7 +387,7 @@ priv fn check_stream(c:Config,job:SseJob,now:u64) -> Step needs {std.sys.Process
     let text=if deliver {frames_text(page,kind,.Some(job.after_pos.clone()))} else {""}
     let after_pos=if deliver {pos.clone()} else {job.after_pos.clone()}
     let wait=if deliver {wait_until(now,job.deadline_ns)} else {job.wait_until_ns}
-    Step{text:text,scan_pos:pos,after_pos:after_pos,scan_cursor:cursor,wait_until_ns:wait,next_ns:now+SSE_TICK_NS,last_recheck_ns:now,ended:false}
+    Step{text:text,scan_pos:pos,after_pos:after_pos,scan_cursor:cursor,wait_until_ns:wait,next_ns:now+SSE_TICK_NS,last_recheck_ns:now,workspace_epoch:probe.workspace_epoch,global_epoch:probe.global_epoch,ended:false}
 }
 
 pub fn sse_run(r:SseRegistry,key:str,admin:plasma.api.admin.Config,move jobs:Vec<SseJob>,now:u64) needs {std.sys.Process,sql.Db,plasma.auth.trust.Native} {
@@ -383,6 +399,8 @@ pub fn sse_run(r:SseRegistry,key:str,admin:plasma.api.admin.Config,move jobs:Vec
         let saved_cursor=job.scan_cursor.clone()
         let saved_wait=job.wait_until_ns
         let saved_last=job.last_recheck_ns
+        let saved_ws_epoch=job.workspace_epoch
+        let saved_global_epoch=job.global_epoch
         let step:Step=try {check_stream(cfg,job,now)?} catch {
             Error.InvalidRequest | Error.GrantLockout | Error.GrantInvalid | Error.GrantEmpty | Error.GrantMissingPrincipal | Error.GrantNotFound | Error.Unsupported | Error.InvalidCursor | Error.WrongOrigin | Error.InvalidPost | Error.NotTask | Error.InvalidProfile | Error.InvalidScope | Error.Internal
             | plasma.auth.accounts.Error.AuthRequired | plasma.auth.accounts.Error.InvalidCredential | plasma.auth.accounts.Error.ExpiredCredential | plasma.auth.accounts.Error.RevokedCredential | plasma.auth.accounts.Error.LoginReplay | plasma.auth.accounts.Error.NotFound | plasma.auth.accounts.Error.Forbidden | plasma.auth.accounts.Error.Conflict | plasma.auth.accounts.Error.InvalidInput | plasma.auth.accounts.Error.AuthUnavailable
@@ -393,7 +411,7 @@ pub fn sse_run(r:SseRegistry,key:str,admin:plasma.api.admin.Config,move jobs:Vec
             | plasma.db.sqlite.Error.CommitUnknown | plasma.db.sqlite.Error.Conflict | plasma.db.sqlite.Error.CursorExpired | plasma.db.sqlite.Error.InvalidInput | plasma.db.sqlite.Error.Corrupt
             | plasma.auth.trust.Error.InvalidInput | plasma.auth.trust.Error.Unavailable | plasma.auth.trust.Error.UnsafeInstallation
             | sql.Error.Connection | sql.Error.Busy | sql.Error.Timeout | sql.Error.UniqueViolation | sql.Error.ForeignKeyViolation | sql.Error.Constraint | sql.Error.Syntax {at:_} | sql.Error.NotFound | sql.Error.Decode | sql.Error.Transaction | sql.Error.MigrationMismatch {version:_} | sql.Error.Usage | sql.Error.Internal
-            =>Step{text:"",scan_pos:saved_scan,after_pos:saved_after,scan_cursor:saved_cursor,wait_until_ns:saved_wait,next_ns:now+SSE_TICK_NS,last_recheck_ns:saved_last,ended:true},
+            =>Step{text:"",scan_pos:saved_scan,after_pos:saved_after,scan_cursor:saved_cursor,wait_until_ns:saved_wait,next_ns:now+SSE_TICK_NS,last_recheck_ns:saved_last,workspace_epoch:saved_ws_epoch,global_epoch:saved_global_epoch,ended:true},
         }
         apply(r,k,step)
     }
@@ -404,7 +422,7 @@ pub fn sse_start(config:Config,reg:SseRegistry,meta:http.RequestMeta,req:http.Re
     let res:Result<Prepared,StartError>=try start_checked(config,req,now,lifetime_ns)
     match res {
         .Ok(prep)=>{
-            if !sse_register(reg,meta.request_id,prep.p,prep.claims,prep.ws,prep.is_inbox,prep.filter,prep.scan_pos,prep.scan_cursor,prep.pending,prep.token,now,prep.deadline) {
+            if !sse_register(reg,meta.request_id,prep.p,prep.claims,prep.ws,prep.is_inbox,prep.filter,prep.scan_pos,prep.scan_cursor,prep.pending,prep.token,now,prep.deadline,prep.workspace_epoch,prep.global_epoch) {
                 // Board clients retry 5xx (except 501) with backoff, never 4xx.
                 return .Reply(err(503u16,"rate_limited").with_header("Retry-After","1"))
             }
@@ -442,6 +460,8 @@ priv struct Prepared {
     pending:str,
     token:str,
     deadline:u64,
+    workspace_epoch:i64,
+    global_epoch:i64,
 }
 
 priv fn start_checked(config:Config,req:http.Request,now:u64,lifetime_ns:u64)
@@ -471,6 +491,9 @@ priv fn start_checked(config:Config,req:http.Request,now:u64,lifetime_ns:u64)
             }
         }
         let plan=Plan{is_inbox:is_inbox,ws:ws.clone(),filter:filter.clone()}
+        // Capture epochs before the first read: a policy change racing the
+        // read is noticed by the next pump probe.
+        let state=plasma.db.sqlite.stream_state(ws.clone())?
         let page=read_page(config,plan,p.clone(),rid,true,mut_last,mut_after,.None)?
         let scan_pos=page.position.clone()
         let scan_cursor=page.cursor.clone()
@@ -480,7 +503,7 @@ priv fn start_checked(config:Config,req:http.Request,now:u64,lifetime_ns:u64)
         let claims=capture_claims(req)
         let token=plasma.api.admin.session_handle(config.admin.clone(),req)?
         let deadline=if lifetime_ns==0u64 {now+SSE_DEFAULT_LIFETIME_NS} else {now+lifetime_ns}
-        Prepared{p:p,claims:claims,ws:ws,is_inbox:is_inbox,filter:filter,scan_pos:scan_pos,scan_cursor:scan_cursor,pending:pending,token:token,deadline:deadline}
+        Prepared{p:p,claims:claims,ws:ws,is_inbox:is_inbox,filter:filter,scan_pos:scan_pos,scan_cursor:scan_cursor,pending:pending,token:token,deadline:deadline,workspace_epoch:state.workspace_epoch,global_epoch:state.global_epoch}
     } catch {
         Error.InvalidRequest | plasma.messages.Error.InvalidRequest | plasma.auth.accounts.Error.InvalidInput | plasma.auth.policy.AuthError.InvalidInput | plasma.auth.agents.Error.InvalidInput=>fail StartError.InvalidRequest,
         Error.InvalidCursor=>fail StartError.InvalidCursor,

@@ -45,6 +45,17 @@ priv fn rows(id: u64, q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Err
     }
 }
 
+// Single-statement autocommit probe for cheap stream revalidation. No clock
+// sampling, writer lock or explicit transaction is needed to read a row or
+// the database clock in the SELECT itself.
+priv fn auto_rows(q: sql.Query) -> sql.Rows needs { sql.Db } fails { sql.Error } {
+    let (s,p) = q.build(repository_dialect()?)?
+    match sql.Db.run(sql.TxScope.Auto, .Query,s,p.view_of(),0u64)? {
+        sql.BatchOut.Rows { rows } => move rows,
+        _ => fail sql.Error.Internal,
+    }
+}
+
 priv fn select<T: sql.Row>(scope: Scope,q: sql.Query) -> Vec<T> needs { sql.Db } fails { sql.Error } {
     let found = rows(scope.transaction_id,q)?
     let result: Vec<T> = Vec.with_capacity<T>(found.items.len())
@@ -60,6 +71,18 @@ priv fn one<T: sql.Row>(scope: Scope,q: sql.Query) -> Option<T> needs { sql.Db }
     if result.len() > 1u64 { fail sql.Error.Decode }
     if result.len() == 0u64 { return .None }
     let .Ok(item) = try result.pop() else { fail sql.Error.Internal }
+    .Some(item)
+}
+
+priv fn auto_one<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let found = auto_rows(q)?
+    if found.items.len() > 1u64 { fail sql.Error.Decode }
+    if found.items.len() == 0u64 { return .None }
+    let columns = T.columns()
+    let map = sql.resolve_columns(columns.view_of(),found.columns.view_of())?
+    let result: Vec<T> = Vec.with_capacity<T>(1u64)
+    for row in found.items.view_of() { result.push(T.from_indexed(row,map.view_of())?) }
+    let .Ok(item)=try result.pop() else { fail sql.Error.Internal }
     .Some(item)
 }
 
@@ -347,6 +370,31 @@ pub struct AuthorizationEpochs {
 // global identity deactivation/reactivation can affect every workspace.
 pub fn auth_epochs(scope:Scope) -> AuthorizationEpochs needs { sql.Db } fails { sql.Error } {
     AuthorizationEpochs { workspace:authorization_epoch(scope)?,global:scalar<i64>(scope.transaction_id,sql"SELECT auth_epoch FROM auth_clock WHERE singleton=1")? }
+}
+
+@derive(sql.Row)
+pub struct StreamState {
+    pub last_seq:i64,
+    pub retention_floor:i64,
+    pub workspace_epoch:i64,
+    pub global_epoch:i64,
+}
+
+// One autocommit row for idle stream wake-up and authorization-change checks.
+pub fn stream_state(ws:str) -> StreamState needs {sql.Db} fails {sql.Error} {
+    let q=sql"SELECT h.last_seq AS last_seq,h.retention_floor AS retention_floor,h.auth_epoch AS workspace_epoch,a.auth_epoch AS global_epoch FROM stream_heads h JOIN auth_clock a ON a.singleton=1 WHERE h.workspace_id=$ws"
+    auto_one<StreamState>(q)? ?? fail sql.Error.NotFound
+}
+
+@derive(sql.Row)
+priv struct DueCount {n:i64}
+
+// Whether an inbox stream has a due snooze to wake since its last page.
+pub fn inbox_due(ws:str,actor:str,after_ms:i64) -> i64 needs {sql.Db} fails {sql.Error} {
+    let clock=if repository_dialect()?==.Postgres {"floor(extract(epoch from clock_timestamp())*1000)::BIGINT"} else {"CAST(unixepoch('subsec')*1000 AS INTEGER)"}
+    let now=if repository_dialect()?==.Postgres {"GREATEST(h.last_wall_ms,a.last_wall_ms,${clock})"} else {"max(h.last_wall_ms,a.last_wall_ms,${clock})"}
+    let q=sql"SELECT count(*) AS n FROM inbox i JOIN stream_heads h ON h.workspace_id=i.workspace_id JOIN auth_clock a ON a.singleton=1 WHERE i.workspace_id=$ws AND i.actor_id=$actor AND i.snoozed_until_ms IS NOT NULL AND i.snoozed_until_ms>$after_ms AND i.snoozed_until_ms<=${sql.frag(now)}"
+    (auto_one<DueCount>(q)? ?? DueCount{n:0i64}).n
 }
 
 // Opaque identity of this current callback's transaction for policy permit

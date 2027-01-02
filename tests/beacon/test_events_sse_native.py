@@ -406,6 +406,37 @@ def case_inbox(port, base, owner, member, cookies, sql_exec, sql_query):
     assert badq.status == 400 and json.loads(badq.body)["error"]["code"] == "invalid_cursor", (badq.status, badq.body)
     badq.close()
 
+    # A snooze that runs out wakes the idle inbox stream without any write.
+    st, raw, _ = request(port, base + "/me/inbox/events?wait=0", headers={"Cookie": member_cookie})
+    assert st == 200 and "cursor" in json.loads(raw), (st, raw[:200])
+    head = json.loads(raw)["cursor"]
+    snooze = open_sse(port, base + "/me/inbox/events?after=" + quote(head), member_cookie)
+    expect_headers(snooze, "inbox snooze")
+    first_frames(snooze, "inbox snooze connected")
+    init = snooze.frame(timeout=5)
+    assert init and init["id"] and init["data"] == "", init
+    until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
+    snoozed = member.json_call(base + "/me/inbox/snooze", "POST", {"id": msg["id"], "until": until})
+    assert snoozed["item"]["snoozed"] and snoozed["item"]["snoozed"].startswith(until[:19]), snoozed
+    sf = snooze.frame_with(lambda f: f["event"] == "inbox", timeout=5)
+    assert sf is not None, "snooze change event missing"
+    sb = json.loads(sf["data"])
+    assert sb["change"] == "snoozed" and sb["item"]["thread"] == msg["id"], sb
+    # Move only the stored due time across the read position; no event or head
+    # change tells the stream, so the inbox due probe itself must wake it.
+    time.sleep(0.1)
+    ws = owner_ws(base)
+    member_actor = member.json_call("/api/session")["actor"]["id"]
+    due_ms = int(time.time() * 1000)
+    sql_exec("UPDATE inbox SET snoozed_until_ms=? WHERE workspace_id=? AND actor_id=? AND item_id=?",
+             (due_ms, ws, member_actor, msg["id"]))
+    woke = snooze.frame_with(lambda f: f["event"] == "inbox" and json.loads(f["data"]).get("change") == "woke", timeout=5)
+    assert woke is not None, "snooze expiry wake missing"
+    wb = json.loads(woke["data"])
+    assert wb["item"]["thread"] == msg["id"] and wb["item"]["snoozed"] is None, wb
+    snooze.close()
+    print("INBOX snooze wake=1")
+
 
 def case_revocation(port, base, owner, cookies, sql_exec, sql_query):
     # Fresh session revoked during a held read; a post must not produce a data frame.
@@ -487,6 +518,122 @@ def case_grant_narrowing(port, base, owner, member, cookies, sql_exec, sql_query
     finally:
         owner.json_call(base + "/grants/default/update", "POST", {"can": {"*": "all"}})
         s.close()
+
+
+def case_idle_access(port, base, owner, member, cookies, sql_exec, sql_query):
+    ws = owner_ws(base)
+    owner_cookie, member_cookie = cookies["owner"], cookies["member"]
+
+    # Removed workspace membership closes an idle stream within the same bound
+    # even when the direct database update does not bump an epoch counter.
+    extra, extra_base = login_invite(port, ws, invitation(owner, base, ws, "member@example.invalid"), "same-member-email")
+    extra_cookie = cookie_of(extra)
+    extra_actor = extra.json_call("/api/session")["actor"]["id"]
+    user_id = sql_query("SELECT m.user_id FROM memberships m JOIN actors a ON a.user_id=m.user_id WHERE m.workspace_id=? AND a.actor_id=?", (ws, extra_actor))[0][0]
+    head = json.loads(request(port, base + "/events?wait=0", headers={"Cookie": extra_cookie})[1])["cursor"]
+    ms = open_sse(port, base + "/events?after=" + quote(head), extra_cookie)
+    expect_headers(ms, "membership stream")
+    first_frames(ms, "membership connected")
+    init = ms.frame(timeout=5)
+    assert init and init["id"] and init["data"] == "", init
+    time.sleep(0.2)
+    sql_exec("UPDATE memberships SET active=FALSE WHERE workspace_id=? AND user_id=?", (ws, user_id))
+    removed_at = time.monotonic()
+    frames = ms.until_eof(timeout=2.5)
+    closed_after = time.monotonic() - removed_at
+    assert closed_after <= 1.0, f"membership close took {closed_after:.3f}s"
+    assert not [f for f in frames if f["event"] in ("board", "inbox") or f["data"]], frames
+    ms.close()
+    print(f"IDLE membership close_ms={closed_after*1000:.1f}")
+
+    # A channel made private after the stream opened clips new events and
+    # still delivers later visible events once (no leak, no miss).
+    owner.json_call(base + "/channels", "POST", {"path": "race-private"})
+    head = json.loads(request(port, base + "/events?wait=0", headers={"Cookie": member_cookie})[1])["cursor"]
+    priv = open_sse(port, base + "/events?after=" + quote(head), member_cookie)
+    expect_headers(priv, "private clip stream")
+    first_frames(priv, "private clip connected")
+    init = priv.frame(timeout=5)
+    assert init and init["id"] and init["data"] == "", init
+    sql_exec("UPDATE channels SET visibility='restricted' WHERE workspace_id=? AND path='race-private'", (ws,))
+    owner_actor = owner.json_call("/api/session")["actor"]["id"]
+    priv_id = sql_query("SELECT channel_id FROM channels WHERE workspace_id=? AND path='race-private'", (ws,))[0][0]
+    sql_exec("INSERT INTO channel_access(workspace_id,channel_id,actor_id) VALUES(?,?,?)", (ws, priv_id, owner_actor))
+    hidden = owner.json_call(base + "/messages", "POST",
+                             {"channel": "race-private", "text": "hidden private words", "id": "sse-race-hidden"})["message"]
+    visible = owner.json_call(base + "/messages", "POST",
+                              {"channel": "general", "text": "visible after private", "id": "sse-race-visible"})["message"]
+    ev = priv.frame_with(lambda f: f["event"] == "board", timeout=5)
+    assert ev is not None, "visible event after private change missing"
+    data = json.loads(ev["data"])
+    assert data["message"]["id"] == visible["id"], data
+    assert hidden["id"] not in ev["data"] and "hidden private words" not in ev["data"], ev
+    priv.close()
+    print("IDLE private clip=1")
+
+    # Narrowed x-board-can applies on every moved read and clips other channels.
+    head = json.loads(request(port, base + "/events?wait=0", headers={"Cookie": owner_cookie})[1])["cursor"]
+    narrow = open_sse(port, base + "/events?after=" + quote(head), owner_cookie, {"X-Board-Can": "general=read"})
+    expect_headers(narrow, "narrowed stream")
+    first_frames(narrow, "narrowed connected")
+    init = narrow.frame(timeout=5)
+    assert init and init["id"] and init["data"] == "", init
+    owner.json_call(base + "/messages", "POST",
+                    {"channel": "other", "text": "narrowed away", "id": "sse-can-hidden"})
+    allowed = owner.json_call(base + "/messages", "POST",
+                              {"channel": "general", "text": "narrowed allowed", "id": "sse-can-allowed"})["message"]
+    nev = narrow.frame_with(lambda f: f["event"] == "board", timeout=5)
+    assert nev is not None and json.loads(nev["data"])["message"]["id"] == allowed["id"], nev
+    assert "narrowed away" not in nev["data"] and "sse-can-hidden" not in nev["data"], nev
+    narrow.close()
+    print("IDLE can clip=1")
+
+    # A burst crossing multiple pump checks delivers every event once in order.
+    head = json.loads(request(port, base + "/events?wait=0", headers={"Cookie": owner_cookie})[1])["cursor"]
+    burst = open_sse(port, base + "/events?channel=general&after=" + quote(head), owner_cookie)
+    expect_headers(burst, "burst stream")
+    first_frames(burst, "burst connected")
+    init = burst.frame(timeout=5)
+    assert init and init["id"] and init["data"] == "", init
+    posted = []
+    for i in range(20):
+        m = owner.json_call(base + "/messages", "POST",
+                            {"channel": "general", "text": f"burst {i}", "id": f"sse-burst-{i}"})["message"]
+        posted.append(m["id"])
+        time.sleep(0.02)
+    got = []
+    deadline = time.monotonic() + 10
+    while len(got) < len(posted) and time.monotonic() < deadline:
+        f = burst.frame_with(lambda f: f["event"] == "board", timeout=max(0.1, deadline - time.monotonic()))
+        if f is None:
+            break
+        got.append(json.loads(f["data"])["message"]["id"])
+    assert got == posted, ("burst mismatch", len(got), len(posted), got[:5], got[-5:])
+    burst.close()
+    print("IDLE burst events=20 unique=1")
+
+    # Near the idle margin the stream still refreshes the session through the
+    # full browser revalidation path, so an open stream keeps it alive.
+    member_actor = member.json_call("/api/session")["actor"]["id"]
+    cred = sql_query("SELECT s.credential_id FROM browser_sessions s JOIN credentials c ON c.credential_id=s.credential_id WHERE c.actor_id=?", (member_actor,))[0][0]
+    head = json.loads(request(port, base + "/events?wait=0", headers={"Cookie": member_cookie})[1])["cursor"]
+    alive = open_sse(port, base + "/events?after=" + quote(head), member_cookie)
+    expect_headers(alive, "refresh stream")
+    first_frames(alive, "refresh connected")
+    init = alive.frame(timeout=5)
+    assert init and init["id"] and init["data"] == "", init
+    time.sleep(0.2)
+    near = int(time.time() * 1000) + 1500
+    sql_exec("UPDATE browser_sessions SET idle_until_ms=? WHERE credential_id=?", (near, cred))
+    time.sleep(2.3)
+    still = sql_query("SELECT idle_until_ms FROM browser_sessions WHERE credential_id=?", (cred,))[0][0]
+    assert still > near + 10000, ("idle session was not refreshed", still, near)
+    msg = owner.json_call(base + "/messages", "POST",
+                          {"channel": "general", "text": "after idle refresh", "id": "sse-refresh-live"})["message"]
+    rf = alive.frame_with(lambda f: f["event"] == "board" and json.loads(f["data"])["message"]["id"] == msg["id"], timeout=5)
+    assert rf is not None, "stream did not survive idle refresh"
+    alive.close()
+    print("IDLE session refresh=1")
 
 
 def open_extra_stream(port, base, cookie, label):
@@ -690,6 +837,8 @@ def run_backend(binary, venv, revision, scratch, pg_native, backend):
         print(f"PASS {tag} events-sse revocation")
         case_grant_narrowing(port, base, owner, member, cookies, sql_exec, sql_query)
         print(f"PASS {tag} events-sse grant-narrowing")
+        case_idle_access(port, base, owner, member, cookies, sql_exec, sql_query)
+        print(f"PASS {tag} events-sse idle-access")
         case_pool_and_deadline(port, base, owner, member, cookies, sql_exec, sql_query)
         print(f"PASS {tag} events-sse pool-deadline")
     assert proc.returncode == 0, f"server did not stop cleanly: {proc.returncode}"
