@@ -2,8 +2,10 @@
 """Static safety checks for Gauge-owned fast/outer CI workflows."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -555,11 +557,30 @@ class FastResultAndRunnerTests(unittest.TestCase):
                 text=True, capture_output=True,
             )
             self.assertEqual(parallel.returncode, 0, parallel.stderr)
-            self.assertEqual(json.loads(serial_ev.read_text()), json.loads(parallel_ev.read_text()))
+            serial_data = json.loads(serial_ev.read_text())
+            parallel_data = json.loads(parallel_ev.read_text())
+            self.assertEqual(serial_data, parallel_data)
+            self.assertEqual(serial_data["planned"], 4)
+            self.assertEqual(serial_data["notRunAfterFailure"], 0)
             self.assertEqual(
-                [line for line in serial.stdout.splitlines() if line.startswith(("RUN ", "- "))],
-                [line for line in parallel.stdout.splitlines() if line.startswith(("RUN ", "- "))],
+                serial_data["ran"] + serial_data["skipped"] + serial_data["failed"]
+                + serial_data["notRunAfterFailure"],
+                serial_data["planned"],
             )
+            self.assertEqual(
+                [line for line in serial.stdout.splitlines() if line.startswith("- ")],
+                [line for line in parallel.stdout.splitlines() if line.startswith("- ")],
+            )
+            # Command start lines are emitted immediately by worker threads, so
+            # ordering between parallel commands is not guaranteed.
+            self.assertEqual(
+                sorted(line for line in serial.stdout.splitlines() if line.startswith("RUN ")),
+                sorted(line for line in parallel.stdout.splitlines() if line.startswith("RUN ")),
+            )
+            for name in ("RUN ", "FINISH ", "- totals:"):
+                self.assertIn(name, parallel.stdout)
+            self.assertIn("seconds=", parallel.stdout)
+            self.assertIn("alpha1", parallel.stdout)
             rows = [json.loads((marks / f"{name}.json").read_text())
                     for name in ("alpha1", "alpha2", "beta1", "beta2")]
             self.assertEqual(len({row["scratch"] for row in rows}), 4)
@@ -645,6 +666,133 @@ class FastResultAndRunnerTests(unittest.TestCase):
                 [line for line in serial.stdout.splitlines() if line.startswith("- ")],
                 [line for line in parallel.stdout.splitlines() if line.startswith("- ")],
             )
+
+    def test_runner_fails_when_planned_command_never_ran(self):
+        mod = self.load("ci_run_suites")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            script = root / "probe.py"
+            script.write_text("print('probe ran')\n")
+            table = {"suites": [{
+                "id": "demo",
+                "sqlite": [
+                    [sys.executable, str(script), "1"],
+                    [sys.executable, str(script), "2"],
+                    [sys.executable, str(script), "3"],
+                ],
+                "postgres": [],
+            }]}
+            table_path = root / "suites.json"
+            table_path.write_text(json.dumps(table))
+            plan_path = root / "plan.json"
+            plan_path.write_text(json.dumps({"selectedSuites": ["demo"]}))
+            original = mod.execute_task
+            saved = {
+                sig: signal.getsignal(sig)
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+            }
+            try:
+                for jobs in ("1", "2"):
+                    with self.subTest(jobs=jobs):
+                        evidence_path = root / f"evidence-{jobs}.json"
+                        calls = []
+
+                        def dropping_execute(event, task_root, backend):
+                            calls.append(event["index"])
+                            if event["index"] == 2:
+                                return None
+                            return original(event, task_root, backend)
+
+                        mod.execute_task = dropping_execute
+                        output = io.StringIO()
+                        with contextlib.redirect_stdout(output):
+                            rc = mod.main([
+                                "--plan", str(plan_path), "--table", str(table_path),
+                                "--backend", "sqlite", "--root", str(root),
+                                "--binary", str(script), "--venv", str(root),
+                                "--scratch", str(root / f"scratch-{jobs}"),
+                                "--jobs", jobs, "--evidence-out", str(evidence_path),
+                            ])
+                        self.assertEqual(rc, 1, output.getvalue())
+                        self.assertIn("planned command never ran", output.getvalue())
+                        evidence = json.loads(evidence_path.read_text())
+                        self.assertEqual(evidence["result"], "fail")
+                        self.assertEqual(evidence["planned"], 3)
+                        self.assertEqual(evidence["ran"], 1)
+                        self.assertEqual(evidence["failed"], 1)
+                        self.assertEqual(evidence["notRunAfterFailure"], 1)
+                        self.assertEqual(
+                            evidence["ran"] + evidence["skipped"] + evidence["failed"]
+                            + evidence["notRunAfterFailure"],
+                            evidence["planned"],
+                        )
+                        self.assertEqual(
+                            evidence["failure"]["error"], "planned command never ran"
+                        )
+                        self.assertEqual(
+                            [row["status"] for row in evidence["suites"]["demo"]["commands"]],
+                            ["pass", "fail", "not-run-after-failure"],
+                        )
+                        self.assertIn(
+                            "not-run-after-failure=1 planned=3", output.getvalue()
+                        )
+            finally:
+                mod.execute_task = original
+                for sig, handler in saved.items():
+                    signal.signal(sig, handler)
+
+    def test_runner_interruption_prints_tail_and_writes_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ready = root / "ready"
+            script = root / "slow.py"
+            script.write_text(
+                "import pathlib, sys, time\n"
+                "ready = pathlib.Path(sys.argv[1])\n"
+                "print('line before interrupt', flush=True)\n"
+                "ready.write_text('ready')\n"
+                "time.sleep(60)\n"
+            )
+            table = {"suites": [{
+                "id": "slow",
+                "sqlite": [[sys.executable, str(script), str(ready)]],
+                "postgres": [],
+            }]}
+            base, scratch = self.runner_fixture(root, script, table)
+            evidence_path = root / "interrupted.json"
+            runner = subprocess.Popen(
+                base + ["--jobs", "2", "--evidence-out", str(evidence_path)],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists():
+                    if runner.poll() is not None:
+                        out, _ = runner.communicate()
+                        self.fail(f"runner exited before command start: {out}")
+                    if time.monotonic() > deadline:
+                        self.fail("command did not start")
+                    time.sleep(0.05)
+                runner.terminate()
+                out, _ = runner.communicate(timeout=10)
+            finally:
+                if runner.poll() is None:
+                    runner.kill()
+                    runner.wait(timeout=5)
+            self.assertEqual(runner.returncode, 128 + signal.SIGTERM, out)
+            self.assertIn("INTERRUPTED suite=slow", out)
+            self.assertIn("line before interrupt", out)
+            evidence = json.loads(evidence_path.read_text())
+            self.assertEqual(evidence["status"], "interrupted")
+            self.assertEqual(evidence["result"], "interrupted")
+            self.assertEqual(evidence["signal"], signal.SIGTERM)
+            self.assertEqual(len(evidence["interruptedCommands"]), 1)
+            command = evidence["interruptedCommands"][0]
+            self.assertEqual(command["suite"], "slow")
+            self.assertIn("line before interrupt", command["lastErrorLines"])
+            output_path = pathlib.Path(command["output"])
+            self.assertTrue(output_path.is_relative_to(scratch))
+            self.assertIn("line before interrupt", output_path.read_text())
 
     def test_runner_reports_sigkill_as_oom_and_keeps_exit_code(self):
         with tempfile.TemporaryDirectory() as tmp:

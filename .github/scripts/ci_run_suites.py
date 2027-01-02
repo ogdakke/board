@@ -52,6 +52,24 @@ def write_evidence(path: str | pathlib.Path, evidence: dict) -> None:
 
 _ACTIVE_PROCESSES: set[subprocess.Popen] = set()
 _ACTIVE_PROCESSES_LOCK = threading.Lock()
+_PRINT_LOCK = threading.Lock()
+_ACTIVE_RUNS: dict[int, dict] = {}
+_ACTIVE_RUNS_LOCK = threading.Lock()
+_SIGNAL_SNAPSHOT: list[dict] = []
+
+
+class RunnerInterrupted(Exception):
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"interrupted by signal {signum}")
+        self.signum = signum
+
+
+def emit(text: str) -> None:
+    with _PRINT_LOCK:
+        sys.stdout.write(text)
+        if text and not text.endswith("\n"):
+            sys.stdout.write("\n")
+        sys.stdout.flush()
 
 
 def _signal_process_group(pgid: int, signum: int) -> None:
@@ -84,42 +102,74 @@ def _terminate_active_processes() -> None:
         _terminate_process(proc)
 
 
-def run_captured(argv: list[str], cwd: pathlib.Path, env: dict[str, str]) -> tuple[int, list[str]]:
-    """Run a suite command while streaming output and keeping a bounded tail."""
-    rc, tail, output_lines = run_captured_capture(argv, cwd, env)
-    for line in output_lines:
-        sys.stdout.write(line)
-    sys.stdout.flush()
-    return rc, tail
-
-
-def run_captured_capture(argv: list[str], cwd: pathlib.Path,
-                         env: dict[str, str]) -> tuple[int, list[str], list[str]]:
-    """Run one command and capture its full output plus bounded tail."""
+def run_captured_capture(event: dict, cwd: pathlib.Path,
+                         backend: str) -> tuple[int, list[str], float]:
+    """Run one command, write its output live to its own file while running,
+    print start/finish lines immediately and print its full output on finish.
+    """
+    argv = [str(v) for v in event["argv"]]
+    env = event["env"]
+    output_path = pathlib.Path(event["output_path"])
     tail: deque[str] = deque(maxlen=80)
-    output_lines: list[str] = []
-    proc = subprocess.Popen(
-        [str(v) for v in argv], cwd=str(cwd), env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-        start_new_session=True,
+    state = {
+        "event": event,
+        "proc": None,
+        "tail": tail,
+        "output_path": output_path,
+        "finished": False,
+    }
+    key = id(event)
+    with _ACTIVE_RUNS_LOCK:
+        _ACTIVE_RUNS[key] = state
+    started = time.monotonic()
+    emit(
+        f"RUN suite={event['suite_id']} backend={backend} index={event['index']} "
+        f"cmd={event['label']}\n"
     )
-    with _ACTIVE_PROCESSES_LOCK:
-        _ACTIVE_PROCESSES.add(proc)
-    assert proc.stdout is not None
+    proc = None
     try:
-        for line in proc.stdout:
-            output_lines.append(line)
-            tail.append(line.rstrip("\r\n")[:1000])
-        return proc.wait(), list(tail), output_lines
+        with output_path.open("w", encoding="utf-8") as output:
+            proc = subprocess.Popen(
+                argv, cwd=str(cwd), env=env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                start_new_session=True,
+            )
+            state["proc"] = proc
+            with _ACTIVE_PROCESSES_LOCK:
+                _ACTIVE_PROCESSES.add(proc)
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                output.write(line)
+                output.flush()
+                tail.append(line.rstrip("\r\n")[:1000])
+            rc = proc.wait()
+        duration = round(time.monotonic() - started, 3)
+        emit(
+            f"FINISH suite={event['suite_id']} backend={backend} "
+            f"index={event['index']} exit={rc} seconds={duration:.3f}\n"
+        )
+        # Print the command's complete output when it finishes.
+        try:
+            full_output = output_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            full_output = ""
+        if full_output:
+            emit(full_output)
+        return rc, list(tail), duration
     finally:
         with _ACTIVE_PROCESSES_LOCK:
-            _ACTIVE_PROCESSES.discard(proc)
-        if proc.poll() is None:
-            _terminate_process(proc)
-        else:
-            _signal_process_group(proc.pid, signal.SIGKILL)
-        if proc.stdout is not None:
-            proc.stdout.close()
+            if proc is not None:
+                _ACTIVE_PROCESSES.discard(proc)
+        if proc is not None:
+            if proc.poll() is None:
+                _terminate_process(proc)
+            else:
+                _signal_process_group(proc.pid, signal.SIGKILL)
+            if proc.stdout is not None:
+                proc.stdout.close()
+        with _ACTIVE_RUNS_LOCK:
+            state["finished"] = True
+            _ACTIVE_RUNS.pop(key, None)
 
 
 def substitute(value, mapping):
@@ -148,6 +198,11 @@ def command_key(argv: list[str]) -> tuple[str, ...]:
             continue
         out.append(value)
     return tuple(out)
+
+
+def execute_task(event: dict, root: pathlib.Path, backend: str) -> dict:
+    rc, tail, duration = run_captured_capture(event, root, backend)
+    return {"rc": rc, "tail": tail, "durationSeconds": duration}
 
 
 def main(argv=None) -> int:
@@ -364,6 +419,7 @@ def main(argv=None) -> int:
                 "label": label,
                 "task_id": len(tasks),
                 "suite_id": suite_id,
+                "output_path": str(task_dir / "output.log"),
             }
             tasks.append(event)
             events.append(event)
@@ -385,91 +441,139 @@ def main(argv=None) -> int:
             write_evidence(args.evidence_out, evidence)
         return 1
 
-    def execute_task(event: dict) -> dict:
-        rc, tail, output_lines = run_captured_capture(event["argv"], root, event["env"])
-        return {"rc": rc, "tail": tail, "output": output_lines}
 
     def handle_signal(signum, _frame):
+        snapshot = []
+        with _ACTIVE_RUNS_LOCK:
+            for state in _ACTIVE_RUNS.values():
+                if not state.get("finished"):
+                    snapshot.append({
+                        "event": dict(state["event"]),
+                        "tail": list(state["tail"]),
+                        "output_path": str(state["output_path"]),
+                    })
+        _SIGNAL_SNAPSHOT[:] = snapshot
         _terminate_active_processes()
-        raise SystemExit(128 + signum)
+        raise RunnerInterrupted(signum)
 
     for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(signum, handle_signal)
 
     executed: dict[int, dict] = {}
-    if args.jobs == 1:
-        failed_suites: set[str] = set()
-        for suite_plan in suites_plan:
-            if suite_plan["kind"] != "suite":
-                continue
-            suite_id = suite_plan["suite_id"]
-            for event in suite_plan["events"]:
-                if event["kind"] != "run" or suite_id in failed_suites:
+    try:
+        if args.jobs == 1:
+            failed_suites: set[str] = set()
+            for suite_plan in suites_plan:
+                if suite_plan["kind"] != "suite":
                     continue
-                result = execute_task(event)
-                executed[event["task_id"]] = result
-                if result["rc"] != 0:
-                    failed_suites.add(suite_id)
-    else:
-        pending = deque(
-            event
-            for suite_plan in suites_plan if suite_plan["kind"] == "suite"
-            for event in suite_plan["events"] if event["kind"] == "run"
-        )
-        failed_suites = set()
-        serial_suites = {
-            suite_id for suite_id, suite in suites.items()
-            if isinstance(suite, dict) and suite.get("serial") is True
-        }
-        running: dict[concurrent.futures.Future, dict] = {}
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            while pending or running:
-                if pending and pending[0]["suite_id"] in serial_suites:
-                    while running:
-                        done, _ = concurrent.futures.wait(
-                            running, return_when=concurrent.futures.FIRST_COMPLETED,
-                        )
-                        for future in done:
-                            event = running.pop(future)
-                            result = future.result()
+                suite_id = suite_plan["suite_id"]
+                for event in suite_plan["events"]:
+                    if event["kind"] != "run" or suite_id in failed_suites:
+                        continue
+                    result = execute_task(event, root, args.backend)
+                    if result is not None:
+                        executed[event["task_id"]] = result
+                        if result["rc"] != 0:
+                            failed_suites.add(suite_id)
+        else:
+            pending = deque(
+                event
+                for suite_plan in suites_plan if suite_plan["kind"] == "suite"
+                for event in suite_plan["events"] if event["kind"] == "run"
+            )
+            failed_suites = set()
+            serial_suites = {
+                suite_id for suite_id, suite in suites.items()
+                if isinstance(suite, dict) and suite.get("serial") is True
+            }
+            running: dict[concurrent.futures.Future, dict] = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                while pending or running:
+                    if pending and pending[0]["suite_id"] in serial_suites:
+                        while running:
+                            done, _ = concurrent.futures.wait(
+                                running, return_when=concurrent.futures.FIRST_COMPLETED,
+                            )
+                            for future in done:
+                                event = running.pop(future)
+                                result = future.result()
+                                if result is not None:
+                                    executed[event["task_id"]] = result
+                                    if result["rc"] != 0:
+                                        failed_suites.add(event["suite_id"])
+                        event = pending.popleft()
+                        if event["suite_id"] in failed_suites:
+                            continue
+                        result = execute_task(event, root, args.backend)
+                        if result is not None:
                             executed[event["task_id"]] = result
                             if result["rc"] != 0:
                                 failed_suites.add(event["suite_id"])
-                    event = pending.popleft()
-                    if event["suite_id"] in failed_suites:
                         continue
-                    result = execute_task(event)
-                    executed[event["task_id"]] = result
-                    if result["rc"] != 0:
-                        failed_suites.add(event["suite_id"])
-                    continue
-                while pending and len(running) < args.jobs:
-                    if pending[0]["suite_id"] in serial_suites:
-                        break
-                    event = pending.popleft()
-                    if event["suite_id"] in failed_suites:
+                    while pending and len(running) < args.jobs:
+                        if pending[0]["suite_id"] in serial_suites:
+                            break
+                        event = pending.popleft()
+                        if event["suite_id"] in failed_suites:
+                            continue
+                        running[pool.submit(execute_task, event, root, args.backend)] = event
+                    if not running:
                         continue
-                    running[pool.submit(execute_task, event)] = event
-                if not running:
-                    continue
-                done, _ = concurrent.futures.wait(
-                    running, return_when=concurrent.futures.FIRST_COMPLETED,
-                )
-                for future in done:
-                    event = running.pop(future)
-                    result = future.result()
-                    executed[event["task_id"]] = result
-                    if result["rc"] != 0:
-                        failed_suites.add(event["suite_id"])
+                    done, _ = concurrent.futures.wait(
+                        running, return_when=concurrent.futures.FIRST_COMPLETED,
+                    )
+                    for future in done:
+                        event = running.pop(future)
+                        result = future.result()
+                        if result is not None:
+                            executed[event["task_id"]] = result
+                            if result["rc"] != 0:
+                                failed_suites.add(event["suite_id"])
+    except RunnerInterrupted as exc:
+        _terminate_active_processes()
+        interrupted_tails = []
+        for item in _SIGNAL_SNAPSHOT:
+            event = item["event"]
+            tail = list(item["tail"])
+            if not tail:
+                try:
+                    tail = pathlib.Path(item["output_path"]).read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines()[-80:]
+                except OSError:
+                    tail = []
+            emit(
+                f"INTERRUPTED suite={event['suite_id']} backend={args.backend} "
+                f"index={event['index']} cmd={event['label']}\n"
+            )
+            for line in tail:
+                emit(line.rstrip("\r\n") + "\n")
+            interrupted_tails.append({
+                "suite": event["suite_id"],
+                "index": event["index"],
+                "output": item["output_path"],
+                "lastErrorLines": tail,
+            })
+        evidence.update({
+            "result": "interrupted",
+            "status": "interrupted",
+            "signal": exc.signum,
+            "interruptedCommands": interrupted_tails,
+        })
+        if args.evidence_out:
+            write_evidence(args.evidence_out, evidence)
+        return 128 + exc.signum
 
-    stream_lines: list[str] = []
     ran = 0
     skipped = 0
     failed = 0
+    not_run_after_failure = 0
+    planned = 0
     for suite_plan in suites_plan:
         kind = suite_plan["kind"]
         suite_id = suite_plan["suite_id"]
         if kind == "blocked":
+            planned += 1
             lines.append(f"- BLOCKED unknown suite id `{suite_id}`")
             failed += 1
             evidence["suites"][suite_id] = {"status": "blocked", "commands": []}
@@ -490,16 +594,13 @@ def main(argv=None) -> int:
         evidence["suites"][suite_id] = suite_evidence
         suite_failed = False
         for event in suite_plan["events"]:
-            if suite_failed:
-                break
             if event["kind"] == "skip":
+                planned += 1
                 lines.append(
                     f"- skip `{suite_id}` [{args.backend} {event['index']}] "
                     f"missing optional lane test `{event['missing']}`"
                 )
-                stream_lines.append(
-                    f"SKIP suite={suite_id} backend={args.backend} missing={event['missing']}\n"
-                )
+                emit(f"SKIP suite={suite_id} backend={args.backend} missing={event['missing']}\n")
                 skipped += 1
                 suite_evidence["commands"].append({
                     "index": event["index"], "status": "skip", "missing": event["missing"],
@@ -507,14 +608,16 @@ def main(argv=None) -> int:
                 suite_evidence["status"] = "skip"
                 continue
             if event["kind"] == "dedupe":
+                planned += 1
                 target_suite = event["target_suite"]
                 target_index = event["target_index"]
                 lines.append(
                     f"- dedupe `{suite_id}` [{args.backend} {event['index']}] "
                     f"identical command already run by `{target_suite}`"
                 )
-                stream_lines.append(
-                    f"DEDUPE suite={suite_id} backend={args.backend} matches={target_suite}\n"
+                emit(
+                    f"DEDUPE suite={suite_id} backend={args.backend} "
+                    f"matches={target_suite}\n"
                 )
                 skipped += 1
                 suite_evidence["commands"].append({
@@ -523,14 +626,43 @@ def main(argv=None) -> int:
                     "dedupedTo": {"suite": target_suite, "index": target_index},
                 })
                 continue
+            planned += 1
+            if suite_failed:
+                not_run_after_failure += 1
+                suite_evidence["commands"].append({
+                    "index": event["index"], "status": "not-run-after-failure",
+                })
+                continue
+            label = event["label"]
             result = executed.get(event["task_id"])
             if result is None:
-                break
-            label = event["label"]
-            stream_lines.append(
-                f"RUN suite={suite_id} backend={args.backend} cmd={label}\n"
-            )
-            stream_lines.extend(result["output"])
+                failed += 1
+                message = (
+                    f"planned command never ran: suite={suite_id} backend={args.backend} "
+                    f"index={event['index']} cmd={label}"
+                )
+                emit(f"FAIL suite={suite_id} exit=1\n")
+                emit(message + "\n")
+                suite_evidence["commands"].append({
+                    "index": event["index"], "status": "fail", "exitCode": 1,
+                    "error": "planned command never ran",
+                })
+                suite_evidence["status"] = "fail"
+                lines.append(
+                    f"- FAIL `{suite_id}` [{args.backend} {event['index']}] "
+                    f"exit=1: `{label}` (planned command never ran)"
+                )
+                if evidence["failure"] is None:
+                    evidence["failure"] = {
+                        "suite": suite_id,
+                        "backend": args.backend,
+                        "command": label,
+                        "exitCode": 1,
+                        "lastErrorLines": ["planned command never ran"],
+                        "error": "planned command never ran",
+                    }
+                suite_failed = True
+                continue
             if result["rc"] != 0:
                 failed += 1
                 oom = result["rc"] in (-9, 137)
@@ -552,8 +684,10 @@ def main(argv=None) -> int:
                     f"- FAIL `{suite_id}` [{args.backend} {event['index']}] "
                     f"exit={result['rc']}: `{label}`"
                 )
+                emit(f"FAIL suite={suite_id} exit={result['rc']}\n")
                 if oom:
                     lines.append(f"- {oom_line}")
+                    emit(oom_line + "\n")
                 if evidence["failure"] is None:
                     evidence["failure"] = {
                         "suite": suite_id,
@@ -564,11 +698,8 @@ def main(argv=None) -> int:
                     }
                     if oom:
                         evidence["failure"]["oom"] = True
-                stream_lines.append(f"FAIL suite={suite_id} exit={result['rc']}\n")
-                if oom:
-                    stream_lines.append(oom_line + "\n")
                 suite_failed = True
-                break
+                continue
             ran += 1
             suite_evidence["commands"].append({
                 "index": event["index"], "status": "pass", "exitCode": 0,
@@ -576,12 +707,23 @@ def main(argv=None) -> int:
             lines.append(
                 f"- PASS `{suite_id}` [{args.backend} {event['index']}]: `{label}`"
             )
-    lines.append(f"- totals: ran={ran} skipped={skipped} failed={failed}")
+    lines.append(
+        f"- totals: ran={ran} skipped={skipped} failed={failed} "
+        f"not-run-after-failure={not_run_after_failure} planned={planned}"
+    )
+    if planned != ran + skipped + failed + not_run_after_failure:
+        raise RuntimeError(
+            "suite accounting mismatch: "
+            f"planned={planned} ran={ran} skipped={skipped} failed={failed} "
+            f"not-run-after-failure={not_run_after_failure}"
+        )
     evidence.update({
         "result": "pass" if failed == 0 else "fail",
         "ran": ran,
         "skipped": skipped,
         "failed": failed,
+        "notRunAfterFailure": not_run_after_failure,
+        "planned": planned,
     })
     if args.evidence_out:
         write_evidence(args.evidence_out, evidence)
@@ -589,8 +731,6 @@ def main(argv=None) -> int:
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
-    sys.stdout.write("".join(stream_lines))
-    sys.stdout.flush()
     print("\n".join(lines))
     return 1 if failed else 0
 

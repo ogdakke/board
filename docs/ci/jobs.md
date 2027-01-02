@@ -218,13 +218,58 @@ Candidate hosted runs start only through the two local helpers; do not run
    its own owner-only 0700 scratch and `TMPDIR` under the heavy root, and takes
    loopback ports from a shared reservation directory without bind-retry
    fallback. Command evidence and suite totals match the single-worker serial
-   run. Suites marked `serial` in `.github/ci/suites.json` run exclusively and
-   in command order with no other worker active: `live-web` (browser/Chromium),
-   `events-beacon` (stream/connection timing limits), `catalog-uploads`
-   (attachment connection/body-budget timing), and `bridge-sync` (host Blood
-   compile in the model suite). The preflight heavy reservation covers the 4g
-   build container plus the two suite workers; standalone two-worker suite runs
-   must reserve for both workers rather than reusing the single-worker budget.
+   run. Each command writes its output live to its own `output.log` under its
+   task scratch, prints `RUN` immediately at start and `FINISH ... exit=<rc>
+   seconds=<duration>` when it ends, then prints the full output. On SIGINT,
+   SIGTERM or SIGHUP the runner terminates active process groups, prints
+   `INTERRUPTED` with the last 80 lines of each unfinished command, and writes
+   evidence with `status: "interrupted"`, the signal and the interrupted
+   command tails. Suite accounting is fail-closed: `planned = ran + skipped +
+   failed + not-run-after-failure`; a planned command with no result and no
+   earlier command failure in its suite fails with `planned command never ran`
+   (dropped-task red test), and later commands in a failed suite are recorded
+   as `not-run-after-failure`.
+   Command ordering is not guaranteed inside a non-serial suite: parallel
+   workers may start commands from the same suite concurrently and in any
+   order, so commands in a suite must be independent and each runs in its own
+   scratch. Audited every non-serial suite in `.github/ci/suites.json` on
+   2027-01-02 for inter-command dependencies; none depend on earlier command
+   output or shared scratch: `ci-workflow` (single command),
+   `build-provenance` (four independent static/unit checks),
+   `auth-keyring` (OAuth root check, HTTP/MCP profile scripts and grants check
+   each use distinct scratch and immutable manifests), `protocol-mcp` (OAuth
+   root check plus independent C2/C8 unittest discovery), `migration-db`
+   (local SQLite provider check plus standalone `migrate_cli.py` in its own
+   temp dir), `core-domain` (SQLite/PG provider check plus queue and intake
+   suites using prebuilt fixtures and distinct scratch), `cli-u4` (single
+   command), and `atlas-cli` (three independent CLI checks with distinct
+   scratch). Suites marked `serial` in `.github/ci/suites.json` run
+   exclusively and in command order with no other worker active: `live-web`
+   (browser/Chromium), `events-beacon` (stream/connection timing limits),
+   `catalog-uploads` (attachment connection/body-budget timing), and
+   `bridge-sync` (host Blood compile in the model suite). The preflight heavy
+   reservation covers the 4g build container plus the two suite workers;
+   standalone two-worker suite runs must reserve for both workers rather than
+   reusing the single-worker budget.
+
+   Hosted wall-clock estimate for the two extra fixture jobs
+   (`fixture-keyring_http`, `fixture-keyring_mcp`): each is an independent
+   hosted runner, so they add no serial job time themselves and run in
+   parallel with the existing build/queue/intake fixture jobs. Local preflight
+   fixture stages measured `keyring_http` 176.1s and `keyring_mcp` 171.8s
+   versus queue 112.5s / intake 100.6s; hosted fixture jobs pass
+   `BLOOD_JOBS=4`, and the earlier hosted sharded run recorded
+   parallel queue/intake fixture jobs at 134s and native build at 151s. Using
+   the hosted/local ratio for queue/intake (~1.2x), estimate each keyring
+   fixture job at roughly 175-215s wall including setup/upload. Because risk
+   shards declare both jobs in `needs`, a run selecting `auth-keyring` may
+   wait ~25-65s longer before risk shards start (new longest gate vs 151s
+   native build/134s fixture jobs), while both `live-web` SQLite and PG risk
+   jobs save the inline keyring fixture compile and instead download the
+   verified artifact. The two jobs are skipped entirely when `auth-keyring` is
+   not selected. Net hosted wall time is expected to be neutral-to-faster for
+   full/auth runs and unchanged for runs without keyring; this is an estimate
+   from local and prior hosted timings, not a hosted measurement of the split.
    Hosted-only steps not run by local preflight remain:
    - `ci_reuse.py` exact-SHA candidate reuse verification and reason reporting.
    - Plan artifact/summary publication and job outputs.
