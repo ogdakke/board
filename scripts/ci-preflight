@@ -1597,6 +1597,18 @@ def main(argv=None) -> int:
         command.extend(["-w", "/src", "plasma-agent-build", *container_argv])
         return runner.run(stage, command, ROOT, base_env)
 
+    rc, _, _ = runner.run(
+        "source-pins",
+        [
+            sys.executable,
+            str(ROOT / "verification/Replay/source_pin_check.py"),
+            "--root", str(ROOT),
+        ],
+        ROOT,
+        base_env,
+    )
+    if rc != 0:
+        return finish(False)
     rc, version_out, _ = docker_run("toolchain", ["blood", "--version"])
     expected_version = toolchain_version()
     if rc != 0 or f"blood {expected_version} " not in version_out:

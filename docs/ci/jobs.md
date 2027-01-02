@@ -18,7 +18,13 @@ Jobs:
    baseline 10 or have exact `deploy/schema-approval.json` approval. Publishes
    plan summary and artifact.
 2. `native-root-build` (parallel): pinned Blood type/lint/provenance, exact
-   optimized binary, same-run root bundle artifact with binary SHA-256.
+   optimized binary, same-run root bundle artifact with binary SHA-256. Before
+   compiling, the fast required job runs the read-only source-pin check from
+   `verification/Replay/source_pin_check.py`: it compares the existing reviewed
+   pin data for the eight timing sources, browser route, CLI/MCP tool sources
+   and contract files with the actual tree and fails naming the file's old and
+   new hash. It reports only and never auto-updates pins; new hashes require
+   review.
 3. `native-unit-tests` (parallel): `blood --frozen test --engine native`.
 4. `fresh-browser-build` / `fresh-oci-build`: on `main` only, formal browser
    fragment and exact same-run OCI artifact `plasma-oci-products-<runId>-<attempt>`
@@ -171,6 +177,9 @@ Candidate hosted runs start only through the two local helpers; do not run
    `4096m`. `scripts/ci-preflight` runs through the shared heavy admission
    wrapper, requires a clean tree, checks docker/pinned Blood/node/Python venv
    before any build or suite, and evaluates `ci_plan.py` for the exact `HEAD`.
+   An early host `source-pins` stage runs the same read-only source-pin check
+   as the fast required CI job before the build image starts; it needs no
+   build, reports mismatched file old/new hashes and fails closed.
    It runs the pinned toolchain/typecheck/lint/build in the heavy build image,
    then native unit tests and selected suites on each applicable backend
    (SQLite and, when selected, PostgreSQL with a local PG fixture). The native

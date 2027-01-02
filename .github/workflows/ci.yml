@@ -343,6 +343,7 @@ jobs:
         run: |
           python3 tests/coordinator/test_root_artifact.py
           python3 toolchain/gen-consent-assets.py --check
+          python3 verification/Replay/source_pin_check.py --root .
           blood pkg fetch
           blood --frozen check
           python3 tests/coordinator/lint_gate.py
